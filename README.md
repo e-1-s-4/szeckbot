@@ -1,32 +1,38 @@
 # Szeckbot
 
-A modern, multi-server Discord music bot built in Python 3.12+ with `discord.py` + `davey` + `PyNaCl` (**DAVE E2EE**), `yt-dlp[default]` + **Deno**, **FFmpeg**, and **SQLite** persistence.
+A modern, multi-server Discord music bot built in Python 3.12+ with `discord.py` + `davey` + `PyNaCl` (**DAVE E2EE**), `yt-dlp[default]` + **Deno**, **FFmpeg**, and **SQLite** persistence, paired with a Next.js Companion Console.
 
 ---
 
 ## Features
 
 ### Tier 1 — Core Playback, Queues & Persistence
-- **Multi-Guild Architecture:** Independent per-guild players, queues, async locks, loop states (`off`, `track`, `queue`), volume (`0–200%`), and settings stored in SQLite (`WAL` mode).
-- **Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`.
-- **Advanced Queue Management (`/queue`):** `view` (paginated), `remove` (single or range `2-5`), `move`, `swap`, `jump`, `shuffle`, `clear`, `dedupe`, `leavecleanup`, plus **Fair-Play Queue** interleaving.
-- **Persistent Interactive Now-Playing Panel:** Rich embed with progress bar, artwork, requester, loop/filter badges, and persistent buttons (`Pause/Resume`, `Previous`, `Skip`, `Stop`, `Loop`, `Shuffle`, `Vol -/+`, `Queue`, `Favorite ♥`, `Lyrics 📄`, filter quick-select) registered on boot.
+- **Multi-Guild Architecture:** Independent per-guild players, queues, async locks, automatic stream-expiry recovery, loop states (`off`, `track`, `queue`), volume (`0–200%`), crossfade fade-ins, and settings stored in SQLite (`WAL` mode).
+- **Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`, `/session`.
+- **Advanced Queue Management (`/queue`):** `view` (paginated), `remove` (single or range `2-5`), `removeuser`, `move`, `swap`, `jump`, `search`, `shuffle`, `smartshuffle` (artist-spaced), `clear`, `dedupe`, `leavecleanup`, `snapshot-save`, `snapshot-load`, `export`, plus **Fair-Play Queue** interleaving and optional per-user quotas.
+- **Persistent Interactive Now-Playing Panel:** Rich embed with progress bar, artwork, requester, loop/filter/session badges, and persistent buttons (`Pause/Resume`, `Previous`, `Skip`, `Stop`, `Loop`, `Shuffle`, `Vol -/+`, `Queue`, `Favorite ♥`, `Lyrics 📄`, 14-preset filter quick-select) registered on boot.
 - **Dedicated Request Channel Mode (`/settings request-channel`):** Pinned live Now-Playing panel where typing song names or pasting URLs queues tracks automatically.
-- **Personal & Guild Libraries:** `/playlist` (`create`, `delete`, `rename`, `visibility`, `list`, `view`, `add`, `remove`, `move`, `play`, `shuffle`, `save-queue`, `import`), `/favorites`, and `/history`.
-- **Per-Guild Settings (`/settings`):** `dj_role`, `request-channel`, `default_volume`, `max_queue_size`, `max_track_duration`, `inactivity_timeout`, `autoplay_default`, `vote_skip_ratio`, `fair_queue`, `stay_24_7`, `announce_tracks`, `loudnorm`, `sponsorblock`.
+- **Personal & Guild Libraries:** `/playlist` (`create`, `delete`, `rename`, `visibility`, `list`, `view`, `add`, `remove`, `move`, `play`, `shuffle`, `save-queue`, `import`, `vote`, `export`), `/favorites`, and `/history`.
+- **Per-Guild Settings (`/settings`):** `dj_role`, `request-channel`, `default_volume`, `max_queue_size`, `max_track_duration`, `inactivity_timeout`, `autoplay_default`, `autoplay_mode`, `crossfade`, `user_queue_limit`, `dj_only_queue`, `vote_skip_ratio`, `fair_queue`, `stay_24_7`, `announce_tracks`, `loudnorm`, `sponsorblock`.
 - **Utilities:** `/help` (interactive categorized browser), `/about`, `/ping`, `/stats`, `/diagnostics`.
 
 ### Tier 2 — Discovery, Synced Lyrics & Real-Time Audio Filters
-- **Interactive `/search`:** Multi-select `StringSelect` menu backed by live YouTube or SoundCloud search results.
-- **Official Lyrics via LRCLIB (`/lyrics`):** Plain paginated lyrics and **Live Synced Lyrics** tracking playback position (official API with `User-Agent`, LRU cache, and backoff; no scraping).
-- **Seek/Pause-Safe FFmpeg Audio Filters (`/filter`):** `off`, `bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm` (EBU R128), custom speed/pitch/bass/treble, and saved personal presets.
-- **Democratic Vote-Skip & Autoplay Radio:** Configurable listener vote-skip ratio (excluding bots/deafened users) and deduplicated related-track autoplay.
-- **Listening Analytics:** `/stats server` and `/stats me` (top tracks, top artists, total playtime).
+- **Interactive Search & Discovery:** Multi-select `/search` across YouTube, SoundCloud, and Bandcamp, plus `/discover` (`recommendations`, `radio`, `mood`, `decade`) driven by guild/user history and scored candidate matching.
+- **Official Lyrics via LRCLIB (`/lyrics`):** Plain paginated lyrics and **Live Synced Lyrics** tracking playback position with per-user saved sync offsets (`-1s`, `+1s`, `Reset`), alternate match switcher, LRU caching, and backoff (no scraping).
+- **Seek/Pause-Safe FFmpeg Audio Filters (`/filter`):** `off`, `bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm` (EBU R128), `vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`, custom 10-band Graphic EQ (`/filter eq`), speed/pitch/DSP controls (`/filter custom`), and saved personal presets.
+- **Democratic Vote-Skip & Autoplay Radio:** Configurable listener vote-skip ratio (excluding bots/deafened users) and mode-aware (`balanced`, `discovery`, `artist`) autoplay radio.
+- **Listening Analytics & Telemetry:** `/stats bot` (operational counters, DB latency, cache hit rate), `/stats server`, and `/stats me` (listening streak days, top tracks, top artists, total playtime).
 
 ### Tier 3 — Chapters, SponsorBlock & Sleep Timer
 - **Chapter Navigation (`/chapters`, `/seek`):** Extract and jump directly to track/video chapters.
-- **Optional SponsorBlock Segment Skipping:** Per-guild toggle skipping non-music YouTube segments (`music_offtopic`, `intro`, `outro`) with fail-open timeout handling.
+- **Optional SponsorBlock Segment Skipping:** Per-guild toggle skipping non-music YouTube segments (`music_offtopic`, `intro`, `outro`) with pause-aware scheduling and fail-open timeout handling.
 - **Sleep Timer (`/sleeptimer`):** Stop playback and disconnect gracefully after `N` minutes or end of the current track.
+
+### Companion Web Console (Next.js)
+- **Filter Studio:** Interactive 10-band EQ + DSP playground generating exact FFmpeg `-af` filtergraphs and copyable `/filter` Discord slash commands.
+- **Command Explorer:** Filterable directory of all Szeckbot commands, permissions, and subcommands.
+- **Bot Telemetry & Preflight:** Live read-only inspection of local runtime tools (`python3`, `ffmpeg`, `deno`, `yt-dlp`), SQLite stats (`SZECKBOT_DB_PATH`), and heartbeat file (`SZECKBOT_HEALTH_FILE`) without exposing secrets.
+- **Setup & Deployment Guide:** Ready-to-copy environment configuration and Discord Developer Portal steps.
 
 ---
 
@@ -34,7 +40,7 @@ A modern, multi-server Discord music bot built in Python 3.12+ with `discord.py`
 
 Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected subscription streams.
 - **Direct Playable Sources:** YouTube (`yt-dlp[default]` + Deno), SoundCloud, Bandcamp, SSRF-validated direct HTTP/HTTPS audio streams, and Discord audio attachments (`mp3`, `flac`, `wav`, `ogg`, `m4a`, `opus`).
-- **Metadata-Only Resolvers:** Spotify and Apple Music links are resolved **strictly** from public metadata (title, artist) and matched against playable open/supported sources (e.g., YouTube, SoundCloud, Bandcamp).
+- **Metadata-Only Resolvers:** Spotify (tracks & public embed playlists/albums) and Apple Music links are resolved **strictly** from public metadata (title, artist, duration) and matched against playable open/supported sources using scored candidate ranking.
 
 ---
 
@@ -43,6 +49,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 - **Python:** `3.12` or `3.13` (`requires-python = ">=3.12,<3.14"`)
 - **FFmpeg** and **libopus** (`libopus0`)
 - **Deno:** `>= 2.3.0` on `PATH` (required by `yt-dlp[default]` for full YouTube JS challenge solving)
+- **Node.js `20+`** (optional, for running the Next.js Companion Console)
 
 ---
 
@@ -63,7 +70,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `DISCORD_TOKEN` | Yes | — | Discord bot token |
+| `DISCORD_TOKEN` | Yes (for bot) | — | Discord bot token |
 | `SZECKBOT_DEV_GUILD_ID` | No | — | Optional guild ID for instant slash-command sync |
 | `SZECKBOT_DB_PATH` | No | `./data/szeckbot.db` | SQLite database file path |
 | `SZECKBOT_LOG_LEVEL` | No | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
@@ -76,7 +83,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 
 ## Installation & Running
 
-### Local with `uv` (Recommended)
+### Python Bot (Local with `uv` — Recommended)
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
@@ -87,21 +94,18 @@ szeckbot --check
 szeckbot
 ```
 
-### Local with `pip`
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-cp .env.example .env
-szeckbot --check
-szeckbot
-```
-
-### Docker Compose
+### Python Bot (Docker Compose)
 ```bash
 cp .env.example .env
 # Edit .env and set DISCORD_TOKEN=...
 docker compose up -d --build
+```
+
+### Companion Web Console (Next.js)
+```bash
+npm install
+npm run dev
+# Opens on http://localhost:3000
 ```
 
 ---
@@ -120,18 +124,19 @@ docker compose up -d --build
 | `/volume <0-200>` | Adjust guild playback volume |
 | `/loop <off\|track\|queue>` | Set loop mode |
 | `/autoplay [enabled]` | Toggle related-track radio autoplay |
-| `/nowplaying` | Post or refresh the interactive Now-Playing panel |
+| `/nowplaying` / `/session` | Post the interactive Now-Playing panel or inspect current session telemetry |
 | `/chapters` | List chapters for the current track |
 | `/sleeptimer [minutes] [end_of_track]` | Schedule automatic stop & disconnect |
 | `/stop` / `/leave` | Clear queue/stop or disconnect from voice |
-| `/queue view\|remove\|move\|swap\|jump\|shuffle\|clear\|dedupe\|leavecleanup` | Manage the queue |
-| `/playlist create\|delete\|rename\|visibility\|list\|view\|add\|remove\|move\|play\|shuffle\|save-queue\|import` | Persistent playlists |
+| `/queue view\|remove\|removeuser\|move\|swap\|jump\|search\|shuffle\|smartshuffle\|clear\|dedupe\|leavecleanup\|snapshot-save\|snapshot-load\|export` | Manage queues and session snapshots |
+| `/playlist create\|delete\|rename\|visibility\|list\|view\|add\|remove\|move\|play\|shuffle\|save-queue\|import\|vote\|export` | Persistent playlists |
 | `/favorites add\|remove\|list\|play\|shuffle` | Personal favorite tracks |
 | `/history [scope]` | Guild or personal recent plays |
-| `/search <query> [source]` | Multi-select search results |
-| `/lyrics [query] [artist]` | Plain paginated & Live Synced Lyrics via LRCLIB |
-| `/filter preset\|custom\|save\|load\|list\|delete` | Real-time FFmpeg audio filters & presets |
-| `/settings view\|dj_role\|request-channel\|...` | Server configuration (Manage Server) |
+| `/search <query> [source]` | Multi-select search across YouTube, SoundCloud, and Bandcamp |
+| `/discover recommendations\|radio\|mood\|decade` | Personalized discovery & radio mixes |
+| `/lyrics [query] [artist] [offset]` | Plain paginated & Live Synced Lyrics via LRCLIB with sync offset & alt matches |
+| `/filter preset\|eq\|custom\|save\|load\|list\|delete` | Real-time FFmpeg audio filters, 10-band EQ & presets |
+| `/settings view\|dj_role\|request-channel\|autoplay_mode\|crossfade\|user_queue_limit\|dj_only_queue\|...` | Server configuration (Manage Server) |
 | `/stats bot\|server\|me` | Runtime metrics & listening analytics |
 | `/help` / `/about` / `/ping` / `/diagnostics` | Help guide, status & preflight diagnostics |
 

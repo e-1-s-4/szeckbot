@@ -58,15 +58,18 @@ class SettingsCog(
                 f"**Request Channel:** {req}\n"
                 f"**Default Volume:** {s.default_volume}%\n"
                 f"**Max Queue Size:** {s.max_queue_size} tracks\n"
+                f"**Per-User Queue Limit:** {s.max_user_queue_items or 'Unlimited'}\n"
                 f"**Max Track Duration:** {max_dur}\n"
+                f"**DJ-Only Queueing:** {s.dj_only_queue}\n"
                 f"**Inactivity Timeout:** {s.inactivity_timeout}s\n"
-                f"**Autoplay Default:** {s.autoplay_default}\n"
+                f"**Autoplay Default:** {s.autoplay_default} (`{s.autoplay_mode}`)\n"
+                f"**Fade-In / Crossfade:** {s.crossfade_seconds:.1f}s\n"
                 f"**Vote-Skip Ratio:** {round(s.vote_skip_ratio * 100)}%\n"
                 f"**Fair-Play Queue:** {s.fair_queue}\n"
                 f"**24/7 Mode:** {s.stay_24_7}\n"
                 f"**Announce Tracks:** {s.announce_tracks}\n"
                 f"**Loudness Normalization:** {s.loudnorm}\n"
-                f"**SponsorBlock:** {s.sponsorblock}"
+                f"**SponsorBlock:** {s.sponsorblock} (`{s.sponsorblock_categories}`)"
             ),
         )
         await interaction.response.send_message(embed=embed)
@@ -245,6 +248,74 @@ class SettingsCog(
         await self.bot.settings_repo.update_settings(interaction.guild.id, sponsorblock=enabled)
         await interaction.response.send_message(
             embed=success_embed("Settings Updated", f"SponsorBlock skipping set to **{enabled}**.")
+        )
+
+    @app_commands.command(
+        name="autoplay_mode", description="Choose how Autoplay selects related tracks"
+    )
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Balanced (Mix of similar & artist)", value="balanced"),
+            app_commands.Choice(name="Artist Radio (Stay close to artist)", value="artist"),
+            app_commands.Choice(name="Discovery (Prioritize fresh tracks)", value="discovery"),
+        ]
+    )
+    async def autoplay_mode_cmd(
+        self, interaction: discord.Interaction, mode: app_commands.Choice[str]
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, autoplay_mode=mode.value
+        )
+        await interaction.response.send_message(
+            embed=success_embed("Settings Updated", f"Autoplay mode set to **{mode.name}**.")
+        )
+
+    @app_commands.command(
+        name="crossfade", description="Set smooth FFmpeg fade-in transition duration (0-5 seconds)"
+    )
+    async def crossfade_cmd(
+        self, interaction: discord.Interaction, seconds: app_commands.Range[float, 0.0, 5.0]
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        rounded = round(float(seconds), 1)
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, crossfade_seconds=rounded
+        )
+        label = "Off" if rounded <= 0.05 else f"{rounded:.1f}s"
+        await interaction.response.send_message(
+            embed=success_embed("Settings Updated", f"Track fade-in transition set to **{label}**.")
+        )
+
+    @app_commands.command(
+        name="user_queue_limit",
+        description="Limit queued tracks per non-DJ member (0 = unlimited)",
+    )
+    async def user_queue_limit_cmd(
+        self, interaction: discord.Interaction, limit: app_commands.Range[int, 0, 100]
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, max_user_queue_items=limit
+        )
+        label = "Unlimited" if limit == 0 else f"{limit} tracks"
+        await interaction.response.send_message(
+            embed=success_embed("Settings Updated", f"Per-user queue limit set to **{label}**.")
+        )
+
+    @app_commands.command(
+        name="dj_only_queue",
+        description="Restrict adding tracks to DJs and server managers only",
+    )
+    async def dj_only_queue_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(interaction.guild.id, dj_only_queue=enabled)
+        await interaction.response.send_message(
+            embed=success_embed("Settings Updated", f"DJ-Only queue mode set to **{enabled}**.")
         )
 
 

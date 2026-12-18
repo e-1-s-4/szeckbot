@@ -1,4 +1,4 @@
-"""Per-guild async audio player with explicit locking, DAVE voice lifecycle, and timers."""
+"""Per-guild async audio player with explicit locking, DAVE voice lifecycle, recovery, and timers."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 
@@ -20,6 +20,7 @@ from szeckbot.providers.sponsorblock import extract_youtube_video_id
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+    from szeckbot.diagnostics import OperationalMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ class GuildPlayer:
         self.intentional_disconnect: bool = False
         self.sleep_deadline: float | None = None
         self.sleep_after_current: bool = False
+        self.session_tracks_played: int = 0
+        self.session_started_at: float | None = None
+        self.session_listeners: set[int] = set()
 
         self._volume_loaded: bool = False
         self._active_source: ManagedFFmpegAudio | None = None
@@ -53,6 +57,8 @@ class GuildPlayer:
         self._consecutive_failures: int = 0
         self._base_position: float = 0.0
         self._started_monotonic: float | None = None
+        self._track_wall_started: float | None = None
+        self._pending_filter_reapply: bool = False
 
         self._pre_resolve_task: asyncio.Task[None] | None = None
         self._inactivity_task: asyncio.Task[None] | None = None
@@ -60,6 +66,9 @@ class GuildPlayer:
         self._panel_task: asyncio.Task[None] | None = None
         self._sponsor_task: asyncio.Task[None] | None = None
         self._last_panel_update: float = 0.0
+
+    def _metrics(self) -> OperationalMetrics | None:
+        return getattr(self.bot, "metrics", None)
 
     def transition(self, next_state: PlayerState) -> None:
         allowed = ALLOWED_TRANSITIONS[self.state]
@@ -124,6 +133,9 @@ class GuildPlayer:
                     return vc
             except Exception as exc:
                 last_exc = exc
+                metrics = self._metrics()
+                if metrics is not None:
+                    metrics.voice_connection_failures += 1
                 await asyncio.sleep(min(2.0**attempt, 6.0))
 
         raise RuntimeError(f"Could not connect to voice channel: {last_exc}")
@@ -141,6 +153,10 @@ class GuildPlayer:
             await self.ensure_voice_connected(voice_channel)
             if tracks:
                 self.last_text_channel_id = tracks[0].request_channel_id
+                for t in tracks:
+                    self.session_listeners.add(t.requester_id)
+                if self.session_started_at is None:
+                    self.session_started_at = time.monotonic()
 
             should_start = self.state == PlayerState.IDLE and self.current is None
             positions: list[int] = []
@@ -156,6 +172,12 @@ class GuildPlayer:
             if play_next and len(tracks) == 1:
                 pos = self.queue.add(tracks[0], play_next=True, fair_queue=False)
                 positions = [pos]
+            elif play_next and len(tracks) > 1:
+                positions = []
+                for offset, t in enumerate(reversed(tracks)):
+                    self.queue.add(t, play_next=True, fair_queue=False)
+                    positions.append(len(tracks) - offset)
+                positions.reverse()
             else:
                 positions = self.queue.add_many(tracks, fair_queue=settings.fair_queue)
 
@@ -180,7 +202,21 @@ class GuildPlayer:
     async def resume(self) -> bool:
         async with self.lock:
             vc = self._get_voice_client()
-            if self.state != PlayerState.PAUSED or vc is None or not vc.is_paused():
+            if self.state != PlayerState.PAUSED or vc is None:
+                return False
+
+            if self._pending_filter_reapply and self.current is not None:
+                self._pending_filter_reapply = False
+                settings = await self.sync_defaults()
+                self._cancel_inactivity_task()
+                return await self._start_track_locked(
+                    self.current,
+                    start_seconds=self._base_position,
+                    settings=settings,
+                    record_history=False,
+                )
+
+            if not vc.is_paused():
                 return False
             vc.resume()
             self._started_monotonic = time.monotonic()
@@ -227,6 +263,18 @@ class GuildPlayer:
             clamped = max(0.0, position_seconds)
             if duration and clamped >= duration:
                 clamped = max(0.0, float(duration - 1))
+            was_paused = self.state == PlayerState.PAUSED
+            self._base_position = clamped
+            if was_paused:
+                self._generation += 1
+                vc = self._get_voice_client()
+                if vc is not None and (vc.is_playing() or vc.is_paused()):
+                    vc.stop()
+                self._cleanup_active_source()
+                self._pending_filter_reapply = True
+                await self._refresh_panel_soon(force=True)
+                return clamped
+
             settings = await self.sync_defaults()
             await self._start_track_locked(
                 self.current, start_seconds=clamped, settings=settings, record_history=False
@@ -237,6 +285,7 @@ class GuildPlayer:
         async with self.lock:
             if self.current is None:
                 return False
+            self._pending_filter_reapply = False
             settings = await self.sync_defaults()
             await self._start_track_locked(
                 self.current, start_seconds=0.0, settings=settings, record_history=False
@@ -261,21 +310,24 @@ class GuildPlayer:
     async def apply_filter(self, profile: FilterProfile) -> FilterProfile:
         async with self.lock:
             self.filter_profile = profile
-            if self.current is not None and self.state in {PlayerState.PLAYING, PlayerState.PAUSED}:
+            if self.current is not None and self.state == PlayerState.PAUSED:
+                # Defer FFmpeg restart until resume() so paused audio never blips
                 pos = self.playback_position()
-                was_paused = self.state == PlayerState.PAUSED
+                self._base_position = pos
+                self._started_monotonic = None
+                self._generation += 1
+                vc = self._get_voice_client()
+                if vc is not None and (vc.is_playing() or vc.is_paused()):
+                    vc.stop()
+                self._cleanup_active_source()
+                self._pending_filter_reapply = True
+                await self._refresh_panel_soon(force=True)
+            elif self.current is not None and self.state == PlayerState.PLAYING:
+                pos = self.playback_position()
                 settings = await self.sync_defaults()
                 await self._start_track_locked(
                     self.current, start_seconds=pos, settings=settings, record_history=False
                 )
-                if was_paused:
-                    vc = self._get_voice_client()
-                    if vc and vc.is_playing():
-                        self._base_position = pos
-                        self._started_monotonic = None
-                        vc.pause()
-                        self.transition(PlayerState.PAUSED)
-                        await self._refresh_panel_soon(force=True)
             else:
                 await self._refresh_panel_soon(force=True)
             return profile
@@ -289,9 +341,13 @@ class GuildPlayer:
             self.vote_skips.clear()
             self.sleep_deadline = None
             self.sleep_after_current = False
+            self._pending_filter_reapply = False
             self._cancel_sleep_task()
             if disconnect:
                 self.intentional_disconnect = True
+                self.session_started_at = None
+                self.session_tracks_played = 0
+                self.session_listeners.clear()
                 self._cancel_inactivity_task()
                 vc = self._get_voice_client()
                 if vc is not None:
@@ -346,6 +402,8 @@ class GuildPlayer:
         self._cancel_panel_task()
         self._base_position = 0.0
         self._started_monotonic = None
+        self._track_wall_started = None
+        self._pending_filter_reapply = False
         self.transition(PlayerState.IDLE)
 
     def _cleanup_active_source(self) -> None:
@@ -364,6 +422,7 @@ class GuildPlayer:
     ) -> bool:
         self._generation += 1
         active_gen = self._generation
+        self._pending_filter_reapply = False
 
         vc = self._get_voice_client()
         if vc is None or not vc.is_connected():
@@ -383,6 +442,9 @@ class GuildPlayer:
             if not ready_meta.stream_url:
                 raise RuntimeError("Resolved track has no playable stream URL.")
         except Exception as exc:
+            metrics = self._metrics()
+            if metrics is not None:
+                metrics.extraction_failures += 1
             logger.warning(
                 "Failed to resolve stream for %s: %s",
                 track.metadata.title,
@@ -406,42 +468,77 @@ class GuildPlayer:
         if active_gen != self._generation:
             return False
 
+        crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
         ffmpeg_opts = build_ffmpeg_options(
             ready_meta.stream_url,
             start_seconds=start_seconds,
             filter_profile=self.filter_profile,
             http_headers=ready_meta.http_headers,
+            fade_in_seconds=crossfade,
         )
-        source = ManagedFFmpegAudio(ready_meta.stream_url, **ffmpeg_opts)
-        transformer = discord.PCMVolumeTransformer(source, volume=self.volume / 100.0)
-        self._active_source = source
-        self._transformer = transformer
 
-        def after_playing(err: Exception | None) -> None:
-            if err:
-                logger.error(
-                    "Voice playback callback error: %s",
-                    err,
-                    extra={"guild_id": self.guild_id},
+        try:
+            source = ManagedFFmpegAudio(ready_meta.stream_url, **ffmpeg_opts)
+            transformer = discord.PCMVolumeTransformer(source, volume=self.volume / 100.0)
+            self._active_source = source
+            self._transformer = transformer
+
+            def after_playing(err: Exception | None) -> None:
+                if err:
+                    logger.error(
+                        "Voice playback callback error: %s",
+                        err,
+                        extra={"guild_id": self.guild_id},
+                    )
+                self.bot.loop.call_soon_threadsafe(
+                    self.bot.schedule_track_end,
+                    self.guild_id,
+                    active_gen,
+                    err is not None,
                 )
-            self.bot.loop.call_soon_threadsafe(
-                self.bot.schedule_track_end,
-                self.guild_id,
-                active_gen,
-                err is not None,
-            )
 
-        vc.play(transformer, after=after_playing)
+            vc.play(transformer, after=after_playing)
+        except Exception as exc:
+            metrics = self._metrics()
+            if metrics is not None:
+                metrics.playback_failures += 1
+                metrics.ffmpeg_failures += 1
+            logger.error(
+                "Failed to spawn playback for %s: %s",
+                track.metadata.title,
+                exc,
+                extra={"guild_id": self.guild_id},
+            )
+            self._cleanup_active_source()
+            self._consecutive_failures += 1
+            self.transition(PlayerState.IDLE)
+            if self._consecutive_failures < 3:
+                await self._advance_locked(reason="error")
+            else:
+                self._consecutive_failures = 0
+                self.current = None
+                await self._refresh_panel_soon(force=True)
+            return False
+
         self.current = track
         self._consecutive_failures = 0
         self._base_position = start_seconds
-        self._started_monotonic = time.monotonic()
+        now = time.monotonic()
+        self._started_monotonic = now
+        self._track_wall_started = now
         self.transition(PlayerState.PLAYING)
         self._cancel_inactivity_task()
         self._schedule_preresolve_locked()
         self._schedule_panel_refresh_locked()
 
+        metrics = self._metrics()
         if record_history:
+            self.session_tracks_played += 1
+            if self.session_started_at is None:
+                self.session_started_at = now
+            self.session_listeners.add(track.requester_id)
+            if metrics is not None:
+                metrics.tracks_played += 1
             self.bot.track_task(
                 self.bot.history_repo.record_play(
                     guild_id=self.guild_id,
@@ -466,10 +563,64 @@ class GuildPlayer:
         async with self.lock:
             if generation != self._generation:
                 return
+
+            rc: int | None = None
+            stderr_summary = ""
+            if self._active_source is not None:
+                rc = getattr(self._active_source, "returncode", None)
+                stderr_summary = getattr(self._active_source, "stderr_summary", "")
+
+            wall_played = (
+                max(0.0, time.monotonic() - self._track_wall_started)
+                if self._track_wall_started is not None
+                else 0.0
+            )
             self._cleanup_active_source()
             self._cancel_sponsor_task()
-            if had_error:
+
+            premature_eof = (
+                self.current is not None
+                and not self.current.metadata.is_live
+                and self.current.metadata.duration is not None
+                and self.current.metadata.duration > 15
+                and wall_played < 3.0
+                and self._base_position < self.current.metadata.duration - 10
+            )
+            ffmpeg_failed = had_error or (rc is not None and rc != 0) or premature_eof
+
+            if ffmpeg_failed:
+                metrics = self._metrics()
+                if metrics is not None:
+                    metrics.playback_failures += 1
+                    if rc is not None and rc != 0:
+                        metrics.ffmpeg_failures += 1
+                logger.warning(
+                    "Track ended abnormally (rc=%s wall=%.2fs stderr=%s)",
+                    rc,
+                    wall_played,
+                    stderr_summary or "none",
+                    extra={"guild_id": self.guild_id},
+                )
+                if (
+                    self.current is not None
+                    and self.current.retry_count == 0
+                    and self.current.metadata.provider not in {"direct", "attachment"}
+                ):
+                    self.current.retry_count += 1
+                    self.current.metadata.needs_stream_refresh = True
+                    self.current.metadata.stream_url = None
+                    if metrics is not None:
+                        metrics.stream_recoveries += 1
+                    settings = await self.sync_defaults()
+                    await self._start_track_locked(
+                        self.current,
+                        start_seconds=self._base_position,
+                        settings=settings,
+                        record_history=False,
+                    )
+                    return
                 self._consecutive_failures += 1
+
             if self.sleep_after_current:
                 self.sleep_after_current = False
                 self._stop_playback_locked()
@@ -485,13 +636,13 @@ class GuildPlayer:
                 )
                 return
 
-            await self._advance_locked(reason="ended")
+            await self._advance_locked(reason="error" if ffmpeg_failed else "ended")
 
     async def _advance_locked(self, *, reason: str) -> None:
         settings = await self.sync_defaults()
         loop_for_pop = (
             LoopMode.OFF
-            if reason == "skip" and self.loop_mode == LoopMode.TRACK
+            if reason in {"skip", "error"} and self.loop_mode == LoopMode.TRACK
             else self.loop_mode
         )
         next_track = self.queue.pop_next(self.current, loop_for_pop)
@@ -499,20 +650,26 @@ class GuildPlayer:
         if next_track is None and self.autoplay and self.current is not None and reason != "error":
             try:
                 recent_urls = await self.bot.history_repo.get_recent_track_urls(
-                    self.guild_id, limit=25
+                    self.guild_id, limit=30
                 )
+                autoplay_mode = str(getattr(settings, "autoplay_mode", "balanced") or "balanced")
                 related = await self.bot.media_resolver.get_related_tracks(
                     self.current.metadata,
                     exclude_urls=recent_urls,
-                    limit=3,
+                    limit=5,
+                    mode=autoplay_mode,
                 )
                 if related:
+                    chosen = related[0]
                     next_track = QueuedTrack(
-                        metadata=related[0],
+                        metadata=chosen,
                         requester_id=self.bot.user.id if self.bot.user else 0,
-                        requester_name="Autoplay Radio",
+                        requester_name=f"Autoplay ({autoplay_mode.title()})",
                         request_channel_id=self.current.request_channel_id,
                     )
+                    metrics = self._metrics()
+                    if metrics is not None:
+                        metrics.autoplay_selections += 1
             except Exception as exc:
                 logger.debug("Autoplay lookup failed for guild %s: %s", self.guild_id, exc)
 
@@ -559,25 +716,43 @@ class GuildPlayer:
                 if not segments:
                     return
                 track.sponsor_segments = segments
-                for seg in segments:
-                    pos = self.playback_position()
-                    if seg.start_time <= pos < seg.end_time - 0.5:
-                        await self.seek(seg.end_time)
-                        return
-                    if seg.start_time > pos:
-                        wait = (seg.start_time - pos) / self.filter_profile.effective_speed
-                        await asyncio.sleep(max(0.1, wait))
-                        async with self.lock:
-                            if self.current is track and self.state == PlayerState.PLAYING:
-                                cur_pos = self.playback_position()
-                                if seg.start_time - 1.0 <= cur_pos < seg.end_time - 0.5:
-                                    settings_now = await self.sync_defaults()
-                                    await self._start_track_locked(
-                                        track,
-                                        start_seconds=seg.end_time,
-                                        settings=settings_now,
-                                        record_history=False,
-                                    )
+
+                while True:
+                    async with self.lock:
+                        if self.current is not track or self.state == PlayerState.IDLE:
+                            return
+                        if self.state == PlayerState.PAUSED:
+                            sleep_for = 1.0
+                            target_seg = None
+                        else:
+                            pos = self.playback_position()
+                            target_seg = next(
+                                (s for s in segments if s.end_time - 0.5 > pos),
+                                None,
+                            )
+                            if target_seg is None:
+                                return
+                            if target_seg.start_time <= pos < target_seg.end_time - 0.5:
+                                settings_now = await self.sync_defaults()
+                                metrics = self._metrics()
+                                if metrics is not None:
+                                    metrics.sponsorblock_skips += 1
+                                await self._start_track_locked(
+                                    track,
+                                    start_seconds=target_seg.end_time,
+                                    settings=settings_now,
+                                    record_history=False,
+                                )
+                                return
+                            sleep_for = min(
+                                2.0,
+                                max(
+                                    0.1,
+                                    (target_seg.start_time - pos)
+                                    / self.filter_profile.effective_speed,
+                                ),
+                            )
+                    await asyncio.sleep(sleep_for)
             except asyncio.CancelledError:
                 return
             except Exception as exc:
@@ -690,6 +865,9 @@ class GuildPlayer:
             self.current = None
             self.loop_mode = LoopMode.OFF
             self.vote_skips.clear()
+            self.session_started_at = None
+            self.session_tracks_played = 0
+            self.session_listeners.clear()
             self._cancel_inactivity_task()
             self._cancel_sleep_task()
             logger.info(
@@ -702,7 +880,7 @@ class GuildPlayer:
     async def _send_notice(self, title: str, description: str) -> None:
         if self.last_text_channel_id is None:
             return
-        channel = self.bot.get_channel(self.last_text_channel_id)
+        channel: Any = self.bot.get_channel(self.last_text_channel_id)
         if isinstance(channel, discord.abc.Messageable):
             embed = discord.Embed(title=title, description=description, color=0x5865F2)
             with contextlib.suppress(Exception):

@@ -5,7 +5,13 @@ from __future__ import annotations
 import pytest
 
 from szeckbot.audio.ffmpeg import build_ffmpeg_options
-from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile, build_ffmpeg_filtergraph
+from szeckbot.audio.filters import (
+    FILTER_PRESETS,
+    FilterProfile,
+    build_ffmpeg_filtergraph,
+    normalize_eq_bands,
+    validate_filtergraph_string,
+)
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.utils.formatting import (
@@ -16,12 +22,18 @@ from szeckbot.utils.formatting import (
 )
 
 
-def _track(idx: int, *, requester: int = 1, duration: int = 180) -> QueuedTrack:
+def _track(
+    idx: int,
+    *,
+    requester: int = 1,
+    duration: int = 180,
+    artist: str | None = None,
+) -> QueuedTrack:
     return QueuedTrack(
         metadata=TrackMetadata(
             track_id=f"id-{idx}",
             title=f"Song {idx}",
-            artist="Artist",
+            artist=artist or f"Artist{requester}",
             webpage_url=f"https://example.com/{idx}",
             provider="youtube",
             duration=duration,
@@ -39,6 +51,7 @@ def test_queue_mutations_and_edge_cases() -> None:
 
     assert len(q) == 5
     assert q.total_duration_seconds() == 60 * (1 + 2 + 3 + 4 + 5)
+    assert q.count_for_requester(1) == 3
 
     moved = q.move(5, 2)
     assert moved.metadata.title == "Song 5"
@@ -55,6 +68,30 @@ def test_queue_mutations_and_edge_cases() -> None:
         q.remove(99)
     with pytest.raises(ValueError):
         q.remove_range(2, 1)
+
+
+def test_queue_search_smart_shuffle_remove_user_and_export() -> None:
+    q = GuildQueue()
+    q.add(_track(1, requester=10, artist="Alpha"))
+    q.add(_track(2, requester=10, artist="Alpha"))
+    q.add(_track(3, requester=20, artist="Beta"))
+    q.add(_track(4, requester=30, artist="Gamma"))
+
+    hits = q.search("alpha")
+    assert [idx for idx, _ in hits] == [1, 2]
+
+    q.smart_shuffle()
+    assert len(q) == 4
+    # Smart shuffle avoids grouping Alpha back-to-back at the front
+    assert q.items[0].metadata.artist != q.items[1].metadata.artist
+
+    exported = q.export_tracks()
+    assert len(exported) == 4
+    assert "url" in exported[0]
+
+    removed = q.remove_by_requester(10)
+    assert removed == 2
+    assert q.count_for_requester(10) == 0
 
 
 def test_queue_fair_play_dedupe_leavecleanup_shuffle_and_loop() -> None:
@@ -93,7 +130,11 @@ def test_queue_fair_play_dedupe_leavecleanup_shuffle_and_loop() -> None:
     assert q.pop_previous() is not None
 
 
-def test_ffmpeg_options_and_filtergraph() -> None:
+def test_ffmpeg_options_and_extended_filtergraph() -> None:
+    eq = normalize_eq_bands([20.0, -20.0, 3.5])
+    assert len(eq) == 10
+    assert eq[0] == 12.0 and eq[1] == -12.0 and eq[2] == 3.5
+
     profile = FilterProfile(
         key="custom",
         speed=1.5,
@@ -101,17 +142,30 @@ def test_ffmpeg_options_and_filtergraph() -> None:
         bass=6.0,
         treble=-2.0,
         loudnorm=True,
+        compressor=True,
+        stereo_width=1.6,
+        vocal_boost=True,
+        reverb=0.4,
+        eq_bands=eq,
     )
-    fg = build_ffmpeg_filtergraph(profile)
+    fg = build_ffmpeg_filtergraph(profile, fade_in_seconds=2.0)
     assert fg is not None
     assert "asetrate=48000*1.1000" in fg
     assert "atempo=" in fg
+    assert "acompressor=" in fg
+    assert "extrastereo=m=1.60" in fg
+    assert "afade=t=in:st=0:d=2.00" in fg
     assert "loudnorm=" in fg
+
+    with pytest.raises(ValueError):
+        validate_filtergraph_string("anull;rm -rf /")
 
     opts_http = build_ffmpeg_options(
         "https://stream.example.com/audio.mp3",
         start_seconds=42.5,
         filter_profile=FILTER_PRESETS["nightcore"],
+        http_headers={"User-Agent": 'Safe"Header\nLine', "Referer": "https://example.com/"},
+        fade_in_seconds=1.5,
     )
     assert "-reconnect 1" in opts_http["before_options"]
     assert "-ss 42.500" in opts_http["before_options"]

@@ -1,7 +1,8 @@
-"""Unified media resolver routing URLs, searches, attachments, and metadata links."""
+"""Unified media resolver routing URLs, searches, attachments, metadata links, and discovery."""
 
 from __future__ import annotations
 
+import asyncio
 from urllib.parse import urlparse
 
 import aiohttp
@@ -10,7 +11,11 @@ from szeckbot.providers.direct_provider import (
     DirectStreamProvider,
     looks_like_direct_audio_url,
 )
-from szeckbot.providers.metadata_resolver import MetadataResolver, is_metadata_only_url
+from szeckbot.providers.metadata_resolver import (
+    MetadataCollection,
+    MetadataResolver,
+    is_metadata_only_url,
+)
 from szeckbot.providers.models import (
     PlaylistResolution,
     TrackMetadata,
@@ -57,10 +62,17 @@ class MediaResolver:
         if is_http_url(clean):
             validated = await validate_http_url_async(clean)
             if is_metadata_only_url(validated):
-                meta = await self._metadata.resolve(self._http, validated)
-                matches = await self._ytdlp.search(meta.search_query, limit=1)
-                resolved = matches[0]
-                return await self._ytdlp.resolve_stream(resolved)
+                meta = await self._metadata.resolve(
+                    self._http, validated, max_items=min(max_playlist_items, 40)
+                )
+                if isinstance(meta, MetadataCollection):
+                    return await self._resolve_metadata_collection(meta)
+                best = await self._ytdlp.search_best_match(
+                    title=meta.title,
+                    artist=meta.artist,
+                    target_duration=meta.duration,
+                )
+                return await self._ytdlp.resolve_stream(best)
 
             if looks_like_direct_audio_url(validated):
                 return await self._direct.resolve_direct_url(self._http, validated)
@@ -70,14 +82,47 @@ class MediaResolver:
                     validated, max_playlist_items=max_playlist_items
                 )
             except Exception as ytdlp_exc:
-                # Fallback to direct audio content-type probe if URL wasn't handled by yt-dlp
                 try:
                     return await self._direct.resolve_direct_url(self._http, validated)
                 except Exception:
                     raise ytdlp_exc from None
 
-        matches = await self._ytdlp.search(clean, limit=1)
-        return await self._ytdlp.resolve_stream(matches[0])
+        best = await self._ytdlp.search_best_match(title=clean)
+        return await self._ytdlp.resolve_stream(best)
+
+    async def _resolve_metadata_collection(
+        self, collection: MetadataCollection
+    ) -> PlaylistResolution:
+        sem = asyncio.Semaphore(3)
+
+        async def _match_one(item_title: str, item_artist: str, item_dur: int | None) -> TrackMetadata | None:
+            async with sem:
+                try:
+                    return await self._ytdlp.search_best_match(
+                        title=item_title,
+                        artist=item_artist,
+                        target_duration=item_dur,
+                    )
+                except Exception:
+                    return None
+
+        resolved_list = await asyncio.gather(
+            *[
+                _match_one(item.title, item.artist, item.duration)
+                for item in collection.tracks
+            ]
+        )
+        tracks = [t for t in resolved_list if t is not None]
+        if not tracks:
+            raise TrackNotFoundError(
+                f"Could not match any playable tracks from '{collection.title}'."
+            )
+        return PlaylistResolution(
+            title=collection.title,
+            webpage_url=collection.source_url,
+            tracks=tracks,
+            truncated=collection.truncated,
+        )
 
     async def search_tracks(
         self, query: str, *, limit: int = 5, source: str = "youtube"
@@ -90,6 +135,13 @@ class MediaResolver:
         return await self._ytdlp.resolve_stream(track)
 
     async def get_related_tracks(
-        self, track: TrackMetadata, *, exclude_urls: set[str], limit: int = 5
+        self,
+        track: TrackMetadata,
+        *,
+        exclude_urls: set[str],
+        limit: int = 5,
+        mode: str = "balanced",
     ) -> list[TrackMetadata]:
-        return await self._ytdlp.get_related(track, exclude_urls=exclude_urls, limit=limit)
+        return await self._ytdlp.get_related(
+            track, exclude_urls=exclude_urls, limit=limit, mode=mode
+        )

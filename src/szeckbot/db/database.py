@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 
 import aiosqlite
@@ -61,6 +62,14 @@ class DatabaseManager:
             )
             row = await cursor.fetchone()
             return int(row["version"]) if row else 0
+
+    async def measure_latency_ms(self) -> float:
+        """Measure round-trip SQLite query latency in milliseconds."""
+        started = time.perf_counter()
+        async with self._lock:
+            cur = await self.conn.execute("SELECT 1")
+            await cur.fetchone()
+        return round((time.perf_counter() - started) * 1000.0, 2)
 
     async def migrate(self) -> list[int]:
         """Apply all pending migrations atomically and return applied versions."""

@@ -43,6 +43,45 @@ class PreflightReport:
         return "\n".join(lines)
 
 
+@dataclass(slots=True)
+class OperationalMetrics:
+    """In-memory runtime telemetry counters (zero PII or secrets)."""
+
+    tracks_played: int = 0
+    extraction_failures: int = 0
+    playback_failures: int = 0
+    ffmpeg_failures: int = 0
+    voice_connection_failures: int = 0
+    api_errors: int = 0
+    autoplay_selections: int = 0
+    sponsorblock_skips: int = 0
+    stream_recoveries: int = 0
+    cache_hits: int = 0
+    cache_misses: int = 0
+    last_db_latency_ms: float = 0.0
+    _db_samples: int = 0
+    _db_total_ms: float = 0.0
+
+    def record_db_latency(self, latency_ms: float) -> None:
+        self.last_db_latency_ms = max(0.0, latency_ms)
+        self._db_samples += 1
+        self._db_total_ms += self.last_db_latency_ms
+
+    @property
+    def avg_db_latency_ms(self) -> float:
+        if self._db_samples == 0:
+            return 0.0
+        return self._db_total_ms / self._db_samples
+
+    @property
+    def cache_hit_rate(self) -> float:
+        total = self.cache_hits + self.cache_misses
+        if total == 0:
+            return 0.0
+        return self.cache_hits / total
+
+
+
 def ensure_opus_loaded() -> tuple[bool, str]:
     """Ensure discord.opus is loaded across Linux, macOS, and Windows."""
     import discord.opus

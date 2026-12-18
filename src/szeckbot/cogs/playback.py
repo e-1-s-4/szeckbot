@@ -13,7 +13,7 @@ from discord.ext import commands
 from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.security.ssrf import SSRFError
-from szeckbot.ui.embeds import error_embed, info_embed, success_embed
+from szeckbot.ui.embeds import build_session_embed, error_embed, info_embed, success_embed
 from szeckbot.utils.formatting import format_duration, parse_seek_timestamp
 from szeckbot.utils.permissions import (
     can_control_track,
@@ -108,10 +108,23 @@ class PlaybackCog(commands.Cog):
         settings = await self.bot.settings_repo.get_settings(guild.id)
         is_dj = is_dj_or_admin(member, settings)
 
+        if settings.dj_only_queue and not is_dj:
+            return error_embed(
+                "DJ-Only Queue",
+                "This server currently restricts queueing to DJs and server managers.",
+            )
+
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             return error_embed(
                 "Queue Full",
                 f"The queue has reached the server limit of **{settings.max_queue_size}** tracks.",
+            )
+
+        user_queued = player.queue.count_for_requester(member.id)
+        if not is_dj and settings.max_user_queue_items > 0 and user_queued >= settings.max_user_queue_items:
+            return error_embed(
+                "Personal Queue Limit",
+                f"You already have **{user_queued}/{settings.max_user_queue_items}** tracks queued.",
             )
 
         tracks_meta: list[TrackMetadata] = []
@@ -128,6 +141,10 @@ class PlaybackCog(commands.Cog):
             tracks_meta.append(meta)
         elif query:
             remaining_slots = 100 if is_dj else max(1, settings.max_queue_size - len(player.queue))
+            if not is_dj and settings.max_user_queue_items > 0:
+                remaining_slots = min(
+                    remaining_slots, max(1, settings.max_user_queue_items - user_queued)
+                )
             resolved = await self.bot.media_resolver.resolve_query(
                 query, max_playlist_items=min(100, remaining_slots)
             )
@@ -142,6 +159,12 @@ class PlaybackCog(commands.Cog):
 
         accepted: list[QueuedTrack] = []
         rejected_count = 0
+        user_limit_capped = 0
+        max_add_for_user = (
+            settings.max_user_queue_items - user_queued
+            if (not is_dj and settings.max_user_queue_items > 0)
+            else None
+        )
         for meta in tracks_meta:
             if (
                 not is_dj
@@ -150,6 +173,9 @@ class PlaybackCog(commands.Cog):
                 and meta.duration > settings.max_track_duration
             ):
                 rejected_count += 1
+                continue
+            if max_add_for_user is not None and len(accepted) >= max_add_for_user:
+                user_limit_capped += 1
                 continue
             accepted.append(
                 QueuedTrack(
@@ -173,7 +199,7 @@ class PlaybackCog(commands.Cog):
 
         if playlist_title is not None:
             msg = f"Queued **{len(accepted)}** tracks from **{playlist_title}**."
-            if truncated:
+            if truncated or user_limit_capped:
                 msg += " *(Playlist capped by queue limits.)*"
             if rejected_count:
                 msg += f" *({rejected_count} skipped for exceeding max track duration.)*"
@@ -684,6 +710,16 @@ class PlaybackCog(commands.Cog):
         )
 
     @app_commands.command(
+        name="session", description="View live listening session summary and active configuration"
+    )
+    async def session_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        await interaction.response.send_message(embed=build_session_embed(player, settings))
+
+    @app_commands.command(
         name="chapters", description="View chapters for the currently playing track"
     )
     async def chapters_cmd(self, interaction: discord.Interaction) -> None:
@@ -775,6 +811,8 @@ class PlaybackCog(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         """Support Dedicated Request Channel mode when configured."""
         if message.author.bot or message.guild is None:
+            return
+        if message.type not in {discord.MessageType.default, discord.MessageType.reply}:
             return
         if message.content.startswith("/") and len(message.content) < 30:
             return

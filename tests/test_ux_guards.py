@@ -141,6 +141,7 @@ async def test_all_cogs_load_and_persistent_view_registers(bot_config: BotConfig
             "seek",
             "restart",
             "nowplaying",
+            "session",
             "chapters",
             "sleeptimer",
             "queue",
@@ -150,6 +151,7 @@ async def test_all_cogs_load_and_persistent_view_registers(bot_config: BotConfig
             "search",
             "lyrics",
             "filter",
+            "discover",
             "settings",
             "stats",
             "help",
@@ -160,6 +162,12 @@ async def test_all_cogs_load_and_persistent_view_registers(bot_config: BotConfig
 
         view = NowPlayingView(bot)
         assert len(view.children) == 12
+        filter_select = next(
+            item
+            for item in view.children
+            if getattr(item, "custom_id", None) == "szeckbot:np:filter_select"
+        )
+        assert len(getattr(filter_select, "options", [])) == 14
     finally:
         await bot.close()
 
@@ -179,15 +187,19 @@ async def test_media_resolver_routes_search_and_metadata(monkeypatch: pytest.Mon
         needs_stream_refresh=False,
     )
 
-    async def fake_search(
-        query: str, *, limit: int = 5, source: str = "youtube"
-    ) -> list[TrackMetadata]:
-        return [sample]
+    async def fake_search_best_match(
+        *,
+        title: str,
+        artist: str = "",
+        target_duration: int | None = None,
+        fallback_to_soundcloud: bool = True,
+    ) -> TrackMetadata:
+        return sample
 
     async def fake_resolve_stream(track: TrackMetadata) -> TrackMetadata:
         return sample
 
-    monkeypatch.setattr(yt, "search", fake_search)
+    monkeypatch.setattr(yt, "search_best_match", fake_search_best_match)
     monkeypatch.setattr(yt, "resolve_stream", fake_resolve_stream)
 
     resolver = MediaResolver(ytdlp=yt, direct=direct, metadata=meta, http_session=None)  # type: ignore[arg-type]

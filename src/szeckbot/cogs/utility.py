@@ -78,10 +78,22 @@ class UtilityCog(commands.Cog):
             return
 
         report = run_preflight(self.bot.config, require_token=True)
+        db_ms = await self.bot.db.measure_latency_ms()
+        metrics = getattr(self.bot, "metrics", None)
+        if metrics is not None:
+            metrics.record_db_latency(db_ms)
+
         lines = []
         for check in report.checks:
             icon = {"ok": "OK", "warn": "WARN", "fail": "FAIL"}[check.status]
             lines.append(f"**[{icon}] {check.name}:** {check.detail}")
+        lines.append(f"**[OK] SQLite Round-Trip:** {db_ms:.2f}ms")
+        if metrics is not None:
+            lines.append(
+                f"**[INFO] Operational Metrics:** played=`{metrics.tracks_played}` "
+                f"recoveries=`{metrics.stream_recoveries}` cache_hit=`{metrics.cache_hit_rate}%` "
+                f"failures=`{metrics.ffmpeg_failures + metrics.extraction_failures + metrics.playback_failures}`"
+            )
         await interaction.response.send_message(
             embed=info_embed("Szeckbot System Diagnostics", "\n".join(lines)),
             ephemeral=True,
@@ -103,15 +115,32 @@ class StatsCog(
         rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         rss_mb = rss_kb / 1024.0
         latency_ms = round(self.bot.latency * 1000)
+        db_ms = await self.bot.db.measure_latency_ms()
+        metrics = getattr(self.bot, "metrics", None)
 
         embed = info_embed(
             "Szeckbot Runtime Stats",
             f"**Uptime:** {format_duration(uptime_secs)}\n"
             f"**Gateway Latency:** {latency_ms}ms\n"
+            f"**SQLite Latency:** {db_ms:.2f}ms\n"
             f"**Guilds:** {len(self.bot.guilds)}\n"
             f"**Active Voice Players:** {self.bot.players.active_count()}\n"
+            f"**Queued Tracks:** {self.bot.players.total_queued_count()}\n"
             f"**Peak Memory (RSS):** {rss_mb:.1f} MiB",
         )
+        if metrics is not None:
+            embed.add_field(
+                name="Operational Metrics",
+                value=(
+                    f"Tracks Played: `{metrics.tracks_played}` | "
+                    f"Stream Recoveries: `{metrics.stream_recoveries}`\n"
+                    f"Autoplay Picks: `{metrics.autoplay_selections}` | "
+                    f"SponsorBlock Skips: `{metrics.sponsorblock_skips}`\n"
+                    f"Cache Hit Rate: `{metrics.cache_hit_rate}%` | "
+                    f"Audio/Ext Failures: `{metrics.ffmpeg_failures + metrics.extraction_failures}`"
+                ),
+                inline=False,
+            )
         embed.add_field(
             name="Runtime Versions",
             value=(
@@ -187,10 +216,14 @@ class StatsCog(
             or "None"
         )
 
+        streak = await self.bot.history_repo.get_user_streak_days(
+            interaction.user.id, guild_id=guild_id
+        )
         embed = info_embed(
             f"Listening Analytics — {interaction.user.display_name}",
             f"**Total Plays:** {summary.total_plays}\n"
-            f"**Total Playtime:** {format_duration(summary.total_duration_seconds)}",
+            f"**Total Playtime:** {format_duration(summary.total_duration_seconds)}\n"
+            f"**Listening Streak:** {streak} day(s)",
         )
         embed.add_field(name="Top Tracks", value=top_tracks, inline=False)
         embed.add_field(name="Top Artists", value=top_artists, inline=False)

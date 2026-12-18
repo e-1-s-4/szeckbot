@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -12,20 +13,25 @@ from szeckbot.db import (
     FilterPresetRepository,
     HistoryRepository,
     PlaylistRepository,
+    QueueSnapshotRepository,
     SettingsRepository,
+    UserPreferencesRepository,
 )
 from szeckbot.db.repositories import TrackInput
 
 
 async def test_migrations_idempotent_and_wal_enabled(db_manager: DatabaseManager) -> None:
     version = await db_manager.get_schema_version()
-    assert version == 2
+    assert version == 3
     second_run = await db_manager.migrate()
     assert second_run == []
 
     cur = await db_manager.conn.execute("PRAGMA journal_mode;")
     row = await cur.fetchone()
     assert row is not None and str(row[0]).lower() == "wal"
+
+    latency = await db_manager.measure_latency_ms()
+    assert latency >= 0.0
 
 
 async def test_settings_persistence_and_validation(tmp_path: Path) -> None:
@@ -39,10 +45,18 @@ async def test_settings_persistence_and_validation(tmp_path: Path) -> None:
         fair_queue=True,
         vote_skip_ratio=0.6,
         sponsorblock=True,
+        autoplay_mode="discovery",
+        crossfade_seconds=2.5,
+        dj_only_queue=True,
+        max_user_queue_items=10,
     )
     assert updated.default_volume == 65
     assert updated.fair_queue is True
     assert updated.sponsorblock is True
+    assert updated.autoplay_mode == "discovery"
+    assert updated.crossfade_seconds == pytest.approx(2.5)
+    assert updated.dj_only_queue is True
+    assert updated.max_user_queue_items == 10
 
     with pytest.raises(ValueError, match="Unsupported"):
         await repo1.update_settings(999, nonexistent_col=123)
@@ -56,10 +70,16 @@ async def test_settings_persistence_and_validation(tmp_path: Path) -> None:
     assert reloaded.default_volume == 65
     assert reloaded.fair_queue is True
     assert reloaded.vote_skip_ratio == pytest.approx(0.6)
+    assert reloaded.autoplay_mode == "discovery"
+    assert reloaded.crossfade_seconds == pytest.approx(2.5)
+    assert reloaded.dj_only_queue is True
+    assert reloaded.max_user_queue_items == 10
     await db2.close()
 
 
-async def test_playlist_lifecycle_and_atomic_reorder(db_manager: DatabaseManager) -> None:
+async def test_playlist_lifecycle_votes_export_and_atomic_reorder(
+    db_manager: DatabaseManager,
+) -> None:
     repo = PlaylistRepository(db_manager)
     pl = await repo.create_playlist(1, 10, "Chill Mix", visibility="shared")
     assert pl.visibility == "shared"
@@ -95,9 +115,19 @@ async def test_playlist_lifecycle_and_atomic_reorder(db_manager: DatabaseManager
     assert [i.title for i in items_after] == ["Track C", "Track B"]
     assert [i.position for i in items_after] == [1, 2]
 
+    # Playlist community voting & JSON export
+    assert await repo.vote_playlist(pl.id, 100, 1) == 1
+    assert await repo.vote_playlist(pl.id, 101, 1) == 2
+    assert await repo.vote_playlist(pl.id, 100, 0) == 1
+    exported = await repo.export_playlist_data(pl.id)
+    assert exported is not None
+    assert exported["vote_score"] == 1
+    assert exported["item_count"] == 2
+    assert len(exported["tracks"]) == 2
+
     # Shared visibility accessible to another user in same guild
     shared = await repo.get_accessible_playlist(1, 999, "Chill Mix")
-    assert shared is not None and shared.id == pl.id
+    assert shared is not None and shared.id == pl.id and shared.vote_score == 1
 
     renamed = await repo.rename_playlist(1, 10, "Chill Mix", "Late Night")
     assert renamed.name == "Late Night"
@@ -160,8 +190,13 @@ async def test_favorites_history_analytics_and_presets(db_manager: DatabaseManag
 
     user_stats = await history.get_user_stats(77, guild_id=10)
     assert user_stats.total_plays == 2
+    assert await history.get_user_streak_days(77, guild_id=10) >= 1
+
+    seeds = await history.get_discovery_seeds(guild_id=10, limit=5)
+    assert [s.title for s in seeds][:2] == ["Song 1", "Song 2"]
 
     presets = FilterPresetRepository(db_manager)
+    extra = json.dumps({"compressor": True, "eq_bands": [3.0, 2.0] + [0.0] * 8})
     saved = await presets.save_preset(
         user_id=77,
         name="MyBass",
@@ -171,7 +206,39 @@ async def test_favorites_history_analytics_and_presets(db_manager: DatabaseManag
         bass=6.0,
         treble=2.0,
         loudnorm=True,
+        extra_json=extra,
     )
     assert saved.bass == pytest.approx(6.0)
+    assert json.loads(saved.extra_json)["compressor"] is True
     assert len(await presets.list_presets(77)) == 1
     assert await presets.delete_preset(77, "MyBass") is True
+
+
+async def test_queue_snapshots_and_user_preferences(db_manager: DatabaseManager) -> None:
+    snap_repo = QueueSnapshotRepository(db_manager)
+    payload = json.dumps([{"title": "One", "url": "https://example.com/1"}])
+    saved = await snap_repo.save_snapshot(
+        guild_id=12,
+        owner_id=44,
+        name="Friday Set",
+        tracks_json=payload,
+        track_count=1,
+    )
+    assert saved.track_count == 1
+    fetched = await snap_repo.get_snapshot(12, "friday set")
+    assert fetched is not None and fetched.name == "Friday Set"
+    assert len(await snap_repo.list_snapshots(12)) == 1
+    assert await snap_repo.delete_snapshot(12, "Friday Set") is True
+
+    prefs_repo = UserPreferencesRepository(db_manager)
+    default_prefs = await prefs_repo.get_preferences(501)
+    assert default_prefs.preferred_lyrics_offset == 0.0
+    updated = await prefs_repo.update_preferences(
+        501,
+        preferred_lyrics_offset=-1.5,
+        preferred_source="soundcloud",
+        compact_mode=True,
+    )
+    assert updated.preferred_lyrics_offset == pytest.approx(-1.5)
+    assert updated.preferred_source == "soundcloud"
+    assert updated.compact_mode is True

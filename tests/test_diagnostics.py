@@ -1,11 +1,13 @@
-"""Tests for startup preflight diagnostics."""
+"""Tests for startup preflight diagnostics and operational metrics."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from szeckbot.config import BotConfig
-from szeckbot.diagnostics import check_davey_support, run_preflight
+from szeckbot.diagnostics import OperationalMetrics, check_davey_support, run_preflight
 
 
 def test_davey_and_pynacl_importable() -> None:
@@ -56,3 +58,15 @@ def test_preflight_detects_unwritable_db_dir(tmp_path: Path) -> None:
     db_check = next(c for c in report.checks if c.name == "sqlite_storage")
     assert db_check.status == "fail"
     assert report.ok is False
+
+
+def test_operational_metrics_tracking() -> None:
+    metrics = OperationalMetrics()
+    metrics.record_db_latency(2.0)
+    metrics.record_db_latency(6.0)
+    assert metrics.last_db_latency_ms == pytest.approx(6.0)
+    assert metrics.avg_db_latency_ms == pytest.approx(4.0)
+
+    metrics.cache_hits = 3
+    metrics.cache_misses = 1
+    assert metrics.cache_hit_rate == pytest.approx(0.75)

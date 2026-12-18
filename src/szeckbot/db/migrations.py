@@ -122,4 +122,55 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             ADD COLUMN sponsorblock_categories TEXT NOT NULL DEFAULT 'music_offtopic,intro,outro';
         """,
     ),
+    (
+        3,
+        "queue_snapshots_and_user_prefs",
+        """
+        ALTER TABLE guild_settings
+            ADD COLUMN autoplay_mode TEXT NOT NULL DEFAULT 'balanced';
+
+        ALTER TABLE guild_settings
+            ADD COLUMN crossfade_seconds REAL NOT NULL DEFAULT 0.0;
+
+        ALTER TABLE guild_settings
+            ADD COLUMN dj_only_queue INTEGER NOT NULL DEFAULT 0;
+
+        ALTER TABLE guild_settings
+            ADD COLUMN max_user_queue_items INTEGER NOT NULL DEFAULT 0;
+
+        ALTER TABLE filter_presets
+            ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}';
+
+        CREATE TABLE IF NOT EXISTS queue_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            tracks_json TEXT NOT NULL,
+            track_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (guild_id, name)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_queue_snapshots_guild
+            ON queue_snapshots (guild_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            user_id INTEGER PRIMARY KEY,
+            preferred_lyrics_offset REAL NOT NULL DEFAULT 0.0,
+            preferred_source TEXT NOT NULL DEFAULT 'youtube',
+            compact_mode INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS playlist_votes (
+            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL,
+            vote INTEGER NOT NULL DEFAULT 1 CHECK (vote IN (-1, 1)),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (playlist_id, user_id)
+        );
+        """,
+    ),
 ]

@@ -1,10 +1,13 @@
-"""Isolated yt-dlp audio provider supporting YouTube, SoundCloud, and Bandcamp."""
+"""Isolated yt-dlp audio provider with concurrency limits, caching, match scoring, and radio."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from collections import OrderedDict
+from difflib import SequenceMatcher
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -20,12 +23,76 @@ from szeckbot.providers.models import (
     TrackNotFoundError,
     TrackUnavailableError,
 )
-from szeckbot.security.ssrf import sanitize_input_text, validate_http_url_async
+from szeckbot.security.ssrf import (
+    sanitize_input_text,
+    validate_http_url_async,
+    validate_thumbnail_url,
+)
 
 logger = logging.getLogger(__name__)
 
 # Conservative cache window before refreshing extracted stream URLs
 STREAM_URL_TTL_SECONDS = 3600.0
+SEARCH_CACHE_TTL_SECONDS = 300.0
+_NOISY_VARIANTS = ("nightcore", "slowed", "reverb", "8d", "karaoke", "instrumental", "cover", "live")
+
+
+def normalize_artist_name(artist: str) -> str:
+    cleaned = re.sub(r"\s*-\s*topic$", "", artist.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?i)vevo$", "", cleaned).strip()
+    return cleaned or "Unknown"
+
+
+def normalize_match_text(text: str) -> str:
+    lowered = text.lower()
+    lowered = re.sub(r"[\(\[\{].*?[\)\]\}]", " ", lowered)
+    lowered = re.sub(r"[^a-z0-9\s]+", " ", lowered)
+    return re.sub(r"\s+", " ", lowered).strip()
+
+
+def score_candidate_match(
+    query_title: str,
+    query_artist: str,
+    candidate: TrackMetadata,
+    *,
+    target_duration: int | None = None,
+) -> float:
+    """Score how closely a search candidate matches a desired track title/artist/duration."""
+    norm_q_title = normalize_match_text(query_title)
+    norm_c_title = normalize_match_text(candidate.title)
+    norm_q_artist = normalize_match_text(normalize_artist_name(query_artist))
+    norm_c_artist = normalize_match_text(normalize_artist_name(candidate.artist))
+
+    score = SequenceMatcher(None, norm_q_title, norm_c_title).ratio() * 60.0
+
+    if norm_q_title and norm_q_title in norm_c_title:
+        score += 18.0
+
+    if norm_q_artist and norm_q_artist != "unknown":
+        if norm_q_artist in norm_c_artist or norm_q_artist in norm_c_title:
+            score += 24.0
+        else:
+            score += SequenceMatcher(None, norm_q_artist, norm_c_artist).ratio() * 16.0
+
+    raw_q_full = f"{query_title} {query_artist}".lower()
+    raw_c_title = candidate.title.lower()
+    for variant in _NOISY_VARIANTS:
+        if variant in raw_c_title and variant not in raw_q_full:
+            score -= 22.0
+
+    if target_duration and candidate.duration:
+        diff = abs(candidate.duration - target_duration)
+        if diff <= 3:
+            score += 15.0
+        elif diff <= 10:
+            score += 8.0
+        elif diff > 45:
+            score -= min(25.0, (diff - 45) * 0.25)
+
+    if candidate.is_live and "live" not in raw_q_full:
+        score -= 20.0
+
+    return score
 
 
 def _classify_ytdlp_error(exc: Exception) -> Exception:
@@ -94,7 +161,6 @@ def _select_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, st
     if isinstance(raw_headers, dict):
         headers = {str(k): str(v) for k, v in raw_headers.items()}
 
-    # Prefer pure audio formats first
     formats = info.get("formats") or []
     audio_only = [
         f
@@ -142,7 +208,6 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
         and not webpage_url.startswith(("http://", "https://"))
         and (info.get("ie_key", "").lower().startswith("youtube") or info.get("id"))
     ):
-        # Flat playlist entries on YouTube sometimes return video IDs in 'url'
         webpage_url = f"https://www.youtube.com/watch?v={info['id']}"
 
     raw_duration = info.get("duration")
@@ -160,16 +225,14 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
             expires_at = time.monotonic() + STREAM_URL_TTL_SECONDS
 
     title = sanitize_input_text(str(info.get("title") or "Unknown Title"), max_length=250)
-    artist = sanitize_input_text(
-        str(
-            info.get("artist")
-            or info.get("creator")
-            or info.get("uploader")
-            or info.get("channel")
-            or "Unknown"
-        ),
-        max_length=160,
+    raw_artist = str(
+        info.get("artist")
+        or info.get("creator")
+        or info.get("uploader")
+        or info.get("channel")
+        or "Unknown"
     )
+    artist = normalize_artist_name(sanitize_input_text(raw_artist, max_length=160))
     album = info.get("album")
     album_clean = sanitize_input_text(str(album), max_length=160) if album else None
     thumb = info.get("thumbnail")
@@ -177,6 +240,7 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
         last_thumb = info["thumbnails"][-1]
         if isinstance(last_thumb, dict):
             thumb = last_thumb.get("url")
+    safe_thumb = validate_thumbnail_url(str(thumb)) if thumb else None
 
     track_id = str(info.get("id") or webpage_url)
     provider = _detect_provider(
@@ -191,7 +255,7 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
         provider=provider,
         duration=duration,
         album=album_clean,
-        thumbnail_url=str(thumb) if thumb else None,
+        thumbnail_url=safe_thumb,
         stream_url=stream_url,
         stream_expires_at=expires_at,
         is_live=is_live,
@@ -202,7 +266,12 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
 
 
 class YtDlpProvider:
-    """Thread-isolated yt-dlp provider with TLS verification intact."""
+    """Thread-isolated yt-dlp provider with bounded concurrency, TTL caching, and TLS verification."""
+
+    def __init__(self, *, max_concurrent: int = 4, cache_size: int = 256) -> None:
+        self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
+        self._cache_size = cache_size
+        self._search_cache: OrderedDict[str, tuple[float, list[TrackMetadata]]] = OrderedDict()
 
     def _base_options(
         self, *, flat: bool = False, playlist_end: int | None = None
@@ -223,12 +292,32 @@ class YtDlpProvider:
         return opts
 
     def _extract_sync(self, target: str, opts: dict[str, Any]) -> dict[str, Any]:
-        # Instantiate YoutubeDL per call so no shared instance crosses threads
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(target, download=False)
         if not isinstance(info, dict):
             raise TrackNotFoundError("Extractor returned no metadata.")
         return info
+
+    async def _run_extract(self, target: str, opts: dict[str, Any]) -> dict[str, Any]:
+        async with self._semaphore:
+            return await asyncio.to_thread(self._extract_sync, target, opts)
+
+    def _get_cached_search(self, key: str) -> list[TrackMetadata] | None:
+        entry = self._search_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, items = entry
+        if time.monotonic() > expires_at:
+            self._search_cache.pop(key, None)
+            return None
+        self._search_cache.move_to_end(key)
+        return list(items)
+
+    def _set_cached_search(self, key: str, items: list[TrackMetadata]) -> None:
+        self._search_cache[key] = (time.monotonic() + SEARCH_CACHE_TTL_SECONDS, list(items))
+        self._search_cache.move_to_end(key)
+        while len(self._search_cache) > self._cache_size:
+            self._search_cache.popitem(last=False)
 
     async def search(
         self, query: str, *, limit: int = 5, source: str = "youtube"
@@ -237,12 +326,18 @@ class YtDlpProvider:
         if not clean:
             raise TrackNotFoundError("Search query cannot be empty.")
         bounded_limit = max(1, min(limit, 10))
-        prefix = "scsearch" if source == "soundcloud" else "ytsearch"
+        norm_source = source.lower()
+        cache_key = f"{norm_source}:{bounded_limit}:{clean.lower()}"
+        cached = self._get_cached_search(cache_key)
+        if cached is not None:
+            return cached
+
+        prefix = "scsearch" if norm_source == "soundcloud" else "ytsearch"
         search_expr = f"{prefix}{bounded_limit}:{clean}"
         opts = self._base_options(flat=True, playlist_end=bounded_limit)
 
         try:
-            info = await asyncio.to_thread(self._extract_sync, search_expr, opts)
+            info = await self._run_extract(search_expr, opts)
         except Exception as exc:
             raise _classify_ytdlp_error(exc) from exc
 
@@ -260,7 +355,42 @@ class YtDlpProvider:
 
         if not results:
             raise TrackNotFoundError(f"No playable results found for '{clean}'.")
-        return results[:bounded_limit]
+        final = results[:bounded_limit]
+        self._set_cached_search(cache_key, final)
+        return final
+
+    async def search_best_match(
+        self,
+        *,
+        title: str,
+        artist: str = "",
+        target_duration: int | None = None,
+        fallback_to_soundcloud: bool = True,
+    ) -> TrackMetadata:
+        """Search and score candidates across YouTube (and optional SoundCloud fallback)."""
+        query = f"{artist} - {title}".strip(" -") if artist else title
+        candidates: list[TrackMetadata] = []
+        last_exc: Exception | None = None
+        for source in ("youtube", "soundcloud") if fallback_to_soundcloud else ("youtube",):
+            try:
+                candidates = await self.search(query, limit=5, source=source)
+                if candidates:
+                    break
+            except Exception as exc:
+                last_exc = exc
+                continue
+
+        if not candidates:
+            if last_exc is not None:
+                raise last_exc
+            raise TrackNotFoundError(f"No playable match found for '{query}'.")
+
+        return max(
+            candidates,
+            key=lambda c: score_candidate_match(
+                title, artist, c, target_duration=target_duration
+            ),
+        )
 
     async def resolve_url(
         self, url: str, *, max_playlist_items: int = 100
@@ -273,7 +403,7 @@ class YtDlpProvider:
         )
 
         try:
-            info = await asyncio.to_thread(self._extract_sync, validated_url, opts)
+            info = await self._run_extract(validated_url, opts)
         except Exception as exc:
             raise _classify_ytdlp_error(exc) from exc
 
@@ -315,7 +445,7 @@ class YtDlpProvider:
         opts = self._base_options(flat=False, playlist_end=None)
 
         try:
-            info = await asyncio.to_thread(self._extract_sync, validated_url, opts)
+            info = await self._run_extract(validated_url, opts)
         except Exception as exc:
             raise _classify_ytdlp_error(exc) from exc
 
@@ -332,37 +462,68 @@ class YtDlpProvider:
         return refreshed
 
     async def get_related(
-        self, track: TrackMetadata, *, exclude_urls: set[str], limit: int = 5
+        self,
+        track: TrackMetadata,
+        *,
+        exclude_urls: set[str],
+        limit: int = 5,
+        mode: str = "balanced",
     ) -> list[TrackMetadata]:
-        """Fetch genuine related tracks via YouTube Mix or artist/title search."""
+        """Fetch genuine related tracks via YouTube Mix or artist/title search with diversity."""
         candidates: list[TrackMetadata] = []
-        if track.provider == "youtube" and track.track_id and len(track.track_id) == 11:
+        norm_mode = mode.lower()
+
+        if (
+            norm_mode in {"balanced", "discovery"}
+            and track.provider == "youtube"
+            and track.track_id
+            and len(track.track_id) == 11
+        ):
             mix_url = f"https://www.youtube.com/watch?v={track.track_id}&list=RD{track.track_id}"
             try:
-                resolved = await self.resolve_url(mix_url, max_playlist_items=limit + 6)
+                resolved = await self.resolve_url(mix_url, max_playlist_items=limit + 10)
                 if isinstance(resolved, PlaylistResolution):
                     candidates.extend(resolved.tracks)
             except Exception as exc:
                 logger.debug("YouTube Mix autoplay fallback triggered: %s", exc)
 
-        if len(candidates) < limit:
-            query_parts = [p for p in (track.artist, track.title) if p and p != "Unknown"]
-            search_query = " ".join(query_parts) or track.title
+        if len(candidates) < limit or norm_mode == "artist":
+            artist_clean = normalize_artist_name(track.artist)
+            if norm_mode == "artist" and artist_clean != "Unknown":
+                search_query = f"{artist_clean} top songs"
+            else:
+                query_parts = [p for p in (artist_clean, track.title) if p and p != "Unknown"]
+                search_query = " ".join(query_parts) or track.title
             try:
-                searched = await self.search(search_query, limit=limit + 5)
+                searched = await self.search(search_query, limit=limit + 6)
                 candidates.extend(searched)
             except Exception as exc:
                 logger.debug("Related search fallback failed: %s", exc)
 
         filtered: list[TrackMetadata] = []
-        seen = set(exclude_urls)
-        seen.add(track.webpage_url)
+        seen_urls = set(exclude_urls)
+        seen_urls.add(track.webpage_url)
+        seen_titles: set[str] = {normalize_match_text(track.title)}
+        artist_counts: dict[str, int] = {}
+
         for cand in candidates:
-            if cand.webpage_url in seen:
+            if cand.webpage_url in seen_urls or cand.track_id == track.track_id:
                 continue
-            if cand.track_id == track.track_id:
+            norm_title = normalize_match_text(cand.title)
+            if norm_title and norm_title in seen_titles:
                 continue
-            seen.add(cand.webpage_url)
+            artist_key = normalize_match_text(normalize_artist_name(cand.artist))
+            if norm_mode == "discovery" and artist_key == normalize_match_text(
+                normalize_artist_name(track.artist)
+            ):
+                continue
+            if artist_key and artist_counts.get(artist_key, 0) >= 2:
+                continue
+            seen_urls.add(cand.webpage_url)
+            if norm_title:
+                seen_titles.add(norm_title)
+            if artist_key:
+                artist_counts[artist_key] = artist_counts.get(artist_key, 0) + 1
             filtered.append(cand)
             if len(filtered) >= limit:
                 break

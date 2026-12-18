@@ -1,8 +1,33 @@
-"""FFmpeg audio filter presets and seek/pause-safe filtergraph builder."""
+"""FFmpeg audio filter presets, 10-band EQ, and seek/pause-safe filtergraph builder."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+EQ_BAND_FREQUENCIES: tuple[int, ...] = (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+EQ_BAND_LABELS: tuple[str, ...] = (
+    "31Hz",
+    "62Hz",
+    "125Hz",
+    "250Hz",
+    "500Hz",
+    "1kHz",
+    "2kHz",
+    "4kHz",
+    "8kHz",
+    "16kHz",
+)
+_ZERO_EQ: tuple[float, ...] = (0.0,) * 10
+_SAFE_FILTERGRAPH_PATTERN = re.compile(r"^[A-Za-z0-9_=:.,/*+\-|() ]+$")
+
+
+def normalize_eq_bands(bands: tuple[float, ...] | list[float] | None) -> tuple[float, ...]:
+    """Clamp and normalize a 10-band graphic EQ tuple to [-12.0, +12.0] dB."""
+    if not bands:
+        return _ZERO_EQ
+    padded = list(bands[:10]) + [0.0] * max(0, 10 - len(bands))
+    return tuple(round(max(-12.0, min(12.0, float(v))), 2) for v in padded)
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +39,13 @@ class FilterProfile:
     treble: float = 0.0
     loudnorm: bool = False
     label: str = "Off"
+    compressor: bool = False
+    stereo_width: float = 1.0
+    mono: bool = False
+    vocal_boost: bool = False
+    reverb: float = 0.0
+    echo: bool = False
+    eq_bands: tuple[float, ...] = _ZERO_EQ
 
     @property
     def is_active(self) -> bool:
@@ -24,6 +56,13 @@ class FilterProfile:
             or abs(self.bass) > 0.1
             or abs(self.treble) > 0.1
             or self.loudnorm
+            or self.compressor
+            or abs(self.stereo_width - 1.0) > 0.05
+            or self.mono
+            or self.vocal_boost
+            or self.reverb > 0.02
+            or self.echo
+            or any(abs(v) > 0.1 for v in self.eq_bands)
         )
 
     @property
@@ -35,6 +74,8 @@ class FilterProfile:
             base_rate = 0.80
         elif self.key == "slowed_reverb":
             base_rate = 0.85
+        elif self.key == "lofi":
+            base_rate = 0.96
         return max(0.5, min(4.0, base_rate * self.speed))
 
     def with_loudnorm(self, enabled: bool) -> FilterProfile:
@@ -46,6 +87,13 @@ class FilterProfile:
             treble=self.treble,
             loudnorm=enabled,
             label=self.label,
+            compressor=self.compressor,
+            stereo_width=self.stereo_width,
+            mono=self.mono,
+            vocal_boost=self.vocal_boost,
+            reverb=self.reverb,
+            echo=self.echo,
+            eq_bands=self.eq_bands,
         )
 
 
@@ -60,6 +108,18 @@ FILTER_PRESETS: dict[str, FilterProfile] = {
     "soft": FilterProfile(key="soft", label="Soft / Warm"),
     "slowed_reverb": FilterProfile(key="slowed_reverb", label="Slowed + Reverb"),
     "loudnorm": FilterProfile(key="loudnorm", loudnorm=True, label="Loudness Norm"),
+    "vocal_boost": FilterProfile(key="vocal_boost", vocal_boost=True, label="Vocal Boost"),
+    "compressor": FilterProfile(key="compressor", compressor=True, label="Dynamic Compressor"),
+    "wide": FilterProfile(key="wide", stereo_width=1.75, label="Stereo Widener"),
+    "mono": FilterProfile(key="mono", mono=True, label="Mono Mode"),
+    "echo": FilterProfile(key="echo", echo=True, label="Concert Echo"),
+    "lofi": FilterProfile(key="lofi", label="Lo-Fi Tape"),
+    "electronic": FilterProfile(
+        key="electronic",
+        eq_bands=(5.0, 4.0, 2.0, 0.0, -1.5, 0.0, 1.5, 3.0, 4.0, 3.0),
+        compressor=True,
+        label="Electronic / Club",
+    ),
 }
 
 
@@ -69,12 +129,25 @@ def clamp_filter_values(
     pitch: float = 1.0,
     bass: float = 0.0,
     treble: float = 0.0,
+    stereo_width: float = 1.0,
+    reverb: float = 0.0,
 ) -> tuple[float, float, float, float]:
     return (
         max(0.5, min(2.0, float(speed))),
         max(0.5, min(2.0, float(pitch))),
         max(-12.0, min(15.0, float(bass))),
         max(-12.0, min(15.0, float(treble))),
+    )
+
+
+def clamp_extended_values(
+    *,
+    stereo_width: float = 1.0,
+    reverb: float = 0.0,
+) -> tuple[float, float]:
+    return (
+        max(0.0, min(2.5, float(stereo_width))),
+        max(0.0, min(1.0, float(reverb))),
     )
 
 
@@ -93,7 +166,21 @@ def _atempo_chain(factor: float) -> list[str]:
     return stages
 
 
-def build_ffmpeg_filtergraph(profile: FilterProfile) -> str | None:
+def validate_filtergraph_string(filtergraph: str) -> str:
+    """Strictly validate FFmpeg -af filtergraph characters to prevent option injection."""
+    cleaned = filtergraph.strip()
+    if not cleaned:
+        raise ValueError("Filtergraph cannot be empty.")
+    if not _SAFE_FILTERGRAPH_PATTERN.fullmatch(cleaned):
+        raise ValueError("Filtergraph contains disallowed characters.")
+    return cleaned
+
+
+def build_ffmpeg_filtergraph(
+    profile: FilterProfile,
+    *,
+    fade_in_seconds: float = 0.0,
+) -> str | None:
     """Build a deterministic FFmpeg -af filtergraph string for a FilterProfile."""
     filters: list[str] = []
 
@@ -120,7 +207,19 @@ def build_ffmpeg_filtergraph(profile: FilterProfile) -> str | None:
             "aresample=48000",
             "aecho=0.8:0.88:60:0.4",
         ],
+        "lofi": [
+            "asetrate=48000*0.96",
+            "aresample=48000",
+            "highpass=f=140",
+            "lowpass=f=3600",
+        ],
         "loudnorm": [],
+        "vocal_boost": [],
+        "compressor": [],
+        "wide": [],
+        "mono": [],
+        "echo": [],
+        "electronic": [],
     }
 
     filters.extend(preset_filters.get(profile.key, []))
@@ -131,11 +230,14 @@ def build_ffmpeg_filtergraph(profile: FilterProfile) -> str | None:
         bass=profile.bass,
         treble=profile.treble,
     )
+    stereo_width, reverb = clamp_extended_values(
+        stereo_width=profile.stereo_width,
+        reverb=profile.reverb,
+    )
 
     if abs(pitch - 1.0) > 0.01:
         filters.append(f"asetrate=48000*{pitch:.4f}")
         filters.append("aresample=48000")
-        # Compensate tempo when only pitch was requested unless speed also changed
         filters.extend(_atempo_chain(speed / pitch))
     elif abs(speed - 1.0) > 0.01:
         filters.extend(_atempo_chain(speed))
@@ -145,7 +247,37 @@ def build_ffmpeg_filtergraph(profile: FilterProfile) -> str | None:
     if abs(treble) > 0.1:
         filters.append(f"equalizer=f=8000:width_type=h:width=2500:g={treble:.1f}")
 
+    eq_bands = normalize_eq_bands(profile.eq_bands)
+    for freq, gain in zip(EQ_BAND_FREQUENCIES, eq_bands, strict=True):
+        if abs(gain) > 0.1:
+            width = max(24, int(freq * 0.7))
+            filters.append(f"equalizer=f={freq}:width_type=h:width={width}:g={gain:.1f}")
+
+    if profile.vocal_boost:
+        filters.append("equalizer=f=300:width_type=h:width=200:g=-2.0")
+        filters.append("equalizer=f=2800:width_type=h:width=1600:g=4.5")
+
+    if profile.mono:
+        filters.append("pan=mono|c0=0.5*c0+0.5*c1")
+    elif abs(stereo_width - 1.0) > 0.05:
+        filters.append(f"extrastereo=m={stereo_width:.2f}")
+
+    if profile.echo:
+        filters.append("aecho=0.8:0.75:260:0.35")
+    elif reverb > 0.02:
+        decay = round(0.15 + reverb * 0.45, 2)
+        filters.append(f"aecho=0.8:0.88:45|90:{decay}|{decay * 0.7:.2f}")
+
+    if profile.compressor:
+        filters.append("acompressor=threshold=-18dB:ratio=3:attack=10:release=120:makeup=2")
+
+    if fade_in_seconds > 0.05:
+        clamped_fade = max(0.1, min(5.0, float(fade_in_seconds)))
+        filters.append(f"afade=t=in:st=0:d={clamped_fade:.2f}")
+
     if profile.loudnorm or profile.key == "loudnorm":
         filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
 
-    return ",".join(filters) if filters else None
+    if not filters:
+        return None
+    return validate_filtergraph_string(",".join(filters))

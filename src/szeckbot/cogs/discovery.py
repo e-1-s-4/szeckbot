@@ -1,21 +1,48 @@
-"""Search, LRCLIB synced lyrics, and real-time FFmpeg audio filters cog."""
+"""Search, LRCLIB synced lyrics, discovery radio, and real-time FFmpeg audio filters cog."""
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile, clamp_filter_values
-from szeckbot.providers.models import ProviderError
+from szeckbot.audio.filters import (
+    EQ_BAND_LABELS,
+    FILTER_PRESETS,
+    FilterProfile,
+    clamp_extended_values,
+    clamp_filter_values,
+    normalize_eq_bands,
+)
+from szeckbot.audio.queue import QueuedTrack
+from szeckbot.providers.models import ProviderError, TrackMetadata
 from szeckbot.ui.embeds import build_lyrics_embed, error_embed, info_embed, success_embed
 from szeckbot.ui.views import LyricsView, SearchSelectView
-from szeckbot.utils.permissions import can_control_track, ensure_same_voice
+from szeckbot.utils.permissions import can_control_track, ensure_same_voice, is_dj_or_admin
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+
+_MOOD_QUERIES: dict[str, str] = {
+    "lofi": "lofi hip hop chill beats instrumental",
+    "workout": "high energy workout electronic hype mix",
+    "chill": "late night chill R&B ambient indie",
+    "acoustic": "acoustic indie folk unplugged sessions",
+    "synth": "synthwave retrowave electronic instrumental",
+    "ambient": "ambient classical cinematic instrumental focus",
+}
+
+_DECADE_QUERIES: dict[str, str] = {
+    "1970s": "best classic hits of the 1970s",
+    "1980s": "best 1980s synth pop rock classics",
+    "1990s": "best 1990s alternative hip hop pop classics",
+    "2000s": "best 2000s hits throwback playlist",
+    "2010s": "best 2010s top hits essentials",
+    "2020s": "top 2020s popular songs hits",
+}
 
 
 class DiscoveryCog(commands.Cog):
@@ -30,6 +57,7 @@ class DiscoveryCog(commands.Cog):
         source=[
             app_commands.Choice(name="YouTube", value="youtube"),
             app_commands.Choice(name="SoundCloud", value="soundcloud"),
+            app_commands.Choice(name="Bandcamp", value="bandcamp"),
         ]
     )
     async def search_cmd(
@@ -50,7 +78,15 @@ class DiscoveryCog(commands.Cog):
             return
 
         await interaction.response.defer()
-        provider_source = source.value if source else "youtube"
+        if source is not None:
+            provider_source = source.value
+            await self.bot.user_prefs_repo.update_preferences(
+                interaction.user.id, preferred_source=provider_source
+            )
+        else:
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            provider_source = prefs.preferred_source or "youtube"
+
         try:
             results = await self.bot.media_resolver.search_tracks(
                 query, limit=8, source=provider_source
@@ -77,13 +113,16 @@ class DiscoveryCog(commands.Cog):
 
     @app_commands.command(name="lyrics", description="Fetch plain or live-synced lyrics via LRCLIB")
     @app_commands.describe(
-        query="Song title (defaults to active track)", artist="Optional artist name"
+        query="Song title (defaults to active track)",
+        artist="Optional artist name",
+        offset="Optional manual sync offset in seconds (-30 to +30)",
     )
     async def lyrics_cmd(
         self,
         interaction: discord.Interaction,
         query: str | None = None,
         artist: str | None = None,
+        offset: app_commands.Range[float, -30.0, 30.0] | None = None,
     ) -> None:
         if interaction.guild is None:
             return
@@ -110,13 +149,33 @@ class DiscoveryCog(commands.Cog):
             use_live_sync = True
 
         await interaction.response.defer()
-        result = await self.bot.lyrics_client.get_lyrics(
+        if offset is not None:
+            effective_offset = float(offset)
+            await self.bot.user_prefs_repo.update_preferences(
+                interaction.user.id, preferred_lyrics_offset=effective_offset
+            )
+        else:
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            effective_offset = prefs.preferred_lyrics_offset
+
+        candidates = await self.bot.lyrics_client.search_candidates(
             self.bot.http_session,
             query=target_query,
             artist=target_artist,
             duration=target_duration,
+            limit=4,
         )
-        if result is None:
+        if not candidates:
+            fallback = await self.bot.lyrics_client.get_lyrics(
+                self.bot.http_session,
+                query=target_query,
+                artist=target_artist,
+                duration=target_duration,
+            )
+            if fallback is not None:
+                candidates = [fallback]
+
+        if not candidates:
             await interaction.followup.send(
                 embed=error_embed(
                     "Lyrics Not Found", f"No lyrics found on LRCLIB for **{target_query}**."
@@ -125,12 +184,14 @@ class DiscoveryCog(commands.Cog):
             )
             return
 
+        result = candidates[0]
         synced = use_live_sync and bool(result.synced_lyrics)
         embed, total_pages = build_lyrics_embed(
             result,
             page=0,
             synced=synced,
             position_seconds=player.playback_position() if use_live_sync else 0.0,
+            offset_seconds=effective_offset,
         )
         view = LyricsView(
             self.bot,
@@ -139,16 +200,288 @@ class DiscoveryCog(commands.Cog):
             result=result,
             total_pages=total_pages,
             synced=synced,
+            offset_seconds=effective_offset,
+            candidates=candidates,
         )
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         if synced:
             view.start_sync_loop(msg)
 
 
+class DiscoverRadioCog(
+    commands.GroupCog,
+    name="discover",
+    description="History-seeded recommendations, radio stations, mood mixes, and decade charts",
+):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+        super().__init__()
+
+    @app_commands.command(
+        name="recommendations",
+        description="Discover tracks tailored to your server and personal listening history",
+    )
+    async def recommendations_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction)
+        if vc is None or interaction.guild is None:
+            return
+        await interaction.response.defer()
+        seeds = await self.bot.history_repo.get_discovery_seeds(
+            guild_id=interaction.guild.id, user_id=interaction.user.id, limit=3
+        )
+        if not seeds:
+            seeds = await self.bot.history_repo.get_discovery_seeds(
+                guild_id=interaction.guild.id, user_id=None, limit=3
+            )
+
+        player = self.bot.players.get(interaction.guild.id)
+        if not seeds and player.current is None:
+            await interaction.followup.send(
+                embed=info_embed(
+                    "Not Enough History",
+                    "Play a few tracks first or try `/discover mood` or `/discover radio`!",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if seeds:
+            seed_track = TrackMetadata(
+                track_id=seeds[0].url,
+                title=seeds[0].title,
+                artist=seeds[0].artist,
+                webpage_url=seeds[0].url,
+                provider=seeds[0].provider,
+                duration=seeds[0].duration,
+            )
+        else:
+            assert player.current is not None
+            seed_track = player.current.metadata
+
+        recent_urls = await self.bot.history_repo.get_recent_track_urls(
+            interaction.guild.id, limit=25
+        )
+        candidates = await self.bot.media_resolver.get_related_tracks(
+            seed_track,
+            exclude_urls=recent_urls,
+            limit=8,
+            mode="discovery",
+        )
+        if not candidates:
+            await interaction.followup.send(
+                embed=error_embed("No Recommendations", "Could not find related recommendations."),
+                ephemeral=True,
+            )
+            return
+
+        view = SearchSelectView(
+            self.bot,
+            results=candidates,
+            user_id=interaction.user.id,
+            guild_id=interaction.guild.id,
+            channel_id=interaction.channel_id or 0,
+        )
+        lines = [
+            f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(candidates, start=1)
+        ]
+        embed = info_embed(
+            f"Recommended Based on '{seed_track.title}'",
+            "\n".join(lines),
+        )
+        embed.set_footer(text="Select one or more tracks to queue.")
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
+        view.message = msg
+
+    @app_commands.command(
+        name="radio", description="Start an endless radio mix from a song, artist, or active track"
+    )
+    @app_commands.describe(seed="Optional song/artist seed (defaults to active track or history)")
+    async def radio_cmd(
+        self, interaction: discord.Interaction, seed: str | None = None
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed("DJ-Only Queue", "Only DJs can queue radio tracks right now."),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        recent_urls = await self.bot.history_repo.get_recent_track_urls(
+            interaction.guild.id, limit=25
+        )
+        tracks_to_queue: list[QueuedTrack] = []
+
+        seed_track: TrackMetadata
+        if seed:
+            try:
+                resolved = await self.bot.media_resolver.resolve_query(seed, max_playlist_items=1)
+                seed_track = resolved.tracks[0] if hasattr(resolved, "tracks") else resolved  # type: ignore[assignment]
+            except ProviderError as exc:
+                await interaction.followup.send(
+                    embed=error_embed("Radio Seed Failed", str(exc)),
+                    ephemeral=True,
+                )
+                return
+            tracks_to_queue.append(
+                QueuedTrack(
+                    metadata=seed_track,
+                    requester_id=interaction.user.id,
+                    requester_name=interaction.user.display_name,
+                    request_channel_id=interaction.channel_id or 0,
+                )
+            )
+        elif player.current is not None:
+            seed_track = player.current.metadata
+        else:
+            seeds = await self.bot.history_repo.get_discovery_seeds(
+                guild_id=interaction.guild.id, user_id=None, limit=1
+            )
+            if not seeds:
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "Radio Seed Needed", "Pass a `seed` song/artist or play a track first."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            seed_track = TrackMetadata(
+                track_id=seeds[0].url,
+                title=seeds[0].title,
+                artist=seeds[0].artist,
+                webpage_url=seeds[0].url,
+                provider=seeds[0].provider,
+                duration=seeds[0].duration,
+            )
+
+        related = await self.bot.media_resolver.get_related_tracks(
+            seed_track,
+            exclude_urls=recent_urls | {seed_track.webpage_url},
+            limit=5,
+            mode=settings.autoplay_mode,
+        )
+        for meta in related:
+            tracks_to_queue.append(
+                QueuedTrack(
+                    metadata=meta,
+                    requester_id=interaction.user.id,
+                    requester_name=interaction.user.display_name,
+                    request_channel_id=interaction.channel_id or 0,
+                )
+            )
+
+        if not tracks_to_queue:
+            await interaction.followup.send(
+                embed=error_embed("Radio Unavailable", "Could not build radio station tracks."),
+                ephemeral=True,
+            )
+            return
+
+        async with player.lock:
+            player.autoplay = True
+        await player.enqueue_and_play(tracks_to_queue[:8], vc)
+        await interaction.followup.send(
+            embed=success_embed(
+                "Radio Station Started",
+                f"Queued **{len(tracks_to_queue[:8])}** tracks inspired by **{seed_track.title}** with Autoplay enabled.",
+            )
+        )
+
+    @app_commands.command(name="mood", description="Browse curated tracks by listening mood")
+    @app_commands.choices(
+        mood=[
+            app_commands.Choice(name="Focus / Lo-Fi", value="lofi"),
+            app_commands.Choice(name="Workout / Hype", value="workout"),
+            app_commands.Choice(name="Chill / Late Night", value="chill"),
+            app_commands.Choice(name="Acoustic / Indie", value="acoustic"),
+            app_commands.Choice(name="Electronic / Synth", value="synth"),
+            app_commands.Choice(name="Ambient / Classical", value="ambient"),
+        ]
+    )
+    async def mood_cmd(
+        self, interaction: discord.Interaction, mood: app_commands.Choice[str]
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if vc is None or interaction.guild is None:
+            return
+        await interaction.response.defer()
+        query = _MOOD_QUERIES.get(mood.value, mood.name)
+        try:
+            results = await self.bot.media_resolver.search_tracks(query, limit=8)
+        except ProviderError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Discovery Failed", str(exc)),
+                ephemeral=True,
+            )
+            return
+        view = SearchSelectView(
+            self.bot,
+            results=results,
+            user_id=interaction.user.id,
+            guild_id=interaction.guild.id,
+            channel_id=interaction.channel_id or 0,
+        )
+        lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
+        embed = info_embed(f"Mood Discovery — {mood.name}", "\n".join(lines))
+        embed.set_footer(text="Select one or more tracks to queue.")
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
+        view.message = msg
+
+    @app_commands.command(name="decade", description="Browse classic tracks from a chosen decade")
+    @app_commands.choices(
+        decade=[
+            app_commands.Choice(name="1970s", value="1970s"),
+            app_commands.Choice(name="1980s", value="1980s"),
+            app_commands.Choice(name="1990s", value="1990s"),
+            app_commands.Choice(name="2000s", value="2000s"),
+            app_commands.Choice(name="2010s", value="2010s"),
+            app_commands.Choice(name="2020s", value="2020s"),
+        ]
+    )
+    async def decade_cmd(
+        self, interaction: discord.Interaction, decade: app_commands.Choice[str]
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if vc is None or interaction.guild is None:
+            return
+        await interaction.response.defer()
+        query = _DECADE_QUERIES.get(decade.value, f"best {decade.value} hits")
+        try:
+            results = await self.bot.media_resolver.search_tracks(query, limit=8)
+        except ProviderError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Discovery Failed", str(exc)),
+                ephemeral=True,
+            )
+            return
+        view = SearchSelectView(
+            self.bot,
+            results=results,
+            user_id=interaction.user.id,
+            guild_id=interaction.guild.id,
+            channel_id=interaction.channel_id or 0,
+        )
+        lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
+        embed = info_embed(f"Decade Discovery — {decade.name}", "\n".join(lines))
+        embed.set_footer(text="Select one or more tracks to queue.")
+        msg = await interaction.followup.send(embed=embed, view=view, wait=True)
+        view.message = msg
+
+
 class FilterCog(
     commands.GroupCog,
     name="filter",
-    description="Real-time FFmpeg audio filters and personal filter presets",
+    description="Real-time FFmpeg audio filters, 10-band EQ, and personal presets",
 ):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
@@ -213,8 +546,71 @@ class FilterCog(
         )
 
     @app_commands.command(
+        name="eq",
+        description="Apply a custom 10-band graphic equalizer (31Hz to 16kHz, -12 to +12 dB)",
+    )
+    async def eq_cmd(
+        self,
+        interaction: discord.Interaction,
+        b31: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b62: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b125: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b250: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b500: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b1k: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b2k: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b4k: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b8k: app_commands.Range[float, -12.0, 12.0] = 0.0,
+        b16k: app_commands.Range[float, -12.0, 12.0] = 0.0,
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can change filters."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        bands = normalize_eq_bands((b31, b62, b125, b250, b500, b1k, b2k, b4k, b8k, b16k))
+        current = player.filter_profile
+        profile = FilterProfile(
+            key="eq" if any(abs(v) > 0.1 for v in bands) else "off",
+            speed=current.speed,
+            pitch=current.pitch,
+            bass=current.bass,
+            treble=current.treble,
+            loudnorm=current.loudnorm,
+            compressor=current.compressor,
+            stereo_width=current.stereo_width,
+            mono=current.mono,
+            vocal_boost=current.vocal_boost,
+            reverb=current.reverb,
+            echo=current.echo,
+            eq_bands=bands,
+            label="10-Band Graphic EQ" if any(abs(v) > 0.1 for v in bands) else "Off",
+        )
+        await interaction.response.defer()
+        await player.apply_filter(profile)
+        band_summary = " ".join(
+            f"`{lbl}:{val:+.0f}`" for lbl, val in zip(EQ_BAND_LABELS, bands, strict=True)
+        )
+        await interaction.followup.send(
+            embed=success_embed("10-Band EQ Applied", band_summary)
+        )
+
+    @app_commands.command(
         name="custom",
-        description="Apply custom speed, pitch, bass, treble, and loudness normalization",
+        description="Apply custom speed, pitch, bass, treble, vocal boost, stereo width, and dynamics",
     )
     async def custom_cmd(
         self,
@@ -224,6 +620,12 @@ class FilterCog(
         bass: app_commands.Range[float, -12.0, 15.0] = 0.0,
         treble: app_commands.Range[float, -12.0, 15.0] = 0.0,
         loudnorm: bool = False,
+        vocal_boost: bool = False,
+        compressor: bool = False,
+        stereo_width: app_commands.Range[float, 0.0, 2.5] = 1.0,
+        mono: bool = False,
+        reverb: app_commands.Range[float, 0.0, 1.0] = 0.0,
+        echo: bool = False,
     ) -> None:
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
@@ -244,6 +646,7 @@ class FilterCog(
             return
 
         s, p, b, t = clamp_filter_values(speed=speed, pitch=pitch, bass=bass, treble=treble)
+        sw, rev = clamp_extended_values(stereo_width=stereo_width, reverb=reverb)
         profile = FilterProfile(
             key="custom",
             speed=s,
@@ -251,6 +654,12 @@ class FilterCog(
             bass=b,
             treble=t,
             loudnorm=loudnorm,
+            vocal_boost=vocal_boost,
+            compressor=compressor,
+            stereo_width=sw,
+            mono=mono,
+            reverb=rev,
+            echo=echo,
             label=f"Custom ({s:.2f}x, {p:.2f}p)",
         )
         await interaction.response.defer()
@@ -258,7 +667,9 @@ class FilterCog(
         await interaction.followup.send(
             embed=success_embed(
                 "Custom Filter Applied",
-                f"Speed: `{s:.2f}x` • Pitch: `{p:.2f}x` • Bass: `{b:+.1f}dB` • Treble: `{t:+.1f}dB` • Loudnorm: `{loudnorm}`",
+                f"Speed: `{s:.2f}x` • Pitch: `{p:.2f}x` • Bass: `{b:+.1f}dB` • Treble: `{t:+.1f}dB`\n"
+                f"Vocal: `{vocal_boost}` • Compressor: `{compressor}` • Width: `{sw:.2f}` • "
+                f"Mono: `{mono}` • Reverb: `{rev:.2f}` • Echo: `{echo}` • Loudnorm: `{loudnorm}`",
             )
         )
 
@@ -285,6 +696,17 @@ class FilterCog(
             treble=current.treble if treble is None else treble,
         )
         ln = current.loudnorm if loudnorm is None else loudnorm
+        extra = json.dumps(
+            {
+                "compressor": current.compressor,
+                "stereo_width": current.stereo_width,
+                "mono": current.mono,
+                "vocal_boost": current.vocal_boost,
+                "reverb": current.reverb,
+                "echo": current.echo,
+                "eq_bands": list(current.eq_bands),
+            }
+        )
         try:
             saved = await self.bot.filter_repo.save_preset(
                 user_id=interaction.user.id,
@@ -297,6 +719,7 @@ class FilterCog(
                 bass=b,
                 treble=t,
                 loudnorm=ln,
+                extra_json=extra,
             )
             await interaction.response.send_message(
                 embed=success_embed("Filter Preset Saved", f"Saved **{saved.name}**."),
@@ -335,6 +758,20 @@ class FilterCog(
                 ephemeral=True,
             )
             return
+        extra: dict[str, object] = {}
+        try:
+            parsed = json.loads(preset.extra_json or "{}")
+            if isinstance(parsed, dict):
+                extra = parsed
+        except json.JSONDecodeError:
+            extra = {}
+
+        sw, rev = clamp_extended_values(
+            stereo_width=float(extra.get("stereo_width", 1.0)),  # type: ignore[arg-type]
+            reverb=float(extra.get("reverb", 0.0)),  # type: ignore[arg-type]
+        )
+        raw_eq = extra.get("eq_bands")
+        eq = normalize_eq_bands(raw_eq if isinstance(raw_eq, list) else None)
         profile = FilterProfile(
             key=preset.filter_key,
             speed=preset.speed,
@@ -342,6 +779,13 @@ class FilterCog(
             bass=preset.bass,
             treble=preset.treble,
             loudnorm=preset.loudnorm,
+            compressor=bool(extra.get("compressor", False)),
+            stereo_width=sw,
+            mono=bool(extra.get("mono", False)),
+            vocal_boost=bool(extra.get("vocal_boost", False)),
+            reverb=rev,
+            echo=bool(extra.get("echo", False)),
+            eq_bands=eq,
             label=preset.name,
         )
         await interaction.response.defer()
@@ -388,4 +832,5 @@ class FilterCog(
 
 async def setup(bot: Szeckbot) -> None:
     await bot.add_cog(DiscoveryCog(bot))
+    await bot.add_cog(DiscoverRadioCog(bot))
     await bot.add_cog(FilterCog(bot))

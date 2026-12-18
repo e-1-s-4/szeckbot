@@ -24,6 +24,10 @@ class GuildSettings:
     loudnorm: bool = False
     sponsorblock: bool = False
     sponsorblock_categories: str = "music_offtopic,intro,outro"
+    autoplay_mode: str = "balanced"
+    crossfade_seconds: float = 0.0
+    dj_only_queue: bool = False
+    max_user_queue_items: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,7 @@ class PlaylistRecord:
     created_at: str
     updated_at: str
     item_count: int = 0
+    vote_score: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +97,27 @@ class FilterPresetRecord:
     treble: float
     loudnorm: bool
     created_at: str
+    extra_json: str = "{}"
+
+
+@dataclass(frozen=True, slots=True)
+class QueueSnapshotRecord:
+    id: int
+    guild_id: int
+    owner_id: int
+    name: str
+    tracks_json: str
+    track_count: int
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class UserPreferences:
+    user_id: int
+    preferred_lyrics_offset: float = 0.0
+    preferred_source: str = "youtube"
+    compact_mode: bool = False
 
 
 @dataclass(frozen=True, slots=True)

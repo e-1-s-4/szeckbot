@@ -7,9 +7,11 @@ from szeckbot.security.ssrf import (
     is_disallowed_ip,
     safe_fetch_bytes,
     safe_fetch_json,
+    sanitize_header_value,
     sanitize_input_text,
     validate_http_url,
     validate_http_url_async,
+    validate_thumbnail_url,
 )
 
 __all__ = [
@@ -21,7 +23,9 @@ __all__ = [
     "redact_secrets",
     "safe_fetch_bytes",
     "safe_fetch_json",
+    "sanitize_header_value",
     "sanitize_input_text",
     "validate_http_url",
     "validate_http_url_async",
+    "validate_thumbnail_url",
 ]

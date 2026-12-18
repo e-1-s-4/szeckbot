@@ -19,6 +19,7 @@ from szeckbot.audio import (
 from szeckbot.audio.filters import FILTER_PRESETS
 from szeckbot.config import BotConfig
 from szeckbot.db import DatabaseManager, HistoryRepository, SettingsRepository
+from szeckbot.diagnostics import OperationalMetrics
 from szeckbot.providers.models import TrackMetadata, TrackUnavailableError
 
 
@@ -31,6 +32,7 @@ class FakeVoiceClient:
         self.stop_calls = 0
         self.last_after: Callable[[Exception | None], Any] | None = None
         self.disconnect_calls = 0
+        self.fail_on_play = False
 
     def is_connected(self) -> bool:
         return self._connected
@@ -42,6 +44,8 @@ class FakeVoiceClient:
         return self._paused
 
     def play(self, source: Any, after: Callable[[Exception | None], Any] | None = None) -> None:
+        if self.fail_on_play:
+            raise RuntimeError("Simulated vc.play failure")
         self._playing = True
         self._paused = False
         self.last_after = after
@@ -96,6 +100,7 @@ class FakeResolver:
     def __init__(self, *, fail_urls: set[str] | None = None) -> None:
         self.calls: list[str] = []
         self.fail_urls = fail_urls or set()
+        self.last_autoplay_mode: str | None = None
 
     async def ensure_stream_ready(self, track: TrackMetadata) -> TrackMetadata:
         self.calls.append(track.webpage_url)
@@ -113,8 +118,14 @@ class FakeResolver:
         )
 
     async def get_related_tracks(
-        self, track: TrackMetadata, *, exclude_urls: set[str], limit: int = 5
+        self,
+        track: TrackMetadata,
+        *,
+        exclude_urls: set[str],
+        limit: int = 5,
+        mode: str = "balanced",
     ) -> list[TrackMetadata]:
+        self.last_autoplay_mode = mode
         return [
             TrackMetadata(
                 track_id="auto-1",
@@ -141,6 +152,7 @@ class FakeBot:
         self.settings_repo = SettingsRepository(db)
         self.history_repo = HistoryRepository(db)
         self.media_resolver = resolver
+        self.metrics = OperationalMetrics()
         self.guilds: dict[int, FakeGuild] = {}
         self.players = PlayerManager(self)  # type: ignore[arg-type]
         self.tasks: list[asyncio.Task[Any]] = []
@@ -175,6 +187,8 @@ class FakeSource:
     def __init__(self, source: str, **kwargs: Any) -> None:
         self.source = source
         self.terminated = False
+        self.returncode: int | None = 0
+        self.stderr_summary: str = ""
 
     def terminate_process(self) -> None:
         self.terminated = True
@@ -238,7 +252,6 @@ async def test_playback_lifecycle_generation_guard_and_cleanup(
     vc_chan = FakeVoiceChannel(guild)
 
     player = bot.players.get(1)
-    # Bypass voice_channel.connect wait by overriding ensure_voice_connected via FakeVoiceChannel
     guild.voice_client = FakeVoiceClient(vc_chan)
 
     started, positions = await player.enqueue_and_play([_make_queued(1), _make_queued(2)], vc_chan)  # type: ignore[arg-type]
@@ -247,6 +260,8 @@ async def test_playback_lifecycle_generation_guard_and_cleanup(
     assert player.state == PlayerState.PLAYING
     assert player.current is not None and player.current.metadata.title == "Track 1"
     assert len(sources) == 1
+    assert bot.metrics.tracks_played == 1
+    assert player.session_tracks_played == 1
 
     # Pause & resume
     assert await player.pause() is True
@@ -284,7 +299,63 @@ async def test_playback_lifecycle_generation_guard_and_cleanup(
     assert all(s.terminated for s in sources)
 
 
-async def test_error_autoskip_and_multi_guild_isolation(
+async def test_ffmpeg_failure_triggers_single_stream_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    resolver = FakeResolver()
+    bot = FakeBot(bot_config, db_manager, resolver)
+    guild = FakeGuild(5)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[5] = guild
+
+    player = bot.players.get(5)
+    await player.enqueue_and_play([_make_queued(1)], vc_chan)  # type: ignore[arg-type]
+    assert len(resolver.calls) == 1
+
+    # Simulate FFmpeg exiting non-zero on active source
+    sources[0].returncode = 1
+    sources[0].stderr_summary = "HTTP 403 Forbidden"
+    await player.handle_track_end(player._generation, False)
+    assert bot.metrics.stream_recoveries == 1
+    assert len(resolver.calls) == 2
+    assert player.current is not None and player.current.retry_count == 1
+    assert player.state == PlayerState.PLAYING
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
+async def test_vc_play_exception_resets_state_and_skips(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    resolver = FakeResolver()
+    bot = FakeBot(bot_config, db_manager, resolver)
+    guild = FakeGuild(7)
+    vc_chan = FakeVoiceChannel(guild)
+    vc = FakeVoiceClient(vc_chan)
+    vc.fail_on_play = True
+    guild.voice_client = vc
+    bot.guilds[7] = guild
+
+    player = bot.players.get(7)
+    await player.enqueue_and_play([_make_queued(1)], vc_chan)  # type: ignore[arg-type]
+    assert player.state == PlayerState.IDLE
+    assert bot.metrics.playback_failures >= 1
+    assert bot.metrics.ffmpeg_failures >= 1
+
+
+async def test_error_autoskip_autoplay_mode_and_multi_guild_isolation(
     monkeypatch: pytest.MonkeyPatch,
     bot_config: BotConfig,
     db_manager: DatabaseManager,
@@ -302,19 +373,26 @@ async def test_error_autoskip_and_multi_guild_isolation(
     bot.guilds[10] = g1
     bot.guilds[20] = g2
 
+    await bot.settings_repo.update_settings(20, autoplay_default=True, autoplay_mode="discovery")
     p1 = bot.players.get(10)
     p2 = bot.players.get(20)
 
     # Guild 10 hits error on trk-1 and auto-skips to trk-2
     await p1.enqueue_and_play([_make_queued(1), _make_queued(2)], vc1)  # type: ignore[arg-type]
-    # Guild 20 plays trk-3 independently with loop=TRACK
-    await p2.set_loop_mode(LoopMode.TRACK)
+    # Guild 20 plays trk-3 independently with loop=OFF and autoplay=discovery
     await p2.enqueue_and_play([_make_queued(3)], vc2)  # type: ignore[arg-type]
-
     assert p1.current is not None and p1.current.metadata.title == "Track 2"
     assert p2.current is not None and p2.current.metadata.title == "Track 3"
-    assert p1.loop_mode == LoopMode.OFF
-    assert p2.loop_mode == LoopMode.TRACK
+    assert p2.autoplay is True
+
+    # Trigger normal end on guild 20 to verify autoplay mode pass-through
+    await p2.handle_track_end(p2._generation, False)
+    assert resolver.last_autoplay_mode == "discovery"
+    assert p2.current is not None and p2.current.metadata.title == "Autoplay Next"
+
+    # Cleanup guild removes player cleanly
+    await bot.players.cleanup_guild(10)
+    assert bot.players.get_existing(10) is None
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()

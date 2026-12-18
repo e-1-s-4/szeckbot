@@ -1,11 +1,13 @@
-"""Per-guild queue data structure with fair-play interleaving, loop modes, and history."""
+"""Per-guild queue data structure with fair-play interleaving, smart shuffle, loop modes, and history."""
 
 from __future__ import annotations
 
 import random
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from szeckbot.providers.models import SponsorSegment, TrackMetadata
 
@@ -28,6 +30,18 @@ class QueuedTrack:
     requester_name: str
     request_channel_id: int
     sponsor_segments: list[SponsorSegment] = field(default_factory=list)
+    retry_count: int = 0
+
+
+def _normalized_artist_key(artist: str) -> str:
+    cleaned = re.sub(r"\s*-\s*topic$", "", artist.strip(), flags=re.IGNORECASE)
+    return re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
+
+
+def _normalized_track_key(meta: TrackMetadata) -> str:
+    title = re.sub(r"[^a-z0-9]+", " ", meta.title.lower()).strip()
+    artist = _normalized_artist_key(meta.artist)
+    return f"{artist}|{title}"
 
 
 class GuildQueue:
@@ -50,6 +64,18 @@ class GuildQueue:
 
     def peek_next(self) -> QueuedTrack | None:
         return self._items[0] if self._items else None
+
+    def count_for_requester(self, requester_id: int) -> int:
+        return sum(1 for item in self._items if item.requester_id == requester_id)
+
+    def has_duplicate(self, meta: TrackMetadata) -> bool:
+        norm = _normalized_track_key(meta)
+        for item in self._items:
+            if item.metadata.webpage_url == meta.webpage_url:
+                return True
+            if norm != "|" and _normalized_track_key(item.metadata) == norm:
+                return True
+        return False
 
     def add(self, track: QueuedTrack, *, play_next: bool = False, fair_queue: bool = False) -> int:
         """Add a track and return its 1-based position in the queue."""
@@ -76,7 +102,6 @@ class GuildQueue:
         for idx, item in enumerate(self._items):
             cnt = seen_per_user.get(item.requester_id, 0) + 1
             seen_per_user[item.requester_id] = cnt
-            # Insert right after the current round-robin wave for user_count + 1
             if cnt > user_count + 1:
                 return idx
         return len(self._items)
@@ -94,6 +119,28 @@ class GuildQueue:
         removed = self._items[start - 1 : end]
         del self._items[start - 1 : end]
         return removed
+
+    def remove_by_requester(self, requester_id: int) -> list[QueuedTrack]:
+        removed = [item for item in self._items if item.requester_id == requester_id]
+        self._items = [item for item in self._items if item.requester_id != requester_id]
+        return removed
+
+    def search(self, query: str) -> list[tuple[int, QueuedTrack]]:
+        needle = query.strip().lower()
+        if not needle:
+            return []
+        return [
+            (idx, item)
+            for idx, item in enumerate(self._items, start=1)
+            if needle in item.metadata.title.lower() or needle in item.metadata.artist.lower()
+        ]
+
+    def filter_by_requester(self, requester_id: int) -> list[tuple[int, QueuedTrack]]:
+        return [
+            (idx, item)
+            for idx, item in enumerate(self._items, start=1)
+            if item.requester_id == requester_id
+        ]
 
     def move(self, from_index: int, to_index: int) -> QueuedTrack:
         if not (1 <= from_index <= len(self._items)) or not (1 <= to_index <= len(self._items)):
@@ -115,21 +162,55 @@ class GuildQueue:
     def shuffle(self) -> None:
         random.shuffle(self._items)
 
+    def smart_shuffle(self, *, recent_urls: set[str] | None = None) -> None:
+        """Shuffle while spacing out identical artists and pushing recently played tracks later."""
+        if len(self._items) < 2:
+            return
+
+        pool = list(self._items)
+        random.shuffle(pool)
+
+        recent = recent_urls or set()
+        fresh = [t for t in pool if t.metadata.webpage_url not in recent]
+        repeats = [t for t in pool if t.metadata.webpage_url in recent]
+
+        def _spread_artists(items: list[QueuedTrack]) -> list[QueuedTrack]:
+            remaining = list(items)
+            ordered: list[QueuedTrack] = []
+            while remaining:
+                last_artist = (
+                    _normalized_artist_key(ordered[-1].metadata.artist) if ordered else ""
+                )
+                picked_idx = 0
+                for idx, cand in enumerate(remaining):
+                    cand_artist = _normalized_artist_key(cand.metadata.artist)
+                    if not last_artist or not cand_artist or cand_artist != last_artist:
+                        picked_idx = idx
+                        break
+                ordered.append(remaining.pop(picked_idx))
+            return ordered
+
+        self._items = _spread_artists(fresh) + _spread_artists(repeats)
+
     def clear(self) -> int:
         count = len(self._items)
         self._items.clear()
         return count
 
     def dedupe(self) -> int:
-        seen: set[str] = set()
+        seen_urls: set[str] = set()
+        seen_norm: set[str] = set()
         kept: list[QueuedTrack] = []
         removed = 0
         for item in self._items:
             key = item.metadata.webpage_url
-            if key in seen:
+            norm = _normalized_track_key(item.metadata)
+            if key in seen_urls or (norm != "|" and norm in seen_norm):
                 removed += 1
             else:
-                seen.add(key)
+                seen_urls.add(key)
+                if norm != "|":
+                    seen_norm.add(norm)
                 kept.append(item)
         self._items = kept
         return removed
@@ -146,6 +227,26 @@ class GuildQueue:
             for item in self._items
             if item.metadata.duration and item.metadata.duration > 0
         )
+
+    def export_tracks(self, current: QueuedTrack | None = None) -> list[dict[str, Any]]:
+        rows: list[QueuedTrack] = []
+        if current is not None:
+            rows.append(current)
+        rows.extend(self._items)
+        return [
+            {
+                "track_id": t.metadata.track_id,
+                "title": t.metadata.title,
+                "artist": t.metadata.artist,
+                "url": t.metadata.webpage_url,
+                "provider": t.metadata.provider,
+                "duration": t.metadata.duration,
+                "thumbnail_url": t.metadata.thumbnail_url,
+                "requester_id": t.requester_id,
+                "requester_name": t.requester_name,
+            }
+            for t in rows
+        ]
 
     def push_history(self, track: QueuedTrack) -> None:
         self._history.append(track)

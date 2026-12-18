@@ -14,8 +14,10 @@ from szeckbot.security import (
     is_disallowed_ip,
     redact_secrets,
     safe_fetch_bytes,
+    sanitize_header_value,
     sanitize_input_text,
     validate_http_url_async,
+    validate_thumbnail_url,
 )
 
 
@@ -158,14 +160,23 @@ def test_token_redaction_and_log_filter() -> None:
     assert "my-secret-token-xyz" not in str(record.args)
 
 
-def test_sanitize_input_text_strips_control_chars() -> None:
+def test_sanitize_helpers_and_thumbnail_validation() -> None:
     assert sanitize_input_text("hello\x00\nworld\x7f") == "helloworld"
+    assert sanitize_header_value('Mozilla/5.0 "Evil"\r\n;foo\\bar') == "Mozilla/5.0 Evilfoobar"
+    assert validate_thumbnail_url("https://i.ytimg.com/vi/abc/hqdefault.jpg") is not None
+    assert validate_thumbnail_url("http://127.0.0.1/thumb.jpg") is None
+    assert validate_thumbnail_url("javascript:alert(1)") is None
 
 
-def test_cooldown_limiter() -> None:
-    limiter = UserCooldownLimiter(max_calls=2, window_seconds=10.0)
+def test_cooldown_limiter_and_bucket_pruning() -> None:
+    limiter = UserCooldownLimiter(max_calls=2, window_seconds=10.0, max_buckets=3)
     assert limiter.check(1, 42, "play").allowed is True
     assert limiter.check(1, 42, "play").allowed is True
     blocked = limiter.check(1, 42, "play")
     assert blocked.allowed is False
     assert blocked.retry_after > 0
+
+    limiter.check(1, 43, "play")
+    limiter.check(1, 44, "play")
+    limiter.check(1, 45, "play")
+    assert len(limiter._buckets) <= 4

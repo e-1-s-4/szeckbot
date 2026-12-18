@@ -114,6 +114,34 @@ class LrclibClient:
         self._set_cached(cache_key, result)
         return result
 
+    async def search_candidates(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        query: str,
+        artist: str | None = None,
+        limit: int = 5,
+    ) -> list[LyricsResult]:
+        clean_title = _clean_search_title(query)
+        clean_artist = sanitize_input_text(artist or "", max_length=150)
+        q = f"{clean_artist} {clean_title}".strip() if clean_artist else clean_title
+        params = urlencode({"q": q})
+        status, data = await self._request_json_with_backoff(
+            session, f"https://lrclib.net/api/search?{params}"
+        )
+        if status != 200 or not isinstance(data, list):
+            return []
+        results: list[LyricsResult] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            parsed = self._payload_to_result(item)
+            if parsed is not None:
+                results.append(parsed)
+            if len(results) >= limit:
+                break
+        return results
+
     async def _request_json_with_backoff(
         self, session: aiohttp.ClientSession, url: str
     ) -> tuple[int, object]:

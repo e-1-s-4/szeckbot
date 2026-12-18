@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 import discord
@@ -98,6 +99,12 @@ def build_now_playing_embed(
         inline=True,
     )
 
+    if player.sleep_after_current:
+        embed.add_field(name="Sleep Timer", value="Stops after this track", inline=True)
+    elif player.sleep_deadline is not None:
+        rem = max(0, int(player.sleep_deadline - time.monotonic()))
+        embed.add_field(name="Sleep Timer", value=format_duration(rem), inline=True)
+
     upcoming = player.queue.peek_next()
     if upcoming is not None:
         up_dur = format_duration(upcoming.metadata.duration)
@@ -107,13 +114,21 @@ def build_now_playing_embed(
             inline=False,
         )
     elif player.autoplay:
-        embed.add_field(name="Up Next", value="Autoplay Radio (related track)", inline=False)
+        embed.add_field(
+            name="Up Next",
+            value=f"Autoplay Radio ({settings.autoplay_mode.title()})",
+            inline=False,
+        )
 
     footer_bits = [f"Provider: {meta.provider.title()}", f"Queue: {len(player.queue)}"]
+    if settings.crossfade_seconds > 0:
+        footer_bits.append(f"Fade: {settings.crossfade_seconds:.1f}s")
     if settings.fair_queue:
         footer_bits.append("Fair-Play")
     if settings.stay_24_7:
         footer_bits.append("24/7")
+    if player.session_tracks_played > 0:
+        footer_bits.append(f"Session: {player.session_tracks_played} played")
     embed.set_footer(text="Szeckbot • " + " | ".join(footer_bits))
     return embed
 
@@ -176,6 +191,7 @@ def build_lyrics_embed(
     page: int = 0,
     synced: bool = False,
     position_seconds: float = 0.0,
+    offset_seconds: float = 0.0,
 ) -> tuple[discord.Embed, int]:
     header = f"**{result.track_name}** — {result.artist_name}"
     if result.album_name:
@@ -183,9 +199,10 @@ def build_lyrics_embed(
 
     if synced and result.synced_lyrics:
         lines = result.synced_lyrics
+        effective_pos = max(0.0, position_seconds + offset_seconds)
         active_idx = 0
         for idx, line in enumerate(lines):
-            if line.timestamp_seconds <= position_seconds + 0.4:
+            if line.timestamp_seconds <= effective_pos + 0.4:
                 active_idx = idx
             else:
                 break
@@ -205,8 +222,12 @@ def build_lyrics_embed(
             description=f"{header}\n\n" + "\n".join(rendered),
             color=PRIMARY_COLOR,
         )
+        offset_note = f" | Offset {offset_seconds:+.1f}s" if abs(offset_seconds) >= 0.05 else ""
         embed.set_footer(
-            text=f"Szeckbot • Powered by {result.source} • Position {format_duration(position_seconds)}"
+            text=(
+                f"Szeckbot • Powered by {result.source} • "
+                f"Position {format_duration(effective_pos)}{offset_note}"
+            )
         )
         return embed, 1
 
@@ -226,3 +247,39 @@ def build_lyrics_embed(
         text=f"Szeckbot • Powered by {result.source} • Page {safe_page + 1}/{total_pages}"
     )
     return embed, total_pages
+
+
+def build_session_embed(player: GuildPlayer, settings: GuildSettings) -> discord.Embed:
+    """Build a summary embed of the current listening session for the guild."""
+    elapsed_session = (
+        max(0, int(time.monotonic() - player.session_started_at))
+        if player.session_started_at is not None
+        else 0
+    )
+    embed = discord.Embed(title="Listening Session Overview", color=PRIMARY_COLOR)
+    embed.add_field(
+        name="Active Track",
+        value=player.current.metadata.title if player.current else "Idle",
+        inline=False,
+    )
+    embed.add_field(name="Session Length", value=format_duration(elapsed_session), inline=True)
+    embed.add_field(name="Tracks Played", value=str(player.session_tracks_played), inline=True)
+    embed.add_field(name="Participants", value=str(len(player.session_listeners)), inline=True)
+    embed.add_field(name="Queued Tracks", value=str(len(player.queue)), inline=True)
+    embed.add_field(
+        name="Queue Runtime",
+        value=format_duration(player.queue.total_duration_seconds()),
+        inline=True,
+    )
+    embed.add_field(
+        name="Audio Profile",
+        value=player.filter_profile.label if player.filter_profile.is_active else "Clean (Off)",
+        inline=True,
+    )
+    embed.set_footer(
+        text=(
+            f"Autoplay: {'On (' + settings.autoplay_mode + ')' if player.autoplay else 'Off'} | "
+            f"Crossfade: {settings.crossfade_seconds:.1f}s | Volume: {player.volume}%"
+        )
+    )
+    return embed

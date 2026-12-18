@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import random
 from typing import TYPE_CHECKING
 
@@ -14,7 +16,7 @@ from szeckbot.db.repositories import TrackInput
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.utils.formatting import format_duration
-from szeckbot.utils.permissions import ensure_same_voice
+from szeckbot.utils.permissions import ensure_same_voice, is_dj_or_admin
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
@@ -176,6 +178,7 @@ class PlaylistCog(
             return
         lines = [
             f"• **{pl.name}** — `{pl.item_count}` track(s) • `{pl.visibility}`"
+            + (f" • Score `{pl.vote_score:+d}`" if pl.vote_score != 0 else "")
             for pl in playlists[:25]
         ]
         await interaction.response.send_message(
@@ -208,8 +211,11 @@ class PlaylistCog(
         ]
         if len(items) > 20:
             lines.append(f"*...and {len(items) - 20} more track(s).*")
+        score_note = f" | Score: {pl.vote_score:+d}" if pl.vote_score != 0 else ""
         await interaction.response.send_message(
-            embed=info_embed(f"Playlist: {pl.name} ({pl.visibility})", "\n".join(lines))
+            embed=info_embed(
+                f"Playlist: {pl.name} ({pl.visibility}{score_note})", "\n".join(lines)
+            )
         )
 
     @app_commands.command(name="add", description="Add a song or playlist URL to your playlist")
@@ -365,32 +371,73 @@ class PlaylistCog(
         if shuffle:
             random.shuffle(items)
 
-        queued = [
-            QueuedTrack(
-                metadata=TrackMetadata(
-                    track_id=item.url,
-                    title=item.title,
-                    artist=item.artist,
-                    webpage_url=item.url,
-                    provider=item.provider,
-                    duration=item.duration,
-                    thumbnail_url=item.thumbnail_url,
-                    needs_stream_refresh=True,
-                ),
-                requester_id=interaction.user.id,
-                requester_name=interaction.user.display_name,
-                request_channel_id=interaction.channel_id or 0,
-            )
-            for item in items
-        ]
-        await interaction.response.defer()
         player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "DJ-Only Queue",
+                    "This server currently restricts queueing to DJs and server managers.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        user_queued = player.queue.count_for_requester(interaction.user.id)
+        queued: list[QueuedTrack] = []
+        skipped_duration = 0
+        for item in items:
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and item.duration
+                and item.duration > settings.max_track_duration
+            ):
+                skipped_duration += 1
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(queued) >= settings.max_user_queue_items
+            ):
+                break
+            queued.append(
+                QueuedTrack(
+                    metadata=TrackMetadata(
+                        track_id=item.url,
+                        title=item.title,
+                        artist=item.artist,
+                        webpage_url=item.url,
+                        provider=item.provider,
+                        duration=item.duration,
+                        thumbnail_url=item.thumbnail_url,
+                        needs_stream_refresh=True,
+                    ),
+                    requester_id=interaction.user.id,
+                    requester_name=interaction.user.display_name,
+                    request_channel_id=interaction.channel_id or 0,
+                )
+            )
+        if not queued:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Cannot Queue", "No tracks from this playlist fit the server queue limits."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
         await player.enqueue_and_play(queued, vc)
         mode_str = "shuffled and queued" if shuffle else "queued"
+        note = f" *({skipped_duration} skipped for exceeding max duration.)*" if skipped_duration else ""
         await interaction.followup.send(
             embed=success_embed(
                 "Playlist Queued",
-                f"Successfully {mode_str} **{len(queued)}** tracks from **{pl.name}**.",
+                f"Successfully {mode_str} **{len(queued)}** tracks from **{pl.name}**.{note}",
             )
         )
 
@@ -508,6 +555,77 @@ class PlaylistCog(
                 embed=error_embed("Import Failed", str(exc)),
                 ephemeral=True,
             )
+
+    @app_commands.command(
+        name="vote", description="Upvote, downvote, or clear your vote on an accessible playlist"
+    )
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    @app_commands.choices(
+        direction=[
+            app_commands.Choice(name="Upvote (+1)", value=1),
+            app_commands.Choice(name="Downvote (-1)", value=-1),
+            app_commands.Choice(name="Clear Vote (0)", value=0),
+        ]
+    )
+    async def vote_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        direction: app_commands.Choice[int],
+    ) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                ephemeral=True,
+            )
+            return
+        score = await self.bot.playlist_repo.vote_playlist(pl.id, interaction.user.id, direction.value)
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Vote Recorded",
+                f"**{pl.name}** now has a community score of **{score:+d}**.",
+            )
+        )
+
+    @app_commands.command(name="export", description="Export an accessible playlist as a JSON file")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def export_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                ephemeral=True,
+            )
+            return
+        data = await self.bot.playlist_repo.export_playlist_data(pl.id)
+        if data is None:
+            await interaction.response.send_message(
+                embed=error_embed("Export Failed", "Playlist data could not be loaded."),
+                ephemeral=True,
+            )
+            return
+        safe_slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in pl.name).strip("_")
+        file = discord.File(
+            io.BytesIO(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")),
+            filename=f"szeckbot-playlist-{safe_slug or pl.id}.json",
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Playlist Exported",
+                f"Exported **{pl.name}** (`{data['item_count']}` tracks).",
+            ),
+            file=file,
+            ephemeral=True,
+        )
 
 
 class FavoritesCog(
@@ -645,26 +763,64 @@ class FavoritesCog(
             return
         if shuffle:
             random.shuffle(favs)
-        queued = [
-            QueuedTrack(
-                metadata=TrackMetadata(
-                    track_id=f.url,
-                    title=f.title,
-                    artist=f.artist,
-                    webpage_url=f.url,
-                    provider=f.provider,
-                    duration=f.duration,
-                    thumbnail_url=f.thumbnail_url,
-                    needs_stream_refresh=True,
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "DJ-Only Queue",
+                    "This server currently restricts queueing to DJs and server managers.",
                 ),
-                requester_id=interaction.user.id,
-                requester_name=interaction.user.display_name,
-                request_channel_id=interaction.channel_id or 0,
+                ephemeral=True,
             )
-            for f in favs
-        ]
+            return
+
+        user_queued = player.queue.count_for_requester(interaction.user.id)
+        queued: list[QueuedTrack] = []
+        for f in favs:
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and f.duration
+                and f.duration > settings.max_track_duration
+            ):
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(queued) >= settings.max_user_queue_items
+            ):
+                break
+            queued.append(
+                QueuedTrack(
+                    metadata=TrackMetadata(
+                        track_id=f.url,
+                        title=f.title,
+                        artist=f.artist,
+                        webpage_url=f.url,
+                        provider=f.provider,
+                        duration=f.duration,
+                        thumbnail_url=f.thumbnail_url,
+                        needs_stream_refresh=True,
+                    ),
+                    requester_id=interaction.user.id,
+                    requester_name=interaction.user.display_name,
+                    request_channel_id=interaction.channel_id or 0,
+                )
+            )
+        if not queued:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Cannot Queue", "No favorite tracks fit the server queue limits."
+                ),
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer()
-        await self.bot.players.get(interaction.guild.id).enqueue_and_play(queued, vc)
+        await player.enqueue_and_play(queued, vc)
         await interaction.followup.send(
             embed=success_embed("Favorites Queued", f"Queued **{len(queued)}** favorite track(s).")
         )

@@ -444,12 +444,16 @@ class NowPlayingView(discord.ui.View):
         options=[
             discord.SelectOption(label="Off (Clean)", value="off"),
             discord.SelectOption(label="Bass Boost", value="bassboost"),
+            discord.SelectOption(label="Vocal Boost", value="vocal_boost"),
             discord.SelectOption(label="Nightcore", value="nightcore"),
             discord.SelectOption(label="Vaporwave", value="vaporwave"),
             discord.SelectOption(label="8D Audio", value="8d"),
+            discord.SelectOption(label="Stereo Wide", value="wide"),
             discord.SelectOption(label="Karaoke", value="karaoke"),
             discord.SelectOption(label="Treble Boost", value="treble"),
             discord.SelectOption(label="Soft / Warm", value="soft"),
+            discord.SelectOption(label="Lo-Fi Radio", value="lofi"),
+            discord.SelectOption(label="Electronic Punch", value="electronic"),
             discord.SelectOption(label="Slowed + Reverb", value="slowed_reverb"),
             discord.SelectOption(label="Loudness Norm (EBU R128)", value="loudnorm"),
         ],
@@ -656,7 +660,7 @@ class SearchSelectView(discord.ui.View):
 
 
 class LyricsView(discord.ui.View):
-    """Interactive plain + live-synced lyrics viewer."""
+    """Interactive plain + live-synced lyrics viewer with manual offset and candidate cycling."""
 
     def __init__(
         self,
@@ -667,15 +671,20 @@ class LyricsView(discord.ui.View):
         result: LyricsResult,
         total_pages: int,
         synced: bool,
+        offset_seconds: float = 0.0,
+        candidates: list[LyricsResult] | None = None,
     ) -> None:
         super().__init__(timeout=240)
         self.bot = bot
         self.guild_id = guild_id
         self.track_id = track_id
+        self.candidates: list[LyricsResult] = candidates if candidates else [result]
+        self.candidate_idx = 0
         self.result = result
         self.page = 0
         self.total_pages = total_pages
         self.synced = synced
+        self.offset_seconds = offset_seconds
         self._sync_task: asyncio.Task[None] | None = None
         self._sync_controls()
 
@@ -685,6 +694,10 @@ class LyricsView(discord.ui.View):
         self.toggle_mode.label = "Plain Lyrics" if self.synced else "Live Synced"
         self.prev_page.disabled = self.synced or self.page <= 0
         self.next_page.disabled = self.synced or self.page >= self.total_pages - 1
+        self.offset_back.disabled = not self.synced
+        self.offset_fwd.disabled = not self.synced
+        self.offset_reset.disabled = not self.synced or abs(self.offset_seconds) < 0.05
+        self.alt_match_btn.disabled = len(self.candidates) <= 1
 
     def start_sync_loop(self, message: discord.Message) -> None:
         if self._sync_task and not self._sync_task.done():
@@ -709,6 +722,7 @@ class LyricsView(discord.ui.View):
                         self.result,
                         synced=True,
                         position_seconds=player.playback_position(),
+                        offset_seconds=self.offset_seconds,
                     )
                     await message.edit(embed=embed, view=self)
             except asyncio.CancelledError:
@@ -718,7 +732,21 @@ class LyricsView(discord.ui.View):
 
         self._sync_task = self.bot.track_task(_worker(), name=f"lyrics_sync:{self.guild_id}")
 
-    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def _render_synced_update(self, interaction: discord.Interaction) -> None:
+        pos = 0.0
+        if self.guild_id is not None:
+            pos = self.bot.players.get(self.guild_id).playback_position()
+        embed, self.total_pages = build_lyrics_embed(
+            self.result,
+            page=self.page,
+            synced=self.synced,
+            position_seconds=pos,
+            offset_seconds=self.offset_seconds,
+        )
+        self._sync_controls()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, row=0)
     async def prev_page(
         self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
     ) -> None:
@@ -727,25 +755,18 @@ class LyricsView(discord.ui.View):
         self._sync_controls()
         await interaction.response.edit_message(embed=embed, view=self)
 
-    @discord.ui.button(label="Live Synced", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Live Synced", style=discord.ButtonStyle.primary, row=0)
     async def toggle_mode(
         self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
     ) -> None:
         self.synced = not self.synced
-        pos = 0.0
-        if self.guild_id is not None:
-            pos = self.bot.players.get(self.guild_id).playback_position()
-        embed, self.total_pages = build_lyrics_embed(
-            self.result, page=self.page, synced=self.synced, position_seconds=pos
-        )
-        self._sync_controls()
-        await interaction.response.edit_message(embed=embed, view=self)
+        await self._render_synced_update(interaction)
         if self.synced and interaction.message is not None:
             self.start_sync_loop(interaction.message)
         elif self._sync_task and not self._sync_task.done():
             self._sync_task.cancel()
 
-    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, row=0)
     async def next_page(
         self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
     ) -> None:
@@ -753,6 +774,49 @@ class LyricsView(discord.ui.View):
         embed, self.total_pages = build_lyrics_embed(self.result, page=self.page, synced=False)
         self._sync_controls()
         await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.button(label="-1s Sync", style=discord.ButtonStyle.secondary, row=1)
+    async def offset_back(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        self.offset_seconds = max(-30.0, round(self.offset_seconds - 1.0, 1))
+        await self._persist_offset(interaction.user.id)
+        await self._render_synced_update(interaction)
+
+    @discord.ui.button(label="+1s Sync", style=discord.ButtonStyle.secondary, row=1)
+    async def offset_fwd(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        self.offset_seconds = min(30.0, round(self.offset_seconds + 1.0, 1))
+        await self._persist_offset(interaction.user.id)
+        await self._render_synced_update(interaction)
+
+    @discord.ui.button(label="Reset Sync", style=discord.ButtonStyle.secondary, row=1)
+    async def offset_reset(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        self.offset_seconds = 0.0
+        await self._persist_offset(interaction.user.id)
+        await self._render_synced_update(interaction)
+
+    @discord.ui.button(label="Alt Match", style=discord.ButtonStyle.secondary, row=1)
+    async def alt_match_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        if len(self.candidates) <= 1:
+            return
+        self.candidate_idx = (self.candidate_idx + 1) % len(self.candidates)
+        self.result = self.candidates[self.candidate_idx]
+        self.page = 0
+        if self.synced and not self.result.synced_lyrics:
+            self.synced = False
+        await self._render_synced_update(interaction)
+
+    async def _persist_offset(self, user_id: int) -> None:
+        repo = getattr(self.bot, "user_prefs_repo", None)
+        if repo is not None:
+            with contextlib.suppress(Exception):
+                await repo.update_preferences(user_id, preferred_lyrics_offset=self.offset_seconds)
 
     async def on_timeout(self) -> None:
         if self._sync_task and not self._sync_task.done():
@@ -789,52 +853,51 @@ class HelpView(discord.ui.View):
             "`/restart` — Restart the current track from 0:00\n"
             "`/volume <0-200>` — Adjust playback volume\n"
             "`/loop <off|track|queue>` — Configure loop mode\n"
-            "`/nowplaying` — Show the interactive Now-Playing panel\n"
+            "`/nowplaying` / `/session` — Active Now-Playing panel & live session summary\n"
             "`/stop` / `/leave` — Stop playback or disconnect from voice",
         ),
         "queue": (
             "Queue Management",
             "`/queue view [page]` — Paginated queue with remaining duration\n"
+            "`/queue search <query>` / `/queue removeuser <member>` — Filter or prune queue\n"
             "`/queue remove <index|start-end>` — Remove a track or range (e.g. `2-5`)\n"
-            "`/queue move <from> <to>` — Move a track to a new position\n"
-            "`/queue swap <a> <b>` — Swap two queued tracks\n"
+            "`/queue move <from> <to>` / `/queue swap <a> <b>` — Reorder queued tracks\n"
             "`/queue jump <index>` — Jump directly to a queued track\n"
-            "`/queue shuffle` — Shuffle queued tracks\n"
-            "`/queue clear` — Clear the queue\n"
-            "`/queue dedupe` — Remove duplicate URLs\n"
-            "`/queue leavecleanup` — Remove tracks queued by users who left VC",
+            "`/queue shuffle` / `/queue smartshuffle` — Random or artist-spaced shuffle\n"
+            "`/queue dedupe` / `/queue leavecleanup` / `/queue clear` — Clean queue\n"
+            "`/queue snapshot-save|snapshot-load|export` — Save, restore, or export JSON",
         ),
         "library": (
-            "Playlists, Favorites & History",
-            "`/playlist create|delete|rename|visibility` — Personal or server playlists\n"
-            "`/playlist list|view` — Browse saved playlists and tracks\n"
-            "`/playlist add|remove|move` — Edit playlist tracks\n"
-            "`/playlist play|shuffle` — Queue a saved playlist\n"
-            "`/playlist save-queue` — Save the active queue as a playlist\n"
-            "`/playlist import <url>` — Import tracks from a supported playlist link\n"
+            "Playlists, Favorites & Discovery",
+            "`/playlist create|delete|rename|visibility|vote|export` — Personal & shared playlists\n"
+            "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists\n"
+            "`/playlist save-queue` / `/playlist import <url>` — Save queue or import links\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
-            "`/history [scope]` — Recently played tracks in the guild or your history",
+            "`/history [scope]` — Recently played tracks in the guild or your history\n"
+            "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio",
         ),
         "audio": (
-            "Search, Lyrics, Filters & Extras",
-            "`/search <query> [source]` — Interactive multi-select search menu\n"
-            "`/lyrics [query]` — Plain paginated & Live Synced Lyrics via LRCLIB\n"
-            "`/filter preset <name>` — Bass Boost, Nightcore, Vaporwave, 8D, "
-            "Karaoke, Soft, Slowed+Reverb, Loudnorm\n"
-            "`/filter custom` — Custom speed, pitch, bass, treble & loudnorm\n"
+            "Search, Lyrics, EQ & Filters",
+            "`/search <query> [source]` — Multi-select search (YouTube, SoundCloud, Bandcamp)\n"
+            "`/lyrics [query] [offset]` — Plain paginated & Live Synced Lyrics with sync controls\n"
+            "`/filter preset <name>` — Bass Boost, Vocal Boost, Nightcore, Vaporwave, 8D, "
+            "Wide, Lo-Fi, Electronic, Karaoke, Soft, Slowed+Reverb, Loudnorm\n"
+            "`/filter eq` — 10-band graphic equalizer (`31Hz` to `16kHz`)\n"
+            "`/filter custom` — Custom speed, pitch, bass, treble, vocal, compression & width\n"
             "`/filter save|load|list|delete` — Saved personal filter presets\n"
-            "`/chapters` — List chapters for the active track\n"
-            "`/sleeptimer` — Stop & disconnect after N minutes or end of track",
+            "`/chapters` / `/sleeptimer` — Track chapters & scheduled stop",
         ),
         "admin": (
             "Server Settings & Utility",
             "`/settings view` — Inspect current guild settings\n"
             "`/settings dj_role|request_channel|default_volume|max_queue_size` — "
             "Configure server limits & roles\n"
-            "`/settings inactivity_timeout|autoplay_default|vote_skip_ratio|"
-            "fair_queue|stay_24_7|sponsorblock` — Fine-tune automation\n"
-            "`/stats bot|server|me` — Uptime, top tracks, top artists & playtime\n"
-            "`/ping` / `/about` / `/diagnostics` — Latency, info & system health checks",
+            "`/settings autoplay_default|autoplay_mode|crossfade|user_queue_limit|dj_only_queue` — "
+            "Configure queue policies & transitions\n"
+            "`/settings inactivity_timeout|vote_skip_ratio|fair_queue|stay_24_7|sponsorblock` — "
+            "Fine-tune automation\n"
+            "`/stats bot|server|me` — Uptime, streaks, top tracks, artists & playtime\n"
+            "`/ping` / `/about` / `/diagnostics` — Latency, info & operational health metrics",
         ),
     }
 

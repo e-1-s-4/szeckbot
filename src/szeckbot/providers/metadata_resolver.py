@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import quote, urlparse
 
 import aiohttp
@@ -23,6 +25,10 @@ _META_TAG_REV_PATTERN = re.compile(
     r'<meta\s+content=["\']([^"\']*)["\']\s+(?:property|name)=["\']([^"\']+)["\']',
     re.IGNORECASE,
 )
+_NEXT_DATA_PATTERN = re.compile(
+    r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,12 +37,22 @@ class MetadataQuery:
     artist: str
     source_provider: str
     source_url: str
+    duration: int | None = None
 
     @property
     def search_query(self) -> str:
         if self.artist:
             return f"{self.artist} - {self.title}"
         return self.title
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataCollection:
+    title: str
+    source_provider: str
+    source_url: str
+    tracks: list[MetadataQuery]
+    truncated: bool = False
 
 
 def is_metadata_only_url(url: str) -> str | None:
@@ -49,6 +65,20 @@ def is_metadata_only_url(url: str) -> str | None:
     return None
 
 
+def _is_spotify_collection_url(url: str) -> tuple[str, str] | None:
+    parsed = urlparse(url)
+    parts = [p for p in parsed.path.split("/") if p]
+    if "playlist" in parts:
+        idx = parts.index("playlist")
+        if idx + 1 < len(parts):
+            return "playlist", parts[idx + 1]
+    if "album" in parts:
+        idx = parts.index("album")
+        if idx + 1 < len(parts):
+            return "album", parts[idx + 1]
+    return None
+
+
 def _extract_meta_tags(raw_html: str) -> dict[str, str]:
     tags: dict[str, str] = {}
     for prop, content in _META_TAG_PATTERN.findall(raw_html):
@@ -58,21 +88,114 @@ def _extract_meta_tags(raw_html: str) -> dict[str, str]:
     return tags
 
 
+def _extract_spotify_embed_tracks(
+    raw_html: str,
+    *,
+    source_url: str,
+    max_items: int,
+) -> MetadataCollection | None:
+    match = _NEXT_DATA_PATTERN.search(raw_html)
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+
+    entity = (
+        payload.get("props", {})
+        .get("pageProps", {})
+        .get("state", {})
+        .get("data", {})
+        .get("entity")
+    )
+    if not isinstance(entity, dict):
+        return None
+
+    track_list = entity.get("trackList")
+    if not isinstance(track_list, list) or not track_list:
+        return None
+
+    collection_title = sanitize_input_text(
+        str(entity.get("name") or entity.get("title") or "Spotify Collection"),
+        max_length=200,
+    )
+    parsed_tracks: list[MetadataQuery] = []
+    for item in track_list[:max_items]:
+        if not isinstance(item, dict):
+            continue
+        title = sanitize_input_text(str(item.get("title") or ""), max_length=200)
+        artist = sanitize_input_text(str(item.get("subtitle") or ""), max_length=120)
+        dur_ms = item.get("duration")
+        dur_sec = int(dur_ms / 1000) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else None
+        if title:
+            parsed_tracks.append(
+                MetadataQuery(
+                    title=title,
+                    artist=artist,
+                    source_provider="spotify",
+                    source_url=source_url,
+                    duration=dur_sec,
+                )
+            )
+    if not parsed_tracks:
+        return None
+    return MetadataCollection(
+        title=collection_title or "Spotify Collection",
+        source_provider="spotify",
+        source_url=source_url,
+        tracks=parsed_tracks,
+        truncated=len(track_list) > max_items,
+    )
+
+
 class MetadataResolver:
     """Extracts public track title/artist metadata from Spotify/Apple Music links."""
 
     def __init__(self, *, user_agent: str) -> None:
         self._user_agent = user_agent
 
-    async def resolve(self, session: aiohttp.ClientSession, url: str) -> MetadataQuery:
+    async def resolve(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        *,
+        max_items: int = 50,
+    ) -> MetadataQuery | MetadataCollection:
         provider = is_metadata_only_url(url)
         if provider == "spotify":
-            return await self._resolve_spotify(session, url)
+            return await self._resolve_spotify(session, url, max_items=max_items)
         if provider == "apple_music":
             return await self._resolve_apple_music(session, url)
         raise TrackNotFoundError("URL is not a supported metadata-only service link.")
 
-    async def _resolve_spotify(self, session: aiohttp.ClientSession, url: str) -> MetadataQuery:
+    async def _resolve_spotify(
+        self, session: aiohttp.ClientSession, url: str, *, max_items: int
+    ) -> MetadataQuery | MetadataCollection:
+        collection_info = _is_spotify_collection_url(url)
+        if collection_info is not None:
+            kind, item_id = collection_info
+            embed_url = f"https://open.spotify.com/embed/{kind}/{item_id}"
+            try:
+                status, _, body = await safe_fetch_bytes(
+                    session,
+                    embed_url,
+                    headers={"User-Agent": self._user_agent},
+                    timeout_seconds=8.0,
+                    max_bytes=1024 * 1024,
+                    allowed_hosts={"open.spotify.com"},
+                )
+                if status == 200:
+                    collection = _extract_spotify_embed_tracks(
+                        body.decode("utf-8", errors="ignore"),
+                        source_url=url,
+                        max_items=max_items,
+                    )
+                    if collection is not None:
+                        return collection
+            except Exception as exc:
+                logger.debug("Spotify embed collection lookup failed: %s", exc)
+
         oembed_url = f"https://open.spotify.com/oembed?url={quote(url, safe='')}"
         headers = {"User-Agent": self._user_agent}
         try:
@@ -132,7 +255,6 @@ class MetadataResolver:
         if not og_title:
             raise TrackNotFoundError(f"No public track metadata found at {source_provider} link.")
 
-        # Apple Music / Spotify OG titles frequently format as "Song by Artist" or "Song - Single by Artist"
         title = og_title
         artist = ""
         if " by " in og_title:
@@ -144,9 +266,13 @@ class MetadataResolver:
             if parts:
                 artist = parts[0].strip()
 
+        dur_raw: Any = tags.get("music:duration")
+        dur_sec = int(dur_raw) if isinstance(dur_raw, str) and dur_raw.isdigit() else None
+
         return MetadataQuery(
             title=title,
             artist=artist,
             source_provider=source_provider,
             source_url=url,
+            duration=dur_sec,
         )

@@ -1,7 +1,8 @@
-"""Tests for providers, LRCLIB lyrics, SponsorBlock, permissions, and Discord UI recovery."""
+"""Tests for providers, match scoring, LRCLIB lyrics, SponsorBlock, permissions, and Discord UI."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import discord
@@ -16,6 +17,7 @@ from szeckbot.providers import (
     AgeRestrictedError,
     DirectStreamProvider,
     LrclibClient,
+    MetadataCollection,
     MetadataResolver,
     ProviderRateLimitError,
     SponsorBlockClient,
@@ -26,14 +28,23 @@ from szeckbot.providers import (
     is_supported_audio_attachment,
     parse_lrc_lines,
 )
-from szeckbot.providers.ytdlp_provider import _classify_ytdlp_error, _parse_chapters
+from szeckbot.providers.ytdlp_provider import (
+    _classify_ytdlp_error,
+    _parse_chapters,
+    score_candidate_match,
+)
 from szeckbot.security import SSRFError
-from szeckbot.ui.embeds import build_lyrics_embed, build_now_playing_embed, build_queue_embed
+from szeckbot.ui.embeds import (
+    build_lyrics_embed,
+    build_now_playing_embed,
+    build_queue_embed,
+    build_session_embed,
+)
 from szeckbot.ui.views import NowPlayingView
 from szeckbot.utils.permissions import compute_vote_skip_threshold, is_dj_or_admin
 
 
-def test_ytdlp_error_classification_and_chapters() -> None:
+def test_ytdlp_error_classification_chapters_and_scoring() -> None:
     assert isinstance(
         _classify_ytdlp_error(Exception("Sign in to confirm your age")), AgeRestrictedError
     )
@@ -54,6 +65,26 @@ def test_ytdlp_error_classification_and_chapters() -> None:
     )
     assert len(chapters) == 2
     assert chapters[1].title == "Verse 1"
+
+    clean = TrackMetadata(
+        track_id="1",
+        title="Midnight City",
+        artist="M83 - Topic",
+        webpage_url="https://youtube.com/watch?v=1",
+        provider="youtube",
+        duration=243,
+    )
+    noisy = TrackMetadata(
+        track_id="2",
+        title="Midnight City (Nightcore Remix Live)",
+        artist="Random",
+        webpage_url="https://youtube.com/watch?v=2",
+        provider="youtube",
+        duration=150,
+    )
+    assert score_candidate_match("Midnight City", "M83", clean, target_duration=243) > score_candidate_match(
+        "Midnight City", "M83", noisy, target_duration=243
+    )
 
 
 async def test_ytdlp_provider_distinguishes_url_vs_search(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,6 +124,11 @@ async def test_ytdlp_provider_distinguishes_url_vs_search(monkeypatch: pytest.Mo
     assert seen_targets[0] == "ytsearch3:lofi beats"
     assert search_hits[0].title == "Result One"
 
+    # Cached repeat search does not hit _extract_sync again
+    search_hits_cached = await provider.search("lofi beats", limit=3)
+    assert len(search_hits_cached) == 1
+    assert len(seen_targets) == 1
+
     direct = await provider.resolve_url("https://www.youtube.com/watch?v=abc12345678")
     assert isinstance(direct, TrackMetadata)
     assert seen_targets[1] == "https://www.youtube.com/watch?v=abc12345678"
@@ -116,7 +152,7 @@ async def test_direct_attachment_and_ssrf_blocking() -> None:
         )
 
 
-async def test_metadata_only_resolver_spotify_and_apple_music(
+async def test_metadata_only_resolver_spotify_playlist_and_apple_music(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_json(session: Any, url: str, **kwargs: Any) -> tuple[int, Any]:
@@ -125,9 +161,41 @@ async def test_metadata_only_resolver_spotify_and_apple_music(
     async def fake_bytes(
         session: Any, url: str, **kwargs: Any
     ) -> tuple[int, dict[str, str], bytes]:
+        if "embed/playlist" in url:
+            next_data = {
+                "props": {
+                    "pageProps": {
+                        "state": {
+                            "data": {
+                                "entity": {
+                                    "name": "Synthwave Hits",
+                                    "trackList": [
+                                        {
+                                            "title": "Nightcall",
+                                            "subtitle": "Kavinsky",
+                                            "duration": 258000,
+                                        },
+                                        {
+                                            "title": "Tech Noir",
+                                            "subtitle": "GUNSHIP",
+                                            "duration": 297000,
+                                        },
+                                    ],
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            payload = (
+                f'<script id="__NEXT_DATA__" type="application/json">'
+                f"{json.dumps(next_data)}</script>"
+            )
+            return 200, {}, payload.encode("utf-8")
         html_doc = (
             b'<meta property="og:title" content="Starlight by Muse">'
             b'<meta property="og:description" content="Song">'
+            b'<meta property="music:duration" content="240">'
         )
         return 200, {}, html_doc
 
@@ -138,9 +206,16 @@ async def test_metadata_only_resolver_spotify_and_apple_music(
     sp = await resolver.resolve(None, "https://open.spotify.com/track/123")  # type: ignore[arg-type]
     assert sp.search_query == "M83 - Midnight City"
 
+    sp_pl = await resolver.resolve_collection(None, "https://open.spotify.com/playlist/999")  # type: ignore[arg-type]
+    assert isinstance(sp_pl, MetadataCollection)
+    assert sp_pl.title == "Synthwave Hits"
+    assert [t.title for t in sp_pl.tracks] == ["Nightcall", "Tech Noir"]
+    assert sp_pl.tracks[0].duration_seconds == 258
+
     am = await resolver.resolve(None, "https://music.apple.com/us/album/starlight/123")  # type: ignore[arg-type]
     assert am.title == "Starlight"
     assert am.artist == "Muse"
+    assert am.duration_seconds == 240
 
 
 def test_lrc_parsing_and_lyrics_embed() -> None:
@@ -151,7 +226,7 @@ def test_lrc_parsing_and_lyrics_embed() -> None:
     assert lines[1].text == "Second line"
 
 
-async def test_lrclib_client_caching_and_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_lrclib_client_caching_candidates_and_offset(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 
     async def fake_fetch_json(session: Any, url: str, **kwargs: Any) -> tuple[int, Any]:
@@ -183,8 +258,13 @@ async def test_lrclib_client_caching_and_backoff(monkeypatch: pytest.MonkeyPatch
     assert res2 is res1
     assert calls == 2
 
-    embed, _ = build_lyrics_embed(res1, synced=True, position_seconds=10.2)
+    # Candidates lookup & offset embedding
+    candidates = await client.search_candidates(None, query="Test Song")  # type: ignore[arg-type]
+    assert len(candidates) == 1
+
+    embed, _ = build_lyrics_embed(res1, synced=True, position_seconds=8.0, offset_seconds=2.5)
     assert "▶ **`[00:10] Line B`**" in (embed.description or "")
+    assert "Offset +2.5s" in (embed.footer.text or "")
 
 
 async def test_sponsorblock_fail_open(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -224,7 +304,6 @@ def test_permissions_and_vote_skip_math() -> None:
             ]
         },
     )()
-    # 2 eligible listeners * 0.5 => threshold 1; at 0.75 => ceil(1.5) == 2
     assert compute_vote_skip_threshold(vc, 0.5) == 1  # type: ignore[arg-type]
     assert compute_vote_skip_threshold(vc, 0.75) == 2  # type: ignore[arg-type]
     assert is_dj_or_admin(_Member(1), GuildSettings(guild_id=1, dj_role_id=500)) is True  # type: ignore[arg-type]
@@ -257,9 +336,14 @@ async def test_persistent_view_custom_ids_and_embeds(bot_config: BotConfig) -> N
             requester_name="Bob",
             request_channel_id=10,
         )
+        player.session_tracks_played = 3
+        player.session_listeners = {1, 2}
         settings = GuildSettings(guild_id=1)
         np_embed = build_now_playing_embed(player, settings, is_favorited=True)
         assert "♥" in (np_embed.title or "")
+
+        session_embed = build_session_embed(player, settings)
+        assert session_embed.title == "Listening Session Overview"
 
         q_embed, page, total = build_queue_embed(player, settings, page=1)
         assert page == 1 and total == 1

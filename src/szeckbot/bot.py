@@ -22,8 +22,11 @@ from szeckbot.db import (
     FilterPresetRepository,
     HistoryRepository,
     PlaylistRepository,
+    QueueSnapshotRepository,
     SettingsRepository,
+    UserPreferencesRepository,
 )
+from szeckbot.diagnostics import OperationalMetrics
 from szeckbot.providers import (
     DirectStreamProvider,
     LrclibClient,
@@ -63,6 +66,7 @@ class Szeckbot(commands.Bot):
         )
         self.config = config
         self.started_at = time.monotonic()
+        self.metrics = OperationalMetrics()
 
         self.db = DatabaseManager(config.db_path)
         self.settings_repo = SettingsRepository(self.db)
@@ -70,6 +74,8 @@ class Szeckbot(commands.Bot):
         self.favorites_repo = FavoritesRepository(self.db)
         self.history_repo = HistoryRepository(self.db)
         self.filter_repo = FilterPresetRepository(self.db)
+        self.queue_snapshot_repo = QueueSnapshotRepository(self.db)
+        self.user_prefs_repo = UserPreferencesRepository(self.db)
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)
@@ -171,6 +177,7 @@ class Szeckbot(commands.Bot):
     async def _on_app_command_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ) -> None:
+        self.metrics.record_api_error()
         original = getattr(error, "original", error)
         logger.error(
             "App command error in %s: %s",
@@ -255,11 +262,18 @@ class Szeckbot(commands.Bot):
         except (discord.Forbidden, discord.HTTPException) as exc:
             logger.debug("Could not send Now-Playing panel: %s", exc)
 
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        logger.info("Removed from guild %s (%s); cleaning up player state", guild.name, guild.id)
+        await self.players.cleanup_guild(guild.id)
+
     async def refresh_now_playing_panel(self, guild_id: int) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
         if not settings.now_playing_channel_id or not settings.now_playing_message_id:
             return
         channel = self.get_channel(settings.now_playing_channel_id)
+        if channel is None:
+            with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                channel = await self.fetch_channel(settings.now_playing_channel_id)
         if not isinstance(channel, discord.abc.Messageable):
             return
 
@@ -281,11 +295,19 @@ class Szeckbot(commands.Bot):
             logger.debug("Could not refresh Now-Playing panel for guild %s: %s", guild_id, exc)
 
     async def _heartbeat_loop(self) -> None:
+        tick = 0
         try:
             while not self.is_closed():
+                tick += 1
                 with contextlib.suppress(OSError):
                     self.config.health_file.parent.mkdir(parents=True, exist_ok=True)
                     self.config.health_file.write_text(str(int(time.time())), encoding="utf-8")
+                with contextlib.suppress(Exception):
+                    latency = await self.db.measure_latency_ms()
+                    self.metrics.record_db_latency(latency)
+                if tick % 4 == 0:
+                    with contextlib.suppress(Exception):
+                        await self.players.prune_idle(max_idle_seconds=3600.0)
                 await asyncio.sleep(15.0)
         except asyncio.CancelledError:
             return

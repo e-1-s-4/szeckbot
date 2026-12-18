@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.1.0] - 2026-12-18
+
+### Audio Engine, Discovery & Reliability Upgrade
+- **Added** 10-band Graphic EQ (`/filter eq`), extended DSP filters (`vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`), crossfade fade-ins (`/settings crossfade`), FFmpeg filtergraph injection validation, and bounded FFmpeg stderr tail diagnostics.
+- **Added** automatic single-retry stream URL refresh on FFmpeg failure or premature EOF, loop infinite-retry protection on track errors, pause-aware SponsorBlock scheduling, and bounded `YtDlpProvider` extraction concurrency + TTL search cache.
+- **Added** scored candidate matching (`score_candidate_match`, `search_best_match`) across YouTube & SoundCloud, Spotify embed playlist/album parsing (`MetadataCollection`), and `/discover` (`recommendations`, `radio`, `mood`, `decade`) plus Bandcamp search support.
+- **Added** SQLite Migration v3 (`queue_snapshots`, `user_preferences`, `playlist_votes`, `autoplay_mode`, `crossfade_seconds`, `dj_only_queue`, `max_user_queue_items`, preset `extra_json`), queue snapshots & JSON export (`/queue snapshot-save`, `snapshot-load`, `export`, `smartshuffle`, `search`, `removeuser`), playlist voting & export, and `/session` overview.
+- **Added** LRCLIB live lyrics sync offset persistence (`-1s`, `+1s`, `Reset`), alternate lyrics match switcher, and `OperationalMetrics` telemetry surfaced in `/stats bot` and `/diagnostics`.
+- **Added** Next.js Companion Web Console (`Filter Studio`, `Command Explorer`, `Live Telemetry & Preflight`, `Setup Guide`).
+
 ## [2.0.0] - 2026-12-18
 
 ### Complete Overhaul (Szeckbot)

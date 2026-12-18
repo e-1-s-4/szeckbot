@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from szeckbot.db.database import DatabaseManager
@@ -14,13 +15,16 @@ from szeckbot.db.models import (
     HistoryRecord,
     PlaylistItemRecord,
     PlaylistRecord,
+    QueueSnapshotRecord,
     RankedEntry,
+    UserPreferences,
 )
 
 MAX_PLAYLISTS_PER_USER = 50
 MAX_ITEMS_PER_PLAYLIST = 500
 MAX_FAVORITES_PER_USER = 500
 MAX_FILTER_PRESETS_PER_USER = 25
+MAX_SNAPSHOTS_PER_GUILD = 25
 MAX_PLAYLIST_NAME_LEN = 64
 MAX_PRESET_NAME_LEN = 32
 MAX_TEXT_LEN = 300
@@ -44,6 +48,10 @@ _SETTINGS_COLUMNS = frozenset(
         "loudnorm",
         "sponsorblock",
         "sponsorblock_categories",
+        "autoplay_mode",
+        "crossfade_seconds",
+        "dj_only_queue",
+        "max_user_queue_items",
     }
 )
 
@@ -55,6 +63,7 @@ _BOOL_SETTINGS = frozenset(
         "announce_tracks",
         "loudnorm",
         "sponsorblock",
+        "dj_only_queue",
     }
 )
 
@@ -125,6 +134,18 @@ class SettingsRepository:
                 loudnorm=bool(row["loudnorm"]),
                 sponsorblock=bool(row["sponsorblock"]),
                 sponsorblock_categories=str(row["sponsorblock_categories"]),
+                autoplay_mode=str(row["autoplay_mode"])
+                if "autoplay_mode" in row.keys()
+                else "balanced",
+                crossfade_seconds=float(row["crossfade_seconds"])
+                if "crossfade_seconds" in row.keys()
+                else 0.0,
+                dj_only_queue=bool(row["dj_only_queue"])
+                if "dj_only_queue" in row.keys()
+                else False,
+                max_user_queue_items=int(row["max_user_queue_items"])
+                if "max_user_queue_items" in row.keys()
+                else 0,
             )
 
     async def update_settings(self, guild_id: int, **updates: Any) -> GuildSettings:
@@ -222,7 +243,9 @@ class PlaylistRepository:
         async with self._db.lock:
             cur = await self._db.conn.execute(
                 """
-                SELECT p.*, COUNT(pi.id) AS item_count
+                SELECT p.*,
+                       COUNT(pi.id) AS item_count,
+                       COALESCE((SELECT SUM(pv.vote) FROM playlist_votes pv WHERE pv.playlist_id = p.id), 0) AS vote_score
                 FROM playlists p
                 LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
                 WHERE p.id = ?
@@ -240,7 +263,9 @@ class PlaylistRepository:
         async with self._db.lock:
             cur = await self._db.conn.execute(
                 """
-                SELECT p.*, COUNT(pi.id) AS item_count
+                SELECT p.*,
+                       COUNT(pi.id) AS item_count,
+                       COALESCE((SELECT SUM(pv.vote) FROM playlist_votes pv WHERE pv.playlist_id = p.id), 0) AS vote_score
                 FROM playlists p
                 LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
                 WHERE p.guild_id = ?
@@ -259,12 +284,14 @@ class PlaylistRepository:
         async with self._db.lock:
             cur = await self._db.conn.execute(
                 """
-                SELECT p.*, COUNT(pi.id) AS item_count
+                SELECT p.*,
+                       COUNT(pi.id) AS item_count,
+                       COALESCE((SELECT SUM(pv.vote) FROM playlist_votes pv WHERE pv.playlist_id = p.id), 0) AS vote_score
                 FROM playlists p
                 LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
                 WHERE p.guild_id = ? AND (p.owner_id = ? OR p.visibility = 'shared')
                 GROUP BY p.id
-                ORDER BY p.updated_at DESC, p.name ASC
+                ORDER BY vote_score DESC, p.updated_at DESC, p.name ASC
                 """,
                 (guild_id, user_id),
             )
@@ -492,6 +519,59 @@ class PlaylistRepository:
                 await self._db.conn.rollback()
                 raise
             return True
+
+    async def vote_playlist(self, playlist_id: int, user_id: int, vote: int = 1) -> int:
+        """Cast or clear a user vote (+1, -1, or 0 to remove) and return net score."""
+        if vote not in {-1, 0, 1}:
+            raise ValueError("Vote must be -1, 0, or 1.")
+        async with self._db.lock:
+            if vote == 0:
+                await self._db.conn.execute(
+                    "DELETE FROM playlist_votes WHERE playlist_id = ? AND user_id = ?",
+                    (playlist_id, user_id),
+                )
+            else:
+                await self._db.conn.execute(
+                    """
+                    INSERT INTO playlist_votes (playlist_id, user_id, vote)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(playlist_id, user_id) DO UPDATE SET
+                        vote = excluded.vote,
+                        created_at = CURRENT_TIMESTAMP
+                    """,
+                    (playlist_id, user_id, vote),
+                )
+            await self._db.conn.commit()
+            cur = await self._db.conn.execute(
+                "SELECT COALESCE(SUM(vote), 0) AS score FROM playlist_votes WHERE playlist_id = ?",
+                (playlist_id,),
+            )
+            row = await cur.fetchone()
+            return int(row["score"]) if row else 0
+
+    async def export_playlist_data(self, playlist_id: int) -> dict[str, Any] | None:
+        """Return a JSON-serializable snapshot of a playlist and its items."""
+        pl = await self.get_playlist_by_id(playlist_id)
+        if pl is None:
+            return None
+        items = await self.get_items(playlist_id)
+        return {
+            "name": pl.name,
+            "visibility": pl.visibility,
+            "vote_score": pl.vote_score,
+            "item_count": len(items),
+            "tracks": [
+                {
+                    "position": item.position,
+                    "title": item.title,
+                    "artist": item.artist,
+                    "url": item.url,
+                    "duration": item.duration,
+                    "provider": item.provider,
+                }
+                for item in items
+            ],
+        }
 
 
 class FavoritesRepository:
@@ -738,6 +818,82 @@ class HistoryRepository:
             ],
         )
 
+    async def get_discovery_seeds(
+        self, *, guild_id: int, user_id: int | None = None, limit: int = 8
+    ) -> list[HistoryRecord]:
+        """Return distinct high-affinity or recent history tracks for discovery/radio."""
+        async with self._db.lock:
+            if user_id is not None:
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT *, COUNT(*) AS play_cnt
+                    FROM play_history
+                    WHERE guild_id = ? AND user_id = ?
+                    GROUP BY track_key
+                    ORDER BY play_cnt DESC, MAX(id) DESC
+                    LIMIT ?
+                    """,
+                    (guild_id, user_id, limit),
+                )
+            else:
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT *, COUNT(*) AS play_cnt
+                    FROM play_history
+                    WHERE guild_id = ?
+                    GROUP BY track_key
+                    ORDER BY play_cnt DESC, MAX(id) DESC
+                    LIMIT ?
+                    """,
+                    (guild_id, limit),
+                )
+            rows = await cur.fetchall()
+            return [_row_to_history(r) for r in rows]
+
+    async def get_user_streak_days(self, user_id: int, *, guild_id: int | None = None) -> int:
+        """Compute consecutive UTC days of listening activity ending today or yesterday."""
+        async with self._db.lock:
+            if guild_id is not None:
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT DISTINCT DATE(played_at) AS play_day
+                    FROM play_history
+                    WHERE user_id = ? AND guild_id = ?
+                    ORDER BY play_day DESC
+                    LIMIT 90
+                    """,
+                    (user_id, guild_id),
+                )
+            else:
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT DISTINCT DATE(played_at) AS play_day
+                    FROM play_history
+                    WHERE user_id = ?
+                    ORDER BY play_day DESC
+                    LIMIT 90
+                    """,
+                    (user_id,),
+                )
+            rows = await cur.fetchall()
+
+        days = {
+            datetime.strptime(str(r["play_day"]), "%Y-%m-%d").date()
+            for r in rows
+            if r["play_day"]
+        }
+        if not days:
+            return 0
+        today = datetime.now(UTC).date()
+        cursor_day = today if today in days else today - timedelta(days=1)
+        if cursor_day not in days:
+            return 0
+        streak = 0
+        while cursor_day in days:
+            streak += 1
+            cursor_day -= timedelta(days=1)
+        return streak
+
 
 class FilterPresetRepository:
     """User-saved custom FFmpeg filter presets."""
@@ -756,6 +912,7 @@ class FilterPresetRepository:
         bass: float,
         treble: float,
         loudnorm: bool,
+        extra_json: str = "{}",
     ) -> FilterPresetRecord:
         clean_name = _clip(name, MAX_PRESET_NAME_LEN)
         if not clean_name:
@@ -780,9 +937,9 @@ class FilterPresetRepository:
                 await self._db.conn.execute(
                     """
                     INSERT INTO filter_presets (
-                        user_id, name, filter_key, speed, pitch, bass, treble, loudnorm
+                        user_id, name, filter_key, speed, pitch, bass, treble, loudnorm, extra_json
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         user_id,
@@ -793,13 +950,15 @@ class FilterPresetRepository:
                         bass,
                         treble,
                         1 if loudnorm else 0,
+                        extra_json or "{}",
                     ),
                 )
             else:
                 await self._db.conn.execute(
                     """
                     UPDATE filter_presets
-                    SET filter_key = ?, speed = ?, pitch = ?, bass = ?, treble = ?, loudnorm = ?
+                    SET filter_key = ?, speed = ?, pitch = ?, bass = ?, treble = ?,
+                        loudnorm = ?, extra_json = ?
                     WHERE id = ?
                     """,
                     (
@@ -809,6 +968,7 @@ class FilterPresetRepository:
                         bass,
                         treble,
                         1 if loudnorm else 0,
+                        extra_json or "{}",
                         int(existing["id"]),
                     ),
                 )
@@ -853,7 +1013,167 @@ class FilterPresetRepository:
             return cur.rowcount > 0
 
 
+class QueueSnapshotRepository:
+    """Persistent guild queue snapshots for instant session save/restore."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def save_snapshot(
+        self,
+        *,
+        guild_id: int,
+        owner_id: int,
+        name: str,
+        tracks_json: str,
+        track_count: int,
+    ) -> QueueSnapshotRecord:
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        if not clean_name:
+            raise ValueError("Snapshot name cannot be empty.")
+
+        async with self._db.lock:
+            existing_cur = await self._db.conn.execute(
+                "SELECT id FROM queue_snapshots WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                (guild_id, clean_name),
+            )
+            existing = await existing_cur.fetchone()
+            if existing is None:
+                cnt_cur = await self._db.conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM queue_snapshots WHERE guild_id = ?",
+                    (guild_id,),
+                )
+                cnt_row = await cnt_cur.fetchone()
+                if cnt_row and int(cnt_row["cnt"]) >= MAX_SNAPSHOTS_PER_GUILD:
+                    raise ValueError(
+                        f"Maximum queue snapshots limit ({MAX_SNAPSHOTS_PER_GUILD}) reached."
+                    )
+                await self._db.conn.execute(
+                    """
+                    INSERT INTO queue_snapshots (guild_id, owner_id, name, tracks_json, track_count)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (guild_id, owner_id, clean_name, tracks_json, track_count),
+                )
+            else:
+                await self._db.conn.execute(
+                    """
+                    UPDATE queue_snapshots
+                    SET owner_id = ?, tracks_json = ?, track_count = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (owner_id, tracks_json, track_count, int(existing["id"])),
+                )
+            await self._db.conn.commit()
+
+        saved = await self.get_snapshot(guild_id, clean_name)
+        if saved is None:
+            raise RuntimeError("Saved queue snapshot missing.")
+        return saved
+
+    async def get_snapshot(self, guild_id: int, name: str) -> QueueSnapshotRecord | None:
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT * FROM queue_snapshots
+                WHERE guild_id = ? AND LOWER(name) = LOWER(?)
+                LIMIT 1
+                """,
+                (guild_id, clean_name),
+            )
+            row = await cur.fetchone()
+            return _row_to_snapshot(row) if row else None
+
+    async def list_snapshots(self, guild_id: int) -> list[QueueSnapshotRecord]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM queue_snapshots WHERE guild_id = ? ORDER BY updated_at DESC",
+                (guild_id,),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_snapshot(r) for r in rows]
+
+    async def delete_snapshot(self, guild_id: int, name: str) -> bool:
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM queue_snapshots WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                (guild_id, clean_name),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
+class UserPreferencesRepository:
+    """Per-user playback/UX preferences."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def get_preferences(self, user_id: int) -> UserPreferences:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM user_preferences WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return UserPreferences(user_id=user_id)
+            return UserPreferences(
+                user_id=int(row["user_id"]),
+                preferred_lyrics_offset=float(row["preferred_lyrics_offset"]),
+                preferred_source=str(row["preferred_source"]),
+                compact_mode=bool(row["compact_mode"]),
+            )
+
+    async def update_preferences(
+        self,
+        user_id: int,
+        *,
+        preferred_lyrics_offset: float | None = None,
+        preferred_source: str | None = None,
+        compact_mode: bool | None = None,
+    ) -> UserPreferences:
+        current = await self.get_preferences(user_id)
+        offset = (
+            max(-30.0, min(30.0, round(float(preferred_lyrics_offset), 2)))
+            if preferred_lyrics_offset is not None
+            else current.preferred_lyrics_offset
+        )
+        source = (
+            _clip(preferred_source, 32) or "youtube"
+            if preferred_source is not None
+            else current.preferred_source
+        )
+        compact = compact_mode if compact_mode is not None else current.compact_mode
+
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO user_preferences (
+                    user_id, preferred_lyrics_offset, preferred_source, compact_mode
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    preferred_lyrics_offset = excluded.preferred_lyrics_offset,
+                    preferred_source = excluded.preferred_source,
+                    compact_mode = excluded.compact_mode,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, offset, source, 1 if compact else 0),
+            )
+            await self._db.conn.commit()
+        return UserPreferences(
+            user_id=user_id,
+            preferred_lyrics_offset=offset,
+            preferred_source=source,
+            compact_mode=compact,
+        )
+
+
 def _row_to_playlist(row: Any) -> PlaylistRecord:
+    keys = row.keys()
     return PlaylistRecord(
         id=int(row["id"]),
         guild_id=int(row["guild_id"]),
@@ -862,7 +1182,8 @@ def _row_to_playlist(row: Any) -> PlaylistRecord:
         visibility=str(row["visibility"]),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
-        item_count=int(row["item_count"]) if "item_count" in row else 0,
+        item_count=int(row["item_count"]) if "item_count" in keys else 0,
+        vote_score=int(row["vote_score"]) if "vote_score" in keys else 0,
     )
 
 
@@ -912,6 +1233,7 @@ def _row_to_history(row: Any) -> HistoryRecord:
 
 
 def _row_to_filter_preset(row: Any) -> FilterPresetRecord:
+    keys = row.keys()
     return FilterPresetRecord(
         id=int(row["id"]),
         user_id=int(row["user_id"]),
@@ -923,4 +1245,18 @@ def _row_to_filter_preset(row: Any) -> FilterPresetRecord:
         treble=float(row["treble"]),
         loudnorm=bool(row["loudnorm"]),
         created_at=str(row["created_at"]),
+        extra_json=str(row["extra_json"]) if "extra_json" in keys else "{}",
+    )
+
+
+def _row_to_snapshot(row: Any) -> QueueSnapshotRecord:
+    return QueueSnapshotRecord(
+        id=int(row["id"]),
+        guild_id=int(row["guild_id"]),
+        owner_id=int(row["owner_id"]),
+        name=str(row["name"]),
+        tracks_json=str(row["tracks_json"]),
+        track_count=int(row["track_count"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
     )

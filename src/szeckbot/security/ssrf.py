@@ -30,6 +30,31 @@ def sanitize_input_text(value: str, *, max_length: int = 512) -> str:
     return cleaned
 
 
+def sanitize_header_value(value: str, *, max_length: int = 512) -> str:
+    """Strip control chars, quotes, and backslashes from HTTP header strings."""
+    cleaned = sanitize_input_text(value, max_length=max_length)
+    for ch in ('"', "'", "\\", ";"):
+        cleaned = cleaned.replace(ch, "")
+    return cleaned.strip()
+
+
+def validate_thumbnail_url(url: str | None) -> str | None:
+    """Validate that an external thumbnail URL uses public http/https syntax."""
+    if not url:
+        return None
+    try:
+        cleaned, hostname, _ = _validate_url_syntax(url)
+        try:
+            ipaddress.ip_address(hostname.split("%", 1)[0])
+        except ValueError:
+            return cleaned
+        if is_disallowed_ip(hostname):
+            return None
+        return cleaned
+    except SSRFError:
+        return None
+
+
 def is_disallowed_ip(raw_ip: str) -> bool:
     """Return True if an IP address belongs to loopback, private, link-local, or reserved space."""
     # Strip IPv6 zone index if present (e.g. fe80::1%eth0)
@@ -158,6 +183,19 @@ async def validate_http_url_async(
     return cleaned
 
 
+def _verify_response_peer_ip(resp: Any) -> None:
+    """Verify the actual connected socket peer IP is not disallowed (DNS-rebinding guard)."""
+    conn = getattr(resp, "connection", None)
+    transport = getattr(conn, "transport", None) if conn is not None else None
+    if transport is None or not hasattr(transport, "get_extra_info"):
+        return
+    peername = transport.get_extra_info("peername")
+    if isinstance(peername, tuple) and peername:
+        peer_ip = str(peername[0])
+        if is_disallowed_ip(peer_ip):
+            raise SSRFError(f"Connected peer IP {peer_ip} is disallowed.")
+
+
 async def safe_fetch_bytes(
     session: aiohttp.ClientSession,
     url: str,
@@ -180,6 +218,7 @@ async def safe_fetch_bytes(
             timeout=timeout,
             allow_redirects=False,
         ) as resp:
+            _verify_response_peer_ip(resp)
             if resp.status in {301, 302, 303, 307, 308}:
                 location = resp.headers.get("Location")
                 if not location:
