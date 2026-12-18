@@ -1,0 +1,20 @@
+services:
+  szeckbot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: szeckbot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      SZECKBOT_DB_PATH: /data/szeckbot.db
+      SZECKBOT_LOG_DIR: /data/logs
+    volumes:
+      - szeckbot_data:/data
+    init: true
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  szeckbot_data:

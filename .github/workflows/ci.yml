@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, szeckbot-overhaul]
+  pull_request:
+    branches: [main]
+
+jobs:
+  quality-and-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (FFmpeg & libopus)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libopus0
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: ">=2.3.0"
+
+      - name: Setup uv & Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Szeckbot with dev dependencies
+        run: uv pip install --system -e ".[dev]"
+
+      - name: Preflight diagnostic check
+        run: szeckbot --check
+
+      - name: Lint (ruff check)
+        run: ruff check .
+
+      - name: Formatting check (ruff format --check)
+        run: ruff format --check .
+
+      - name: Type check (mypy)
+        run: mypy src/szeckbot
+
+      - name: Dependency vulnerability scan (pip-audit)
+        run: pip-audit
+
+      - name: Run offline pytest suite
+        run: pytest --cov=szeckbot --cov-report=term-missing

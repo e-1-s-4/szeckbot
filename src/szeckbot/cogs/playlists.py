@@ -1,0 +1,718 @@
+"""Persistent playlists, favorites, and listening history cog."""
+
+from __future__ import annotations
+
+import random
+from typing import TYPE_CHECKING
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from szeckbot.audio.queue import QueuedTrack
+from szeckbot.db.repositories import TrackInput
+from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
+from szeckbot.ui.embeds import error_embed, info_embed, success_embed
+from szeckbot.utils.formatting import format_duration
+from szeckbot.utils.permissions import ensure_same_voice
+
+if TYPE_CHECKING:
+    from szeckbot.bot import Szeckbot
+
+
+class PlaylistCog(
+    commands.GroupCog,
+    name="playlist",
+    description="Create, manage, and play persistent playlists",
+):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+        super().__init__()
+
+    async def _playlist_name_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        playlists = await self.bot.playlist_repo.list_accessible_playlists(
+            interaction.guild.id, interaction.user.id
+        )
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for pl in playlists:
+            if needle and needle not in pl.name.lower():
+                continue
+            tag = "Shared" if pl.visibility == "shared" else "Private"
+            choices.append(
+                app_commands.Choice(
+                    name=f"{pl.name} ({tag}, {pl.item_count} tracks)"[:100],
+                    value=pl.name[:100],
+                )
+            )
+            if len(choices) >= 25:
+                break
+        return choices
+
+    @app_commands.command(
+        name="create", description="Create a new personal or guild-shared playlist"
+    )
+    @app_commands.choices(
+        visibility=[
+            app_commands.Choice(name="Private", value="private"),
+            app_commands.Choice(name="Shared in Server", value="shared"),
+        ]
+    )
+    async def create_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        visibility: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if interaction.guild is None:
+            return
+        vis = visibility.value if visibility else "private"
+        try:
+            pl = await self.bot.playlist_repo.create_playlist(
+                interaction.guild.id, interaction.user.id, name, visibility=vis
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Playlist Created",
+                    f"Created **{pl.name}** (`{pl.visibility}`).",
+                )
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Could Not Create Playlist", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(name="delete", description="Delete one of your playlists")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def delete_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        if interaction.guild is None:
+            return
+        deleted = await self.bot.playlist_repo.delete_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if deleted:
+            await interaction.response.send_message(
+                embed=info_embed("Playlist Deleted", f"Deleted playlist **{name}**.")
+            )
+        else:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"You do not own a playlist named **{name}**."),
+                ephemeral=True,
+            )
+
+    @app_commands.command(name="rename", description="Rename one of your playlists")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def rename_cmd(self, interaction: discord.Interaction, name: str, new_name: str) -> None:
+        if interaction.guild is None:
+            return
+        try:
+            pl = await self.bot.playlist_repo.rename_playlist(
+                interaction.guild.id, interaction.user.id, name, new_name
+            )
+            await interaction.response.send_message(
+                embed=success_embed("Playlist Renamed", f"Renamed to **{pl.name}**.")
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Rename Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="visibility", description="Set playlist visibility (private or shared)"
+    )
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    @app_commands.choices(
+        visibility=[
+            app_commands.Choice(name="Private", value="private"),
+            app_commands.Choice(name="Shared in Server", value="shared"),
+        ]
+    )
+    async def visibility_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        visibility: app_commands.Choice[str],
+    ) -> None:
+        if interaction.guild is None:
+            return
+        try:
+            pl = await self.bot.playlist_repo.set_visibility(
+                interaction.guild.id, interaction.user.id, name, visibility.value
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Visibility Updated",
+                    f"**{pl.name}** is now **{pl.visibility}**.",
+                )
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Update Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="list", description="List your playlists and server-shared playlists"
+    )
+    async def list_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        playlists = await self.bot.playlist_repo.list_accessible_playlists(
+            interaction.guild.id, interaction.user.id
+        )
+        if not playlists:
+            await interaction.response.send_message(
+                embed=info_embed(
+                    "Playlists", "No playlists yet. Create one with `/playlist create`."
+                ),
+                ephemeral=True,
+            )
+            return
+        lines = [
+            f"• **{pl.name}** — `{pl.item_count}` track(s) • `{pl.visibility}`"
+            for pl in playlists[:25]
+        ]
+        await interaction.response.send_message(
+            embed=info_embed("Available Playlists", "\n".join(lines))
+        )
+
+    @app_commands.command(name="view", description="View tracks inside a playlist")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def view_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                ephemeral=True,
+            )
+            return
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        if not items:
+            await interaction.response.send_message(
+                embed=info_embed(f"Playlist: {pl.name}", "This playlist is empty.")
+            )
+            return
+        lines = [
+            f"`{item.position}.` **{item.title}** (`{format_duration(item.duration)}`)"
+            for item in items[:20]
+        ]
+        if len(items) > 20:
+            lines.append(f"*...and {len(items) - 20} more track(s).*")
+        await interaction.response.send_message(
+            embed=info_embed(f"Playlist: {pl.name} ({pl.visibility})", "\n".join(lines))
+        )
+
+    @app_commands.command(name="add", description="Add a song or playlist URL to your playlist")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def add_cmd(self, interaction: discord.Interaction, name: str, query: str) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None or pl.owner_id != interaction.user.id:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", f"You must own playlist **{name}** to edit it."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        try:
+            resolved = await self.bot.media_resolver.resolve_query(query, max_playlist_items=100)
+            tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
+            inputs = [
+                TrackInput(
+                    title=t.title,
+                    url=t.webpage_url,
+                    artist=t.artist,
+                    duration=t.duration,
+                    thumbnail_url=t.thumbnail_url,
+                    provider=t.provider,
+                )
+                for t in tracks
+            ]
+            added_cnt = await self.bot.playlist_repo.add_items(pl.id, interaction.user.id, inputs)
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Playlist Updated",
+                    f"Added **{added_cnt}** track(s) to **{pl.name}**.",
+                )
+            )
+        except (ProviderError, ValueError) as exc:
+            await interaction.followup.send(
+                embed=error_embed("Could Not Add Track", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="remove", description="Remove a track by 1-based position from your playlist"
+    )
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def remove_cmd(
+        self, interaction: discord.Interaction, name: str, position: app_commands.Range[int, 1, 500]
+    ) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None or pl.owner_id != interaction.user.id:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", f"You must own playlist **{name}** to edit it."
+                ),
+                ephemeral=True,
+            )
+            return
+        removed = await self.bot.playlist_repo.remove_item(pl.id, position)
+        if removed is None:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"No track at position #{position}."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=success_embed("Removed Track", f"Removed **{removed.title}** from **{pl.name}**.")
+        )
+
+    @app_commands.command(name="move", description="Reorder a track within your playlist")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def move_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        from_pos: app_commands.Range[int, 1, 500],
+        to_pos: app_commands.Range[int, 1, 500],
+    ) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None or pl.owner_id != interaction.user.id:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", f"You must own playlist **{name}** to edit it."
+                ),
+                ephemeral=True,
+            )
+            return
+        ok = await self.bot.playlist_repo.move_item(pl.id, from_pos, to_pos)
+        if not ok:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Invalid Position", "Position is out of bounds for this playlist."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Track Moved", f"Moved track `#{from_pos}` to `#{to_pos}` in **{pl.name}**."
+            )
+        )
+
+    @app_commands.command(name="play", description="Queue all tracks from a saved playlist")
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def play_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        await self._queue_saved_playlist(interaction, name, shuffle=False)
+
+    @app_commands.command(
+        name="shuffle", description="Queue and shuffle all tracks from a saved playlist"
+    )
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def shuffle_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        await self._queue_saved_playlist(interaction, name, shuffle=True)
+
+    async def _queue_saved_playlist(
+        self, interaction: discord.Interaction, name: str, *, shuffle: bool
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                ephemeral=True,
+            )
+            return
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        if not items:
+            await interaction.response.send_message(
+                embed=error_embed("Empty Playlist", f"Playlist **{pl.name}** has no tracks."),
+                ephemeral=True,
+            )
+            return
+        if shuffle:
+            random.shuffle(items)
+
+        queued = [
+            QueuedTrack(
+                metadata=TrackMetadata(
+                    track_id=item.url,
+                    title=item.title,
+                    artist=item.artist,
+                    webpage_url=item.url,
+                    provider=item.provider,
+                    duration=item.duration,
+                    thumbnail_url=item.thumbnail_url,
+                    needs_stream_refresh=True,
+                ),
+                requester_id=interaction.user.id,
+                requester_name=interaction.user.display_name,
+                request_channel_id=interaction.channel_id or 0,
+            )
+            for item in items
+        ]
+        await interaction.response.defer()
+        player = self.bot.players.get(interaction.guild.id)
+        await player.enqueue_and_play(queued, vc)
+        mode_str = "shuffled and queued" if shuffle else "queued"
+        await interaction.followup.send(
+            embed=success_embed(
+                "Playlist Queued",
+                f"Successfully {mode_str} **{len(queued)}** tracks from **{pl.name}**.",
+            )
+        )
+
+    @app_commands.command(
+        name="save-queue", description="Save the current track and queue as a new playlist"
+    )
+    @app_commands.choices(
+        visibility=[
+            app_commands.Choice(name="Private", value="private"),
+            app_commands.Choice(name="Shared in Server", value="shared"),
+        ]
+    )
+    async def save_queue_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        visibility: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        async with player.lock:
+            tracks: list[QueuedTrack] = []
+            if player.current is not None:
+                tracks.append(player.current)
+            tracks.extend(player.queue.items)
+
+        if not tracks:
+            await interaction.response.send_message(
+                embed=error_embed("Empty Queue", "Nothing is playing or queued to save."),
+                ephemeral=True,
+            )
+            return
+        vis = visibility.value if visibility else "private"
+        try:
+            pl = await self.bot.playlist_repo.create_playlist(
+                interaction.guild.id, interaction.user.id, name, visibility=vis
+            )
+            added = await self.bot.playlist_repo.add_items(
+                pl.id,
+                interaction.user.id,
+                [
+                    TrackInput(
+                        title=t.metadata.title,
+                        url=t.metadata.webpage_url,
+                        artist=t.metadata.artist,
+                        duration=t.metadata.duration,
+                        thumbnail_url=t.metadata.thumbnail_url,
+                        provider=t.metadata.provider,
+                    )
+                    for t in tracks
+                ],
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Queue Saved",
+                    f"Saved **{added}** track(s) into playlist **{pl.name}** (`{pl.visibility}`).",
+                )
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Save Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="import", description="Import tracks from a supported playlist URL into a new playlist"
+    )
+    @app_commands.choices(
+        visibility=[
+            app_commands.Choice(name="Private", value="private"),
+            app_commands.Choice(name="Shared in Server", value="shared"),
+        ]
+    )
+    async def import_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        url: str,
+        visibility: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if interaction.guild is None:
+            return
+        await interaction.response.defer()
+        try:
+            resolved = await self.bot.media_resolver.resolve_query(url, max_playlist_items=100)
+            tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
+            vis = visibility.value if visibility else "private"
+            pl = await self.bot.playlist_repo.create_playlist(
+                interaction.guild.id, interaction.user.id, name, visibility=vis
+            )
+            added = await self.bot.playlist_repo.add_items(
+                pl.id,
+                interaction.user.id,
+                [
+                    TrackInput(
+                        title=t.title,
+                        url=t.webpage_url,
+                        artist=t.artist,
+                        duration=t.duration,
+                        thumbnail_url=t.thumbnail_url,
+                        provider=t.provider,
+                    )
+                    for t in tracks
+                ],
+            )
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Playlist Imported",
+                    f"Imported **{added}** track(s) into **{pl.name}**.",
+                )
+            )
+        except (ProviderError, ValueError) as exc:
+            await interaction.followup.send(
+                embed=error_embed("Import Failed", str(exc)),
+                ephemeral=True,
+            )
+
+
+class FavoritesCog(
+    commands.GroupCog,
+    name="favorites",
+    description="Manage and play your favorite tracks",
+):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+        super().__init__()
+
+    @app_commands.command(
+        name="add", description="Save the current track or a searched song to your favorites"
+    )
+    async def add_cmd(self, interaction: discord.Interaction, query: str | None = None) -> None:
+        if interaction.guild is None:
+            return
+        if query is None:
+            player = self.bot.players.get(interaction.guild.id)
+            if player.current is None:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "No Track", "Nothing is playing. Pass a `query` or play a track first."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            meta = player.current.metadata
+            saved = await self.bot.favorites_repo.add_favorite(
+                interaction.user.id,
+                TrackInput(
+                    title=meta.title,
+                    url=meta.webpage_url,
+                    artist=meta.artist,
+                    duration=meta.duration,
+                    thumbnail_url=meta.thumbnail_url,
+                    provider=meta.provider,
+                ),
+            )
+            msg = (
+                f"Added **{meta.title}** to your favorites."
+                if saved
+                else f"**{meta.title}** is already in your favorites."
+            )
+            await interaction.response.send_message(
+                embed=success_embed("Favorites", msg), ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            resolved = await self.bot.media_resolver.resolve_query(query, max_playlist_items=1)
+            meta = resolved.tracks[0] if isinstance(resolved, PlaylistResolution) else resolved
+            saved = await self.bot.favorites_repo.add_favorite(
+                interaction.user.id,
+                TrackInput(
+                    title=meta.title,
+                    url=meta.webpage_url,
+                    artist=meta.artist,
+                    duration=meta.duration,
+                    thumbnail_url=meta.thumbnail_url,
+                    provider=meta.provider,
+                ),
+            )
+            msg = (
+                f"Added **{meta.title}** to your favorites."
+                if saved
+                else f"**{meta.title}** is already in your favorites."
+            )
+            await interaction.followup.send(embed=success_embed("Favorites", msg), ephemeral=True)
+        except (ProviderError, ValueError) as exc:
+            await interaction.followup.send(embed=error_embed("Failed", str(exc)), ephemeral=True)
+
+    @app_commands.command(
+        name="remove", description="Remove a track from your favorites by list number"
+    )
+    async def remove_cmd(
+        self, interaction: discord.Interaction, index: app_commands.Range[int, 1, 500]
+    ) -> None:
+        removed = await self.bot.favorites_repo.remove_favorite_by_index(interaction.user.id, index)
+        if removed is None:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"No favorite at position #{index}."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=info_embed("Removed Favorite", f"Removed **{removed.title}**."),
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="list", description="List your favorite tracks")
+    async def list_cmd(self, interaction: discord.Interaction) -> None:
+        favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=25)
+        if not favs:
+            await interaction.response.send_message(
+                embed=info_embed(
+                    "Favorites",
+                    "You have no favorite tracks yet. Click ♥ on the Now-Playing panel!",
+                ),
+                ephemeral=True,
+            )
+            return
+        lines = [
+            f"`{idx}.` **{f.title}** (`{format_duration(f.duration)}`) — {f.artist}"
+            for idx, f in enumerate(favs, start=1)
+        ]
+        await interaction.response.send_message(
+            embed=info_embed(f"{interaction.user.display_name}'s Favorites", "\n".join(lines)),
+            ephemeral=True,
+        )
+
+    @app_commands.command(name="play", description="Queue all your favorite tracks")
+    async def play_cmd(self, interaction: discord.Interaction) -> None:
+        await self._play_favorites(interaction, shuffle=False)
+
+    @app_commands.command(name="shuffle", description="Queue and shuffle all your favorite tracks")
+    async def shuffle_cmd(self, interaction: discord.Interaction) -> None:
+        await self._play_favorites(interaction, shuffle=True)
+
+    async def _play_favorites(self, interaction: discord.Interaction, *, shuffle: bool) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=100)
+        if not favs:
+            await interaction.response.send_message(
+                embed=error_embed("Empty Favorites", "You have no favorite tracks saved."),
+                ephemeral=True,
+            )
+            return
+        if shuffle:
+            random.shuffle(favs)
+        queued = [
+            QueuedTrack(
+                metadata=TrackMetadata(
+                    track_id=f.url,
+                    title=f.title,
+                    artist=f.artist,
+                    webpage_url=f.url,
+                    provider=f.provider,
+                    duration=f.duration,
+                    thumbnail_url=f.thumbnail_url,
+                    needs_stream_refresh=True,
+                ),
+                requester_id=interaction.user.id,
+                requester_name=interaction.user.display_name,
+                request_channel_id=interaction.channel_id or 0,
+            )
+            for f in favs
+        ]
+        await interaction.response.defer()
+        await self.bot.players.get(interaction.guild.id).enqueue_and_play(queued, vc)
+        await interaction.followup.send(
+            embed=success_embed("Favorites Queued", f"Queued **{len(queued)}** favorite track(s).")
+        )
+
+
+class HistoryCog(commands.Cog):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+
+    @app_commands.command(
+        name="history", description="Show recently played tracks in this server or your history"
+    )
+    @app_commands.choices(
+        scope=[
+            app_commands.Choice(name="This Server", value="server"),
+            app_commands.Choice(name="My Plays", value="me"),
+        ]
+    )
+    async def history_cmd(
+        self,
+        interaction: discord.Interaction,
+        scope: app_commands.Choice[str] | None = None,
+    ) -> None:
+        if interaction.guild is None:
+            return
+        selected = scope.value if scope else "server"
+        records = (
+            await self.bot.history_repo.get_user_history(
+                interaction.user.id, guild_id=interaction.guild.id, limit=15
+            )
+            if selected == "me"
+            else await self.bot.history_repo.get_guild_history(interaction.guild.id, limit=15)
+        )
+        if not records:
+            await interaction.response.send_message(
+                embed=info_embed("Playback History", "No recently played tracks recorded yet."),
+                ephemeral=True,
+            )
+            return
+        lines = [
+            f"`{idx}.` **{r.title}** (`{format_duration(r.duration)}`) — {r.artist}"
+            for idx, r in enumerate(records, start=1)
+        ]
+        title = "Your Recent Plays" if selected == "me" else "Server Playback History"
+        await interaction.response.send_message(embed=info_embed(title, "\n".join(lines)))
+
+
+async def setup(bot: Szeckbot) -> None:
+    await bot.add_cog(PlaylistCog(bot))
+    await bot.add_cog(FavoritesCog(bot))
+    await bot.add_cog(HistoryCog(bot))

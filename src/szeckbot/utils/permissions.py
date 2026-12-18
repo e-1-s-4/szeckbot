@@ -1,0 +1,103 @@
+"""Voice channel alignment, DJ role, and democratic vote-skip permission guards."""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+
+import discord
+
+from szeckbot.db.models import GuildSettings
+
+if TYPE_CHECKING:
+    from szeckbot.audio.player import GuildPlayer
+
+
+def is_dj_or_admin(member: discord.Member, settings: GuildSettings) -> bool:
+    perms = member.guild_permissions
+    if perms.administrator or perms.manage_guild:
+        return True
+    if settings.dj_role_id is not None:
+        return any(role.id == settings.dj_role_id for role in member.roles)
+    return False
+
+
+def compute_vote_skip_threshold(
+    voice_channel: discord.VoiceChannel | discord.StageChannel | None,
+    ratio: float,
+) -> int:
+    if voice_channel is None:
+        return 1
+    eligible = [
+        m
+        for m in voice_channel.members
+        if not m.bot and (m.voice is None or (not m.voice.deaf and not m.voice.self_deaf))
+    ]
+    count = max(1, len(eligible))
+    clamped_ratio = max(0.1, min(1.0, ratio))
+    return max(1, math.ceil(count * clamped_ratio))
+
+
+def can_control_track(
+    member: discord.Member,
+    player: GuildPlayer,
+    settings: GuildSettings,
+) -> bool:
+    if is_dj_or_admin(member, settings):
+        return True
+    if player.current is not None and player.current.requester_id == member.id:
+        return True
+    vc = member.guild.voice_client
+    if isinstance(vc, discord.VoiceClient) and vc.channel is not None:
+        human_members = [m for m in vc.channel.members if not m.bot]
+        if len(human_members) == 1 and human_members[0].id == member.id:
+            return True
+    return False
+
+
+async def ensure_same_voice(
+    interaction: discord.Interaction,
+    *,
+    require_bot_connected: bool = False,
+) -> discord.VoiceChannel | discord.StageChannel | None:
+    """Validate that the user is in a voice channel (and aligned with the bot's VC)."""
+    if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+        await _send_ephemeral_error(interaction, "This command can only be used inside a server.")
+        return None
+
+    user_voice = interaction.user.voice
+    if user_voice is None or user_voice.channel is None:
+        await _send_ephemeral_error(
+            interaction,
+            "Join a voice channel first so Szeckbot knows where to play audio.",
+        )
+        return None
+
+    bot_vc = interaction.guild.voice_client
+    if require_bot_connected and (
+        not isinstance(bot_vc, discord.VoiceClient) or not bot_vc.is_connected()
+    ):
+        await _send_ephemeral_error(interaction, "Szeckbot is not connected to a voice channel.")
+        return None
+
+    if (
+        isinstance(bot_vc, discord.VoiceClient)
+        and bot_vc.is_connected()
+        and bot_vc.channel is not None
+        and bot_vc.channel != user_voice.channel
+    ):
+        await _send_ephemeral_error(
+            interaction,
+            f"Join {bot_vc.channel.mention} to control Szeckbot's active session.",
+        )
+        return None
+
+    return user_voice.channel
+
+
+async def _send_ephemeral_error(interaction: discord.Interaction, message: str) -> None:
+    embed = discord.Embed(title="Voice Check", description=message, color=0xFEE75C)
+    if interaction.response.is_done():
+        await interaction.followup.send(embed=embed, ephemeral=True)
+    else:
+        await interaction.response.send_message(embed=embed, ephemeral=True)

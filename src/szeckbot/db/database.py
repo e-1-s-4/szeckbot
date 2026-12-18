@@ -1,0 +1,110 @@
+"""Async SQLite connection and forward migration runner."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+import aiosqlite
+
+from szeckbot.db.migrations import MIGRATIONS
+
+logger = logging.getLogger(__name__)
+
+
+class DatabaseManager:
+    """Manages an aiosqlite connection with WAL mode, foreign keys, and schema migrations."""
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._conn: aiosqlite.Connection | None = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def path(self) -> Path:
+        return self._db_path
+
+    @property
+    def lock(self) -> asyncio.Lock:
+        return self._lock
+
+    @property
+    def conn(self) -> aiosqlite.Connection:
+        if self._conn is None:
+            raise RuntimeError("Database connection is not initialized; call connect() first.")
+        return self._conn
+
+    async def connect(self) -> None:
+        """Open SQLite connection, configure pragmas, and apply pending migrations."""
+        if str(self._db_path) != ":memory:":
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = await aiosqlite.connect(str(self._db_path))
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA journal_mode=WAL;")
+        await conn.execute("PRAGMA foreign_keys=ON;")
+        await conn.execute("PRAGMA busy_timeout=5000;")
+        await conn.commit()
+        self._conn = conn
+        await self.migrate()
+
+    async def close(self) -> None:
+        """Close the SQLite connection cleanly."""
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    async def get_schema_version(self) -> int:
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations"
+            )
+            row = await cursor.fetchone()
+            return int(row["version"]) if row else 0
+
+    async def migrate(self) -> list[int]:
+        """Apply all pending migrations atomically and return applied versions."""
+        applied_now: list[int] = []
+        async with self._lock:
+            await self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            await self.conn.commit()
+
+            cursor = await self.conn.execute("SELECT version FROM schema_migrations")
+            existing_rows = await cursor.fetchall()
+            applied_versions = {int(row["version"]) for row in existing_rows}
+
+            for version, name, sql in MIGRATIONS:
+                if version in applied_versions:
+                    continue
+                logger.info("Applying SQLite migration v%d (%s)", version, name)
+                try:
+                    await self.conn.execute("BEGIN")
+                    for statement in _split_sql_statements(sql):
+                        await self.conn.execute(statement)
+                    await self.conn.execute(
+                        "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
+                        (version, name),
+                    )
+                    await self.conn.commit()
+                    applied_now.append(version)
+                except Exception:
+                    await self.conn.rollback()
+                    raise
+        return applied_now
+
+
+def _split_sql_statements(sql: str) -> list[str]:
+    statements: list[str] = []
+    for raw in sql.split(";"):
+        stmt = raw.strip()
+        if stmt:
+            statements.append(stmt)
+    return statements

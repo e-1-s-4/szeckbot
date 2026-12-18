@@ -1,0 +1,125 @@
+"""Forward-only SQLite schema migrations."""
+
+from __future__ import annotations
+
+MIGRATIONS: list[tuple[int, str, str]] = [
+    (
+        1,
+        "initial_schema",
+        """
+        CREATE TABLE IF NOT EXISTS guild_settings (
+            guild_id INTEGER PRIMARY KEY,
+            dj_role_id INTEGER,
+            request_channel_id INTEGER,
+            now_playing_channel_id INTEGER,
+            now_playing_message_id INTEGER,
+            default_volume INTEGER NOT NULL DEFAULT 80,
+            max_queue_size INTEGER NOT NULL DEFAULT 500,
+            max_track_duration INTEGER NOT NULL DEFAULT 14400,
+            inactivity_timeout INTEGER NOT NULL DEFAULT 180,
+            autoplay_default INTEGER NOT NULL DEFAULT 0,
+            vote_skip_ratio REAL NOT NULL DEFAULT 0.5,
+            fair_queue INTEGER NOT NULL DEFAULT 0,
+            stay_24_7 INTEGER NOT NULL DEFAULT 0,
+            announce_tracks INTEGER NOT NULL DEFAULT 1,
+            loudnorm INTEGER NOT NULL DEFAULT 0,
+            sponsorblock INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS playlists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (guild_id, owner_id, name)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_playlists_guild_owner
+            ON playlists (guild_id, owner_id, visibility);
+
+        CREATE TABLE IF NOT EXISTS playlist_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            artist TEXT NOT NULL DEFAULT 'Unknown',
+            duration INTEGER,
+            thumbnail_url TEXT,
+            provider TEXT NOT NULL DEFAULT 'youtube',
+            added_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_playlist_items_playlist_pos
+            ON playlist_items (playlist_id, position);
+
+        CREATE TABLE IF NOT EXISTS favorites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            artist TEXT NOT NULL DEFAULT 'Unknown',
+            duration INTEGER,
+            thumbnail_url TEXT,
+            provider TEXT NOT NULL DEFAULT 'youtube',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (user_id, url)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_favorites_user_created
+            ON favorites (user_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS play_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            track_key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            artist TEXT NOT NULL DEFAULT 'Unknown',
+            duration INTEGER,
+            provider TEXT NOT NULL DEFAULT 'youtube',
+            played_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_history_guild_time
+            ON play_history (guild_id, played_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_history_user_time
+            ON play_history (user_id, played_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_history_guild_track
+            ON play_history (guild_id, track_key);
+
+        CREATE TABLE IF NOT EXISTS filter_presets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            filter_key TEXT NOT NULL DEFAULT 'custom',
+            speed REAL NOT NULL DEFAULT 1.0,
+            pitch REAL NOT NULL DEFAULT 1.0,
+            bass REAL NOT NULL DEFAULT 0.0,
+            treble REAL NOT NULL DEFAULT 0.0,
+            loudnorm INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (user_id, name)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_filter_presets_user
+            ON filter_presets (user_id, name);
+        """,
+    ),
+    (
+        2,
+        "sponsorblock_categories",
+        """
+        ALTER TABLE guild_settings
+            ADD COLUMN sponsorblock_categories TEXT NOT NULL DEFAULT 'music_offtopic,intro,outro';
+        """,
+    ),
+]

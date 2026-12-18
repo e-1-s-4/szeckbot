@@ -1,0 +1,6 @@
+{
+  "name": "Szeckbot",
+  "description": "Multi-server Discord music bot in Python with DAVE E2EE voice, persistent queues, real-time FFmpeg filters, and LRCLIB synced lyrics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

@@ -1,0 +1,53 @@
+"""Secret redaction utilities for logs and error embeds."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterable
+
+# Matches standard Discord bot tokens (base64.6chars.hmac)
+_DISCORD_TOKEN_PATTERN = re.compile(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,}\b")
+_AUTH_HEADER_PATTERN = re.compile(r"(?i)(Authorization\s*[:=]\s*(?:Bot|Bearer)\s+)([^\s,;\"']+)")
+_REDACTED = "[REDACTED]"
+
+
+def redact_secrets(text: str, extra_secrets: Iterable[str] = ()) -> str:
+    """Redact bot tokens, authorization headers, and explicit secrets from text."""
+    if not text:
+        return text
+    masked = text
+    for secret in extra_secrets:
+        if secret and len(secret) >= 6:
+            masked = masked.replace(secret, _REDACTED)
+    masked = _AUTH_HEADER_PATTERN.sub(rf"\1{_REDACTED}", masked)
+    masked = _DISCORD_TOKEN_PATTERN.sub(_REDACTED, masked)
+    return masked
+
+
+class TokenRedactingFilter(logging.Filter):
+    """Logging filter that strips tokens and sensitive headers from log records."""
+
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        super().__init__()
+        self._secrets = tuple(s for s in secrets if s)
+
+    def add_secret(self, secret: str) -> None:
+        if secret and secret not in self._secrets:
+            self._secrets = (*self._secrets, secret)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_secrets(record.msg, self._secrets)
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    redact_secrets(arg, self._secrets) if isinstance(arg, str) else arg
+                    for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: redact_secrets(v, self._secrets) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+        return True

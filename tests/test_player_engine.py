@@ -1,0 +1,320 @@
+"""Async playback engine, concurrency locking, stale URL refresh, and multi-guild isolation tests."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from szeckbot.audio import (
+    GuildPlayer,
+    LoopMode,
+    PlayerManager,
+    PlayerState,
+    PlayerStateError,
+    QueuedTrack,
+)
+from szeckbot.audio.filters import FILTER_PRESETS
+from szeckbot.config import BotConfig
+from szeckbot.db import DatabaseManager, HistoryRepository, SettingsRepository
+from szeckbot.providers.models import TrackMetadata, TrackUnavailableError
+
+
+class FakeVoiceClient:
+    def __init__(self, channel: FakeVoiceChannel) -> None:
+        self.channel = channel
+        self._connected = True
+        self._playing = False
+        self._paused = False
+        self.stop_calls = 0
+        self.last_after: Callable[[Exception | None], Any] | None = None
+        self.disconnect_calls = 0
+
+    def is_connected(self) -> bool:
+        return self._connected
+
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def is_paused(self) -> bool:
+        return self._paused
+
+    def play(self, source: Any, after: Callable[[Exception | None], Any] | None = None) -> None:
+        self._playing = True
+        self._paused = False
+        self.last_after = after
+
+    def pause(self) -> None:
+        self._playing = False
+        self._paused = True
+
+    def resume(self) -> None:
+        self._playing = True
+        self._paused = False
+
+    def stop(self) -> None:
+        self.stop_calls += 1
+        was_active = self._playing or self._paused
+        self._playing = False
+        self._paused = False
+        if was_active and self.last_after is not None:
+            cb = self.last_after
+            self.last_after = None
+            cb(None)
+
+    async def move_to(self, channel: FakeVoiceChannel) -> None:
+        self.channel = channel
+
+    async def disconnect(self, *, force: bool = False) -> None:
+        self._connected = False
+        self._playing = False
+        self._paused = False
+        self.disconnect_calls += 1
+
+
+class FakeGuild:
+    def __init__(self, guild_id: int) -> None:
+        self.id = guild_id
+        self.voice_client: FakeVoiceClient | None = None
+
+
+class FakeVoiceChannel:
+    def __init__(self, guild: FakeGuild, members: list[Any] | None = None) -> None:
+        self.guild = guild
+        self.id = 555
+        self.members = members or []
+
+    async def connect(self, **kwargs: Any) -> FakeVoiceClient:
+        vc = FakeVoiceClient(self)
+        self.guild.voice_client = vc
+        return vc
+
+
+class FakeResolver:
+    def __init__(self, *, fail_urls: set[str] | None = None) -> None:
+        self.calls: list[str] = []
+        self.fail_urls = fail_urls or set()
+
+    async def ensure_stream_ready(self, track: TrackMetadata) -> TrackMetadata:
+        self.calls.append(track.webpage_url)
+        if track.webpage_url in self.fail_urls:
+            raise TrackUnavailableError("Simulated expired/broken track")
+        return TrackMetadata(
+            track_id=track.track_id,
+            title=track.title,
+            artist=track.artist,
+            webpage_url=track.webpage_url,
+            provider=track.provider,
+            duration=track.duration,
+            stream_url=f"https://refreshed.example.com/audio/{track.track_id}.opus",
+            needs_stream_refresh=False,
+        )
+
+    async def get_related_tracks(
+        self, track: TrackMetadata, *, exclude_urls: set[str], limit: int = 5
+    ) -> list[TrackMetadata]:
+        return [
+            TrackMetadata(
+                track_id="auto-1",
+                title="Autoplay Next",
+                artist="Radio",
+                webpage_url="https://example.com/auto-1",
+                provider="youtube",
+                duration=210,
+                stream_url="https://refreshed.example.com/audio/auto-1.opus",
+                needs_stream_refresh=False,
+            )
+        ]
+
+
+class FakeBot:
+    def __init__(
+        self,
+        config: BotConfig,
+        db: DatabaseManager,
+        resolver: FakeResolver,
+    ) -> None:
+        self.config = config
+        self.loop = asyncio.get_running_loop()
+        self.settings_repo = SettingsRepository(db)
+        self.history_repo = HistoryRepository(db)
+        self.media_resolver = resolver
+        self.guilds: dict[int, FakeGuild] = {}
+        self.players = PlayerManager(self)  # type: ignore[arg-type]
+        self.tasks: list[asyncio.Task[Any]] = []
+        self.panel_refreshes: list[int] = []
+        self.user = type("U", (), {"id": 999999})()
+
+    def get_guild(self, guild_id: int) -> FakeGuild | None:
+        return self.guilds.get(guild_id)
+
+    def get_channel(self, channel_id: int) -> None:
+        return None
+
+    def track_task(self, coro: Any, *, name: str | None = None) -> asyncio.Task[Any]:
+        t = asyncio.create_task(coro, name=name)
+        self.tasks.append(t)
+        return t
+
+    def schedule_track_end(self, guild_id: int, generation: int, had_error: bool) -> None:
+        player = self.players.get(guild_id)
+        self.track_task(player.handle_track_end(generation, had_error))
+
+    async def refresh_now_playing_panel(self, guild_id: int) -> None:
+        self.panel_refreshes.append(guild_id)
+
+    async def drain_tasks(self) -> None:
+        if self.tasks:
+            await asyncio.gather(*list(self.tasks), return_exceptions=True)
+            self.tasks.clear()
+
+
+class FakeSource:
+    def __init__(self, source: str, **kwargs: Any) -> None:
+        self.source = source
+        self.terminated = False
+
+    def terminate_process(self) -> None:
+        self.terminated = True
+
+    def cleanup(self) -> None:
+        return None
+
+
+def _make_queued(idx: int, duration: int = 180) -> QueuedTrack:
+    return QueuedTrack(
+        metadata=TrackMetadata(
+            track_id=f"trk-{idx}",
+            title=f"Track {idx}",
+            artist="Tester",
+            webpage_url=f"https://example.com/trk-{idx}",
+            provider="youtube",
+            duration=duration,
+            needs_stream_refresh=True,
+        ),
+        requester_id=101,
+        requester_name="Alice",
+        request_channel_id=202,
+    )
+
+
+def _patch_audio_layer(monkeypatch: pytest.MonkeyPatch, created_sources: list[FakeSource]) -> None:
+    def factory(source: str, **kwargs: Any) -> FakeSource:
+        obj = FakeSource(source, **kwargs)
+        created_sources.append(obj)
+        return obj
+
+    monkeypatch.setattr("szeckbot.audio.player.ManagedFFmpegAudio", factory)
+    monkeypatch.setattr(
+        "szeckbot.audio.player.discord.PCMVolumeTransformer",
+        lambda src, volume=1.0: type("T", (), {"src": src, "volume": volume})(),
+    )
+    monkeypatch.setattr("szeckbot.audio.player.discord.VoiceClient", FakeVoiceClient)
+
+
+async def test_state_machine_rejects_illegal_transitions(
+    bot_config: BotConfig, db_manager: DatabaseManager
+) -> None:
+    bot = FakeBot(bot_config, db_manager, FakeResolver())
+    player = GuildPlayer(bot, 1)  # type: ignore[arg-type]
+    with pytest.raises(PlayerStateError):
+        player.transition(PlayerState.PAUSED)
+
+
+async def test_playback_lifecycle_generation_guard_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    resolver = FakeResolver()
+    bot = FakeBot(bot_config, db_manager, resolver)
+    guild = FakeGuild(1)
+    bot.guilds[1] = guild
+    vc_chan = FakeVoiceChannel(guild)
+
+    player = bot.players.get(1)
+    # Bypass voice_channel.connect wait by overriding ensure_voice_connected via FakeVoiceChannel
+    guild.voice_client = FakeVoiceClient(vc_chan)
+
+    started, positions = await player.enqueue_and_play([_make_queued(1), _make_queued(2)], vc_chan)  # type: ignore[arg-type]
+    assert started is True
+    assert positions == [1]
+    assert player.state == PlayerState.PLAYING
+    assert player.current is not None and player.current.metadata.title == "Track 1"
+    assert len(sources) == 1
+
+    # Pause & resume
+    assert await player.pause() is True
+    assert player.state == PlayerState.PAUSED
+    assert await player.resume() is True
+    assert player.state == PlayerState.PLAYING
+
+    # Apply filter while paused preserves paused state and terminates old FFmpeg source
+    await player.pause()
+    await player.apply_filter(FILTER_PRESETS["nightcore"])
+    assert player.state == PlayerState.PAUSED
+    assert sources[0].terminated is True
+
+    # Skip advances to Track 2 without double-advancing from stale after_playing callback
+    skipped = await player.skip()
+    await asyncio.sleep(0.05)
+    assert skipped is not None and skipped.metadata.title == "Track 1"
+    assert player.current is not None and player.current.metadata.title == "Track 2"
+
+    # Previous brings Track 1 back
+    prev = await player.previous()
+    assert prev is not None and prev.metadata.title == "Track 1"
+    assert player.current is not None and player.current.metadata.title == "Track 1"
+
+    # Volume clamping
+    assert await player.set_volume(250) == 200
+    assert await player.set_volume(-5) == 0
+
+    # Stop & disconnect cleans up all tasks and marks intentional disconnect
+    await player.stop(disconnect=True)
+    await bot.drain_tasks()
+    assert player.state == PlayerState.IDLE
+    assert player.current is None
+    assert player.intentional_disconnect is True
+    assert all(s.terminated for s in sources)
+
+
+async def test_error_autoskip_and_multi_guild_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    resolver = FakeResolver(fail_urls={"https://example.com/trk-1"})
+    bot = FakeBot(bot_config, db_manager, resolver)
+
+    g1, g2 = FakeGuild(10), FakeGuild(20)
+    vc1, vc2 = FakeVoiceChannel(g1), FakeVoiceChannel(g2)
+    g1.voice_client = FakeVoiceClient(vc1)
+    g2.voice_client = FakeVoiceClient(vc2)
+    bot.guilds[10] = g1
+    bot.guilds[20] = g2
+
+    p1 = bot.players.get(10)
+    p2 = bot.players.get(20)
+
+    # Guild 10 hits error on trk-1 and auto-skips to trk-2
+    await p1.enqueue_and_play([_make_queued(1), _make_queued(2)], vc1)  # type: ignore[arg-type]
+    # Guild 20 plays trk-3 independently with loop=TRACK
+    await p2.set_loop_mode(LoopMode.TRACK)
+    await p2.enqueue_and_play([_make_queued(3)], vc2)  # type: ignore[arg-type]
+
+    assert p1.current is not None and p1.current.metadata.title == "Track 2"
+    assert p2.current is not None and p2.current.metadata.title == "Track 3"
+    assert p1.loop_mode == LoopMode.OFF
+    assert p2.loop_mode == LoopMode.TRACK
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()

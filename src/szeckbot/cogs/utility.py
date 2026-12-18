@@ -1,0 +1,202 @@
+"""Utility, diagnostics, help, and listening analytics cog."""
+
+from __future__ import annotations
+
+import platform
+import resource
+import time
+from typing import TYPE_CHECKING
+
+import discord
+import yt_dlp
+from discord import app_commands
+from discord.ext import commands
+
+from szeckbot import __version__
+from szeckbot.diagnostics import run_preflight
+from szeckbot.ui.embeds import error_embed, info_embed
+from szeckbot.ui.views import HelpView
+from szeckbot.utils.formatting import format_duration
+
+if TYPE_CHECKING:
+    from szeckbot.bot import Szeckbot
+
+
+class UtilityCog(commands.Cog):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+
+    @app_commands.command(name="help", description="Browse Szeckbot commands by category")
+    async def help_cmd(self, interaction: discord.Interaction) -> None:
+        view = HelpView()
+        await interaction.response.send_message(
+            embed=view.build_embed("playback"), view=view, ephemeral=True
+        )
+
+    @app_commands.command(name="about", description="About Szeckbot and its audio architecture")
+    async def about_cmd(self, interaction: discord.Interaction) -> None:
+        embed = info_embed(
+            f"Szeckbot v{__version__}",
+            (
+                "A multi-server Discord music bot built with Python 3.12+, "
+                "`discord.py[voice]` (DAVE E2EE), `yt-dlp[default]` + Deno, FFmpeg, "
+                "LRCLIB synced lyrics, and SQLite persistence.\n\n"
+                f"**Repository:** {self.bot.config.repo_url}\n"
+                "**License:** MIT"
+            ),
+        )
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="ping", description="Check gateway latency and active voice players")
+    async def ping_cmd(self, interaction: discord.Interaction) -> None:
+        latency_ms = round(self.bot.latency * 1000)
+        embed = info_embed("Pong!", f"Gateway latency: **{latency_ms}ms**")
+        embed.add_field(name="Guilds", value=str(len(self.bot.guilds)), inline=True)
+        embed.add_field(
+            name="Active Voice Players",
+            value=str(self.bot.players.active_count()),
+            inline=True,
+        )
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="diagnostics",
+        description="Run Szeckbot voice, FFmpeg, Deno, and storage diagnostics (Manage Server)",
+    )
+    @app_commands.default_permissions(manage_guild=True)
+    async def diagnostics_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return
+        if not (
+            interaction.user.guild_permissions.administrator
+            or interaction.user.guild_permissions.manage_guild
+        ):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Denied", "Manage Server permission required."),
+                ephemeral=True,
+            )
+            return
+
+        report = run_preflight(self.bot.config, require_token=True)
+        lines = []
+        for check in report.checks:
+            icon = {"ok": "OK", "warn": "WARN", "fail": "FAIL"}[check.status]
+            lines.append(f"**[{icon}] {check.name}:** {check.detail}")
+        await interaction.response.send_message(
+            embed=info_embed("Szeckbot System Diagnostics", "\n".join(lines)),
+            ephemeral=True,
+        )
+
+
+class StatsCog(
+    commands.GroupCog, name="stats", description="Bot runtime metrics and listening analytics"
+):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+        super().__init__()
+
+    @app_commands.command(
+        name="bot", description="Show Szeckbot uptime, memory, latency, and component versions"
+    )
+    async def runtime_stats_cmd(self, interaction: discord.Interaction) -> None:
+        uptime_secs = int(max(0.0, time.monotonic() - self.bot.started_at))
+        rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_mb = rss_kb / 1024.0
+        latency_ms = round(self.bot.latency * 1000)
+
+        embed = info_embed(
+            "Szeckbot Runtime Stats",
+            f"**Uptime:** {format_duration(uptime_secs)}\n"
+            f"**Gateway Latency:** {latency_ms}ms\n"
+            f"**Guilds:** {len(self.bot.guilds)}\n"
+            f"**Active Voice Players:** {self.bot.players.active_count()}\n"
+            f"**Peak Memory (RSS):** {rss_mb:.1f} MiB",
+        )
+        embed.add_field(
+            name="Runtime Versions",
+            value=(
+                f"Python `{platform.python_version()}`\n"
+                f"discord.py `{discord.__version__}`\n"
+                f"yt-dlp `{yt_dlp.version.__version__}`"
+            ),
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="server",
+        description="Show top tracks, top artists, and total playtime for this server",
+    )
+    async def server_stats_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        summary = await self.bot.history_repo.get_guild_stats(interaction.guild.id)
+        if summary.total_plays == 0:
+            await interaction.response.send_message(
+                embed=info_embed("Server Listening Stats", "No tracks played in this server yet.")
+            )
+            return
+        top_tracks = (
+            "\n".join(
+                f"`{i}.` **{e.label}** ({e.count} plays)"
+                for i, e in enumerate(summary.top_tracks, start=1)
+            )
+            or "None"
+        )
+        top_artists = (
+            "\n".join(
+                f"`{i}.` **{e.label}** ({e.count} plays)"
+                for i, e in enumerate(summary.top_artists, start=1)
+            )
+            or "None"
+        )
+
+        embed = info_embed(
+            f"Listening Analytics — {interaction.guild.name}",
+            f"**Total Plays:** {summary.total_plays}\n"
+            f"**Total Playtime:** {format_duration(summary.total_duration_seconds)}",
+        )
+        embed.add_field(name="Top Tracks", value=top_tracks, inline=False)
+        embed.add_field(name="Top Artists", value=top_artists, inline=False)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(
+        name="me", description="Show your personal top tracks, top artists, and playtime"
+    )
+    async def me_stats_cmd(self, interaction: discord.Interaction) -> None:
+        guild_id = interaction.guild.id if interaction.guild else None
+        summary = await self.bot.history_repo.get_user_stats(interaction.user.id, guild_id=guild_id)
+        if summary.total_plays == 0:
+            await interaction.response.send_message(
+                embed=info_embed("Your Listening Stats", "You have not queued any tracks yet."),
+                ephemeral=True,
+            )
+            return
+        top_tracks = (
+            "\n".join(
+                f"`{i}.` **{e.label}** ({e.count} plays)"
+                for i, e in enumerate(summary.top_tracks, start=1)
+            )
+            or "None"
+        )
+        top_artists = (
+            "\n".join(
+                f"`{i}.` **{e.label}** ({e.count} plays)"
+                for i, e in enumerate(summary.top_artists, start=1)
+            )
+            or "None"
+        )
+
+        embed = info_embed(
+            f"Listening Analytics — {interaction.user.display_name}",
+            f"**Total Plays:** {summary.total_plays}\n"
+            f"**Total Playtime:** {format_duration(summary.total_duration_seconds)}",
+        )
+        embed.add_field(name="Top Tracks", value=top_tracks, inline=False)
+        embed.add_field(name="Top Artists", value=top_artists, inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+async def setup(bot: Szeckbot) -> None:
+    await bot.add_cog(UtilityCog(bot))
+    await bot.add_cog(StatsCog(bot))

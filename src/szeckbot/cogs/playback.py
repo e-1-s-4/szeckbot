@@ -1,0 +1,861 @@
+"""Playback, seek, chapters, sleep timer, and request-channel listener cog."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+from typing import TYPE_CHECKING
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from szeckbot.audio.queue import LoopMode, QueuedTrack
+from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
+from szeckbot.security.ssrf import SSRFError
+from szeckbot.ui.embeds import error_embed, info_embed, success_embed
+from szeckbot.utils.formatting import format_duration, parse_seek_timestamp
+from szeckbot.utils.permissions import (
+    can_control_track,
+    compute_vote_skip_threshold,
+    ensure_same_voice,
+    is_dj_or_admin,
+)
+
+if TYPE_CHECKING:
+    from szeckbot.bot import Szeckbot
+
+logger = logging.getLogger(__name__)
+
+
+class PlaybackCog(commands.Cog):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+
+    async def _play_query_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        seen_values: set[str] = set()
+
+        # Recent guild history
+        history = await self.bot.history_repo.get_guild_history(interaction.guild.id, limit=12)
+        for h in history:
+            if h.url in seen_values:
+                continue
+            if needle and needle not in h.title.lower() and needle not in h.artist.lower():
+                continue
+            seen_values.add(h.url)
+            label = f"History: {h.title}"[:100]
+            choices.append(app_commands.Choice(name=label, value=h.url[:100]))
+            if len(choices) >= 10:
+                return choices
+
+        # User favorites
+        favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=12)
+        for f in favs:
+            if f.url in seen_values:
+                continue
+            if needle and needle not in f.title.lower() and needle not in f.artist.lower():
+                continue
+            seen_values.add(f.url)
+            label = f"Favorite: {f.title}"[:100]
+            choices.append(app_commands.Choice(name=label, value=f.url[:100]))
+            if len(choices) >= 20:
+                return choices
+
+        return choices[:25]
+
+    async def _seek_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        player = self.bot.players.get(interaction.guild.id)
+        if player.current is None or not player.current.metadata.chapters:
+            return []
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for ch in player.current.metadata.chapters:
+            if needle and needle not in ch.title.lower():
+                continue
+            ts = format_duration(ch.start_time)
+            choices.append(
+                app_commands.Choice(
+                    name=f"{ts} — {ch.title}"[:100],
+                    value=str(int(ch.start_time)),
+                )
+            )
+            if len(choices) >= 25:
+                break
+        return choices
+
+    async def _enqueue_from_source(
+        self,
+        *,
+        guild: discord.Guild,
+        member: discord.Member,
+        voice_channel: discord.VoiceChannel | discord.StageChannel,
+        channel_id: int,
+        query: str | None,
+        attachment: discord.Attachment | None,
+        play_next: bool = False,
+    ) -> discord.Embed:
+        player = self.bot.players.get(guild.id)
+        settings = await self.bot.settings_repo.get_settings(guild.id)
+        is_dj = is_dj_or_admin(member, settings)
+
+        if not is_dj and len(player.queue) >= settings.max_queue_size:
+            return error_embed(
+                "Queue Full",
+                f"The queue has reached the server limit of **{settings.max_queue_size}** tracks.",
+            )
+
+        tracks_meta: list[TrackMetadata] = []
+        playlist_title: str | None = None
+        truncated = False
+
+        if attachment is not None:
+            meta = await self.bot.direct_provider.from_attachment(
+                attachment_id=attachment.id,
+                filename=attachment.filename,
+                url=attachment.url,
+                content_type=attachment.content_type,
+            )
+            tracks_meta.append(meta)
+        elif query:
+            remaining_slots = 100 if is_dj else max(1, settings.max_queue_size - len(player.queue))
+            resolved = await self.bot.media_resolver.resolve_query(
+                query, max_playlist_items=min(100, remaining_slots)
+            )
+            if isinstance(resolved, PlaylistResolution):
+                playlist_title = resolved.title
+                truncated = resolved.truncated
+                tracks_meta.extend(resolved.tracks)
+            else:
+                tracks_meta.append(resolved)
+        else:
+            return error_embed("Missing Input", "Provide a song name, URL, or audio attachment.")
+
+        accepted: list[QueuedTrack] = []
+        rejected_count = 0
+        for meta in tracks_meta:
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and meta.duration
+                and meta.duration > settings.max_track_duration
+            ):
+                rejected_count += 1
+                continue
+            accepted.append(
+                QueuedTrack(
+                    metadata=meta,
+                    requester_id=member.id,
+                    requester_name=member.display_name,
+                    request_channel_id=channel_id,
+                )
+            )
+
+        if not accepted:
+            max_mins = settings.max_track_duration // 60
+            return error_embed(
+                "Track Duration Limit",
+                f"Track exceeds the server's max duration limit ({max_mins} min).",
+            )
+
+        started_now, positions = await player.enqueue_and_play(
+            accepted, voice_channel, play_next=play_next
+        )
+
+        if playlist_title is not None:
+            msg = f"Queued **{len(accepted)}** tracks from **{playlist_title}**."
+            if truncated:
+                msg += " *(Playlist capped by queue limits.)*"
+            if rejected_count:
+                msg += f" *({rejected_count} skipped for exceeding max track duration.)*"
+            return success_embed("Playlist Queued", msg)
+
+        first = accepted[0].metadata
+        if started_now:
+            return success_embed(
+                "Playing Now",
+                f"**{first.title}** (`{format_duration(first.duration)}`)",
+            )
+        pos = positions[0] if positions else len(player.queue)
+        return success_embed(
+            "Added to Queue",
+            f"**{first.title}** (`{format_duration(first.duration)}`) — Position **#{pos}**",
+        )
+
+    @app_commands.command(
+        name="play", description="Play a song, playlist, URL, or uploaded audio file"
+    )
+    @app_commands.describe(
+        query="Song title, YouTube/SoundCloud/Bandcamp/Spotify/Apple Music/direct URL",
+        attachment="Optional uploaded audio file (mp3, flac, wav, ogg, m4a, opus)",
+    )
+    @app_commands.autocomplete(query=_play_query_autocomplete)
+    async def play_cmd(
+        self,
+        interaction: discord.Interaction,
+        query: str | None = None,
+        attachment: discord.Attachment | None = None,
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+
+        cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "play")
+        if not cd.allowed:
+            await interaction.response.send_message(
+                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        try:
+            embed = await self._enqueue_from_source(
+                guild=interaction.guild,
+                member=interaction.user,
+                voice_channel=vc,
+                channel_id=interaction.channel_id or 0,
+                query=query,
+                attachment=attachment,
+            )
+            await interaction.followup.send(embed=embed)
+        except (ProviderError, SSRFError, ValueError) as exc:
+            await interaction.followup.send(
+                embed=error_embed("Could Not Queue Track", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="playnext", description="Queue a track to play immediately after the current one"
+    )
+    @app_commands.describe(query="Song title or URL")
+    @app_commands.autocomplete(query=_play_query_autocomplete)
+    async def playnext_cmd(self, interaction: discord.Interaction, query: str) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        await interaction.response.defer()
+        try:
+            embed = await self._enqueue_from_source(
+                guild=interaction.guild,
+                member=interaction.user,
+                voice_channel=vc,
+                channel_id=interaction.channel_id or 0,
+                query=query,
+                attachment=None,
+                play_next=True,
+            )
+            await interaction.followup.send(embed=embed)
+        except (ProviderError, SSRFError, ValueError) as exc:
+            await interaction.followup.send(
+                embed=error_embed("Could Not Queue Track", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(name="pause", description="Pause the current track")
+    async def pause_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or the track requester can pause."
+                ),
+                ephemeral=True,
+            )
+            return
+        if await player.pause():
+            await interaction.response.send_message(embed=info_embed("Paused", "Playback paused."))
+        else:
+            await interaction.response.send_message(
+                embed=error_embed("Not Playing", "No audio is currently playing."),
+                ephemeral=True,
+            )
+
+    @app_commands.command(name="resume", description="Resume a paused track")
+    async def resume_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or the track requester can resume."
+                ),
+                ephemeral=True,
+            )
+            return
+        if await player.resume():
+            await interaction.response.send_message(
+                embed=success_embed("Resumed", "Playback resumed.")
+            )
+        else:
+            await interaction.response.send_message(
+                embed=error_embed("Not Paused", "Playback is not paused."),
+                ephemeral=True,
+            )
+
+    @app_commands.command(name="skip", description="Skip or vote-skip the current track")
+    async def skip_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing Playing", "There is no active track to skip."),
+                ephemeral=True,
+            )
+            return
+
+        if can_control_track(interaction.user, player, settings):
+            await interaction.response.defer()
+            skipped = await player.skip()
+            title = skipped.metadata.title if skipped else "Track"
+            await interaction.followup.send(embed=info_embed("Skipped", f"Skipped **{title}**."))
+            return
+
+        threshold = compute_vote_skip_threshold(vc, settings.vote_skip_ratio)
+        player.vote_skips.add(interaction.user.id)
+        votes = len(player.vote_skips)
+        if votes >= threshold:
+            await interaction.response.defer()
+            skipped = await player.skip()
+            title = skipped.metadata.title if skipped else "Track"
+            await interaction.followup.send(
+                embed=info_embed(
+                    "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
+                )
+            )
+        else:
+            await interaction.response.send_message(
+                embed=info_embed(
+                    "Vote Skip Recorded",
+                    f"{votes}/{threshold} votes needed to skip **{player.current.metadata.title}**.",
+                )
+            )
+
+    @app_commands.command(
+        name="forceskip", description="Force-skip the current track (DJ / Manage Server)"
+    )
+    async def forceskip_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_dj_or_admin(interaction.user, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or server manager can `/forceskip`."
+                ),
+                ephemeral=True,
+            )
+            return
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing Playing", "There is no active track to skip."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        skipped = await player.skip()
+        title = skipped.metadata.title if skipped else "Track"
+        await interaction.followup.send(embed=info_embed("Force Skipped", f"Skipped **{title}**."))
+
+    @app_commands.command(name="previous", description="Play the previous track from history")
+    async def previous_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or track requester can go back."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        prev = await player.previous()
+        if prev is None:
+            await interaction.followup.send(
+                embed=error_embed("No Previous Track", "Playback history is empty."),
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            embed=success_embed("Playing Previous", f"**{prev.metadata.title}**")
+        )
+
+    @app_commands.command(name="stop", description="Stop playback and clear the queue")
+    async def stop_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or solo listener can stop playback."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        await player.stop(disconnect=False)
+        await interaction.followup.send(
+            embed=info_embed("Stopped", "Playback stopped and queue cleared.")
+        )
+
+    @app_commands.command(
+        name="leave", description="Stop playback and disconnect Szeckbot from voice"
+    )
+    async def leave_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or solo listener can disconnect Szeckbot."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        await player.stop(disconnect=True)
+        await interaction.followup.send(embed=info_embed("Disconnected", "Left the voice channel."))
+
+    @app_commands.command(name="volume", description="Set playback volume (0 to 200%)")
+    @app_commands.describe(level="Volume percentage between 0 and 200")
+    async def volume_cmd(
+        self, interaction: discord.Interaction, level: app_commands.Range[int, 0, 200]
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can change volume."
+                ),
+                ephemeral=True,
+            )
+            return
+        new_vol = await player.set_volume(level)
+        await interaction.response.send_message(
+            embed=success_embed("Volume Updated", f"Volume set to **{new_vol}%**.")
+        )
+
+    @app_commands.command(name="loop", description="Set loop mode (off, track, queue)")
+    @app_commands.describe(mode="Loop mode")
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Off", value="off"),
+            app_commands.Choice(name="Current Track", value="track"),
+            app_commands.Choice(name="Entire Queue", value="queue"),
+        ]
+    )
+    async def loop_cmd(
+        self, interaction: discord.Interaction, mode: app_commands.Choice[str]
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can change loop mode."
+                ),
+                ephemeral=True,
+            )
+            return
+        chosen = LoopMode(mode.value)
+        await player.set_loop_mode(chosen)
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Loop Mode Updated", f"Loop mode is now **{chosen.value.title()}**."
+            )
+        )
+
+    @app_commands.command(
+        name="autoplay", description="Toggle smart related-track autoplay when the queue ends"
+    )
+    @app_commands.describe(enabled="Optional explicit on/off state")
+    async def autoplay_cmd(
+        self, interaction: discord.Interaction, enabled: bool | None = None
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can toggle autoplay."
+                ),
+                ephemeral=True,
+            )
+            return
+        async with player.lock:
+            player.autoplay = (not player.autoplay) if enabled is None else enabled
+            state = player.autoplay
+        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Autoplay Radio",
+                f"Autoplay is now **{'Enabled' if state else 'Disabled'}**.",
+            )
+        )
+
+    @app_commands.command(
+        name="seek", description="Seek to a timestamp (mm:ss, seconds, +15/-15) or chapter"
+    )
+    @app_commands.describe(position="Target timestamp (e.g. 1:30, 90, +15, -15) or chapter")
+    @app_commands.autocomplete(position=_seek_autocomplete)
+    async def seek_cmd(self, interaction: discord.Interaction, position: str) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "Only a DJ or requester can seek."),
+                ephemeral=True,
+            )
+            return
+
+        # Match chapter name if non-numeric
+        target_seconds: float | None = None
+        for ch in player.current.metadata.chapters:
+            if ch.title.lower() == position.strip().lower():
+                target_seconds = ch.start_time
+                break
+        if target_seconds is None:
+            try:
+                target_seconds = parse_seek_timestamp(
+                    position, player.playback_position(), player.current.metadata.duration
+                )
+            except ValueError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Invalid Timestamp", str(exc)),
+                    ephemeral=True,
+                )
+                return
+
+        await interaction.response.defer()
+        try:
+            landed = await player.seek(target_seconds)
+            await interaction.followup.send(
+                embed=success_embed("Seeked", f"Jumped to `{format_duration(landed)}`.")
+            )
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("Seek Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="restart", description="Restart the current track from the beginning"
+    )
+    async def restart_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "Only a DJ or requester can restart."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        if await player.restart():
+            await interaction.followup.send(
+                embed=success_embed("Restarted", "Restarted current track from `00:00`.")
+            )
+        else:
+            await interaction.followup.send(
+                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="nowplaying", description="Display the interactive Now-Playing control panel"
+    )
+    async def nowplaying_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        await interaction.response.defer()
+        await self.bot.send_now_playing_panel(
+            interaction.guild.id,
+            interaction.channel,  # type: ignore[arg-type]
+            interaction=interaction,
+        )
+
+    @app_commands.command(
+        name="chapters", description="View chapters for the currently playing track"
+    )
+    async def chapters_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        chapters = player.current.metadata.chapters
+        if not chapters:
+            await interaction.response.send_message(
+                embed=info_embed(
+                    "No Chapters", f"**{player.current.metadata.title}** has no chapter markers."
+                ),
+                ephemeral=True,
+            )
+            return
+        lines = [
+            f"`{idx}.` `{format_duration(ch.start_time)}` — **{ch.title}**"
+            for idx, ch in enumerate(chapters[:25], start=1)
+        ]
+        await interaction.response.send_message(
+            embed=info_embed(
+                f"Chapters — {player.current.metadata.title}",
+                "\n".join(lines) + "\n\nUse `/seek` to jump directly to a chapter.",
+            )
+        )
+
+    @app_commands.command(
+        name="sleeptimer",
+        description="Automatically stop playback and leave after N minutes or track end",
+    )
+    @app_commands.describe(
+        minutes="Minutes until disconnect (1-480, or 0 to cancel)",
+        end_of_track="Disconnect right after the current track finishes",
+    )
+    async def sleeptimer_cmd(
+        self,
+        interaction: discord.Interaction,
+        minutes: app_commands.Range[int, 0, 480] | None = None,
+        end_of_track: bool = False,
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can set a sleep timer."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if end_of_track:
+            await player.set_sleep_timer(end_of_track=True)
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Sleep Timer Set", "Szeckbot will disconnect when the current track finishes."
+                )
+            )
+            return
+
+        if minutes is None or minutes == 0:
+            await player.set_sleep_timer(minutes=0)
+            await interaction.response.send_message(
+                embed=info_embed("Sleep Timer Cancelled", "Sleep timer has been cleared.")
+            )
+            return
+
+        await player.set_sleep_timer(minutes=minutes)
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Sleep Timer Set", f"Szeckbot will stop and leave in **{minutes} minute(s)**."
+            )
+        )
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """Support Dedicated Request Channel mode when configured."""
+        if message.author.bot or message.guild is None:
+            return
+        if message.content.startswith("/") and len(message.content) < 30:
+            return
+
+        settings = await self.bot.settings_repo.get_settings(message.guild.id)
+        if settings.request_channel_id != message.channel.id:
+            return
+
+        query = message.content.strip()
+        audio_att = message.attachments[0] if message.attachments else None
+        if not query and audio_att is None:
+            return
+
+        member = message.author
+        if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
+            notice = await message.channel.send(
+                embed=error_embed(
+                    "Join Voice", f"{member.mention}, join a voice channel to request music."
+                )
+            )
+            with contextlib.suppress(Exception):
+                await message.delete()
+                await notice.delete(delay=6)
+            return
+
+        try:
+            embed = await self._enqueue_from_source(
+                guild=message.guild,
+                member=member,
+                voice_channel=member.voice.channel,
+                channel_id=message.channel.id,
+                query=query or None,
+                attachment=audio_att,
+            )
+            reply = await message.channel.send(embed=embed)
+            with contextlib.suppress(Exception):
+                await reply.delete(delay=8)
+        except Exception as exc:
+            err_msg = await message.channel.send(embed=error_embed("Request Failed", str(exc)))
+            with contextlib.suppress(Exception):
+                await err_msg.delete(delay=8)
+        finally:
+            with contextlib.suppress(Exception):
+                await message.delete()
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        if self.bot.user is None:
+            return
+        guild = member.guild
+        player = self.bot.players.get(guild.id)
+
+        if member.id == self.bot.user.id:
+            if before.channel and not after.channel:
+                await player.handle_bot_disconnected()
+            elif before.channel and after.channel and before.channel != after.channel:
+                logger.info(
+                    "Moved voice channel %s -> %s",
+                    before.channel.id,
+                    after.channel.id,
+                    extra={"guild_id": guild.id, "event": "voice_move"},
+                )
+                settings = await self.bot.settings_repo.get_settings(guild.id)
+                await player.evaluate_voice_presence(settings)
+            return
+
+        vc = guild.voice_client
+        if (
+            isinstance(vc, discord.VoiceClient)
+            and vc.is_connected()
+            and vc.channel is not None
+            and (before.channel == vc.channel or after.channel == vc.channel)
+        ):
+            settings = await self.bot.settings_repo.get_settings(guild.id)
+            await player.evaluate_voice_presence(settings)
+
+
+async def setup(bot: Szeckbot) -> None:
+    await bot.add_cog(PlaybackCog(bot))

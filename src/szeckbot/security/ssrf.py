@@ -1,0 +1,232 @@
+"""SSRF validation, safe HTTP fetching with redirect verification, and input sanitization."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import socket
+from collections.abc import Awaitable, Callable
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import aiohttp
+
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain", "metadata.google.internal"}
+_BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".arpa")
+
+ResolverFn = Callable[[str, int], Awaitable[list[str]]]
+
+
+class SSRFError(ValueError):
+    """Raised when a URL fails scheme, host, or resolved IP safety checks."""
+
+
+def sanitize_input_text(value: str, *, max_length: int = 512) -> str:
+    """Strip control characters and enforce maximum length on user input."""
+    cleaned = "".join(ch for ch in value if ord(ch) >= 32 and ch != "\x7f").strip()
+    if len(cleaned) > max_length:
+        cleaned = cleaned[:max_length].strip()
+    return cleaned
+
+
+def is_disallowed_ip(raw_ip: str) -> bool:
+    """Return True if an IP address belongs to loopback, private, link-local, or reserved space."""
+    # Strip IPv6 zone index if present (e.g. fe80::1%eth0)
+    host_ip = raw_ip.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(host_ip)
+    except ValueError:
+        return True
+
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return True
+
+    return isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NETWORK
+
+
+def _validate_url_syntax(
+    url: str, *, allowed_hosts: set[str] | None = None
+) -> tuple[str, str, int]:
+    cleaned = sanitize_input_text(url, max_length=2048)
+    if not cleaned:
+        raise SSRFError("URL must not be empty.")
+    if cleaned.startswith("-"):
+        raise SSRFError("URL must not start with '-'.")
+
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise SSRFError(f"Unsupported URL scheme {scheme!r}; only http and https are allowed.")
+    if parsed.username or parsed.password:
+        raise SSRFError("URLs containing embedded credentials are not allowed.")
+
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise SSRFError("URL must contain a valid hostname.")
+    if hostname in _BLOCKED_HOSTNAMES or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES):
+        raise SSRFError(f"Blocked internal or local hostname: {hostname!r}")
+
+    if allowed_hosts is not None and not _host_matches_allowlist(hostname, allowed_hosts):
+        raise SSRFError(f"Host {hostname!r} is not in the allowed host list.")
+
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise SSRFError("URL contains an invalid port.") from exc
+
+    return cleaned, hostname, port
+
+
+def _host_matches_allowlist(hostname: str, allowed_hosts: set[str]) -> bool:
+    for allowed in allowed_hosts:
+        normalized = allowed.lower().strip(".")
+        if hostname == normalized or hostname.endswith(f".{normalized}"):
+            return True
+    return False
+
+
+def _check_literal_ip_or_raise(hostname: str) -> bool:
+    """If hostname is an IP literal, validate it and return True; else return False."""
+    try:
+        ipaddress.ip_address(hostname.split("%", 1)[0])
+    except ValueError:
+        return False
+    if is_disallowed_ip(hostname):
+        raise SSRFError(f"Blocked private or non-routable IP address: {hostname}")
+    return True
+
+
+def validate_http_url(url: str, *, allowed_hosts: set[str] | None = None) -> str:
+    """Synchronously validate URL syntax, host policy, and DNS-resolved IPs."""
+    cleaned, hostname, port = _validate_url_syntax(url, allowed_hosts=allowed_hosts)
+    if _check_literal_ip_or_raise(hostname):
+        return cleaned
+
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise SSRFError(f"Could not resolve hostname {hostname!r}.") from exc
+
+    ips = [str(info[4][0]) for info in infos if info[4]]
+    if not ips:
+        raise SSRFError(f"Hostname {hostname!r} resolved to no addresses.")
+    for ip_str in ips:
+        if is_disallowed_ip(ip_str):
+            raise SSRFError(f"Hostname {hostname!r} resolved to disallowed IP {ip_str}.")
+    return cleaned
+
+
+async def _default_async_resolver(hostname: str, port: int) -> list[str]:
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos if info[4]]
+
+
+async def validate_http_url_async(
+    url: str,
+    *,
+    allowed_hosts: set[str] | None = None,
+    resolver: ResolverFn | None = None,
+) -> str:
+    """Asynchronously validate URL syntax, host policy, and DNS-resolved IPs."""
+    cleaned, hostname, port = _validate_url_syntax(url, allowed_hosts=allowed_hosts)
+    if _check_literal_ip_or_raise(hostname):
+        return cleaned
+
+    resolve_fn = resolver or _default_async_resolver
+    try:
+        ips = await resolve_fn(hostname, port)
+    except OSError as exc:
+        raise SSRFError(f"Could not resolve hostname {hostname!r}.") from exc
+
+    if not ips:
+        raise SSRFError(f"Hostname {hostname!r} resolved to no addresses.")
+    for ip_str in ips:
+        if is_disallowed_ip(ip_str):
+            raise SSRFError(f"Hostname {hostname!r} resolved to disallowed IP {ip_str}.")
+    return cleaned
+
+
+async def safe_fetch_bytes(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 10.0,
+    max_bytes: int = 2 * 1024 * 1024,
+    max_redirects: int = 5,
+    allowed_hosts: set[str] | None = None,
+    resolver: ResolverFn | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    """Fetch an HTTP(S) resource while validating initial and redirect URLs against SSRF."""
+    current_url = await validate_http_url_async(url, allowed_hosts=allowed_hosts, resolver=resolver)
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+
+    for _ in range(max_redirects + 1):
+        async with session.get(
+            current_url,
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+        ) as resp:
+            if resp.status in {301, 302, 303, 307, 308}:
+                location = resp.headers.get("Location")
+                if not location:
+                    raise SSRFError("Redirect response missing Location header.")
+                next_url = urljoin(current_url, location)
+                current_url = await validate_http_url_async(
+                    next_url, allowed_hosts=allowed_hosts, resolver=resolver
+                )
+                continue
+
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.content.iter_chunked(16384):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"Response exceeded {max_bytes} bytes limit.")
+                chunks.append(chunk)
+            resp_headers = {k: v for k, v in resp.headers.items()}
+            return resp.status, resp_headers, b"".join(chunks)
+
+    raise SSRFError(f"Exceeded maximum redirects ({max_redirects}).")
+
+
+async def safe_fetch_json(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 10.0,
+    max_bytes: int = 2 * 1024 * 1024,
+    max_redirects: int = 5,
+    allowed_hosts: set[str] | None = None,
+    resolver: ResolverFn | None = None,
+) -> tuple[int, Any]:
+    """Fetch and parse JSON safely with SSRF and redirect validation."""
+    import json
+
+    status, _, body = await safe_fetch_bytes(
+        session,
+        url,
+        headers=headers,
+        timeout_seconds=timeout_seconds,
+        max_bytes=max_bytes,
+        max_redirects=max_redirects,
+        allowed_hosts=allowed_hosts,
+        resolver=resolver,
+    )
+    if not body:
+        return status, None
+    return status, json.loads(body.decode("utf-8"))

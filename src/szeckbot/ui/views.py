@@ -1,0 +1,869 @@
+"""Interactive Discord UI views including persistent NowPlayingView."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from typing import TYPE_CHECKING, ClassVar
+
+import discord
+
+from szeckbot.audio.filters import FILTER_PRESETS
+from szeckbot.audio.queue import QueuedTrack
+from szeckbot.audio.state import PlayerState
+from szeckbot.db.repositories import TrackInput
+from szeckbot.providers.models import LyricsResult, TrackMetadata
+from szeckbot.ui.embeds import (
+    PRIMARY_COLOR,
+    build_lyrics_embed,
+    build_now_playing_embed,
+    build_queue_embed,
+    error_embed,
+    info_embed,
+    success_embed,
+)
+from szeckbot.utils.formatting import format_duration
+from szeckbot.utils.permissions import (
+    can_control_track,
+    compute_vote_skip_threshold,
+    ensure_same_voice,
+    is_dj_or_admin,
+)
+
+if TYPE_CHECKING:
+    from szeckbot.bot import Szeckbot
+
+
+class NowPlayingView(discord.ui.View):
+    """Persistent Now-Playing control panel surviving bot restarts."""
+
+    def __init__(self, bot: Szeckbot) -> None:
+        super().__init__(timeout=None)
+        self.bot = bot
+
+    async def _guard_player(
+        self, interaction: discord.Interaction
+    ) -> tuple[discord.Member, int] | None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return None
+        return interaction.user, interaction.guild.id
+
+    @discord.ui.button(
+        label="Pause/Resume",
+        style=discord.ButtonStyle.primary,
+        custom_id="szeckbot:np:pause_resume",
+        row=0,
+    )
+    async def pause_resume_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or the track requester can pause/resume."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if player.state == PlayerState.PLAYING:
+            changed = await player.pause()
+            if not changed:
+                await interaction.response.send_message(
+                    embed=error_embed("Not Playing", "Could not pause right now."),
+                    ephemeral=True,
+                )
+                return
+        elif player.state == PlayerState.PAUSED:
+            changed = await player.resume()
+            if not changed:
+                await interaction.response.send_message(
+                    embed=error_embed("Not Paused", "Could not resume right now."),
+                    ephemeral=True,
+                )
+                return
+        else:
+            await interaction.response.send_message(
+                embed=error_embed("Idle", "Nothing is currently playing."),
+                ephemeral=True,
+            )
+            return
+
+        is_fav = False
+        if player.current:
+            is_fav = await self.bot.favorites_repo.is_favorite(
+                member.id, player.current.metadata.webpage_url
+            )
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(player, settings, is_favorited=is_fav),
+            view=self,
+        )
+
+    @discord.ui.button(
+        label="Previous",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:prev",
+        row=0,
+    )
+    async def previous_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "Only a DJ or requester can go back."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        prev = await player.previous()
+        if prev is None:
+            await interaction.followup.send(
+                embed=error_embed("No History", "No previous track in history."),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(
+        label="Skip",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:skip",
+        row=0,
+    )
+    async def skip_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Idle", "Nothing is playing to skip."),
+                ephemeral=True,
+            )
+            return
+
+        if can_control_track(member, player, settings):
+            await interaction.response.defer()
+            await player.skip()
+            return
+
+        vc = member.guild.voice_client
+        vc_channel = vc.channel if isinstance(vc, discord.VoiceClient) else None
+        threshold = compute_vote_skip_threshold(vc_channel, settings.vote_skip_ratio)
+        player.vote_skips.add(member.id)
+        votes = len(player.vote_skips)
+        if votes >= threshold:
+            await interaction.response.defer()
+            await player.skip()
+        else:
+            await interaction.response.send_message(
+                embed=info_embed(
+                    "Vote Skip Recorded",
+                    f"{votes}/{threshold} votes to skip **{player.current.metadata.title}**.",
+                ),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(
+        label="Stop",
+        style=discord.ButtonStyle.danger,
+        custom_id="szeckbot:np:stop",
+        row=0,
+    )
+    async def stop_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or active solo listener can stop playback."
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        await player.stop(disconnect=False)
+
+    @discord.ui.button(
+        label="Loop",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:loop",
+        row=1,
+    )
+    async def loop_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or track requester can change loop mode."
+                ),
+                ephemeral=True,
+            )
+            return
+        new_mode = await player.set_loop_mode(player.loop_mode.next_mode())
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(player, settings),
+            view=self,
+        )
+        await interaction.followup.send(
+            embed=info_embed("Loop Mode", f"Loop set to **{new_mode.value.title()}**."),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(
+        label="Shuffle",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:shuffle",
+        row=1,
+    )
+    async def shuffle_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not is_dj_or_admin(member, settings) and not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "DJ role required to shuffle."),
+                ephemeral=True,
+            )
+            return
+        async with player.lock:
+            if len(player.queue) < 2:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Nothing to Shuffle", "Need at least 2 queued tracks to shuffle."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            player.queue.shuffle()
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(player, settings),
+            view=self,
+        )
+
+    @discord.ui.button(
+        label="Vol -",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:vol_down",
+        row=1,
+    )
+    async def vol_down_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        await self._adjust_volume(interaction, -10)
+
+    @discord.ui.button(
+        label="Vol +",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:vol_up",
+        row=1,
+    )
+    async def vol_up_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        await self._adjust_volume(interaction, 10)
+
+    async def _adjust_volume(self, interaction: discord.Interaction, delta: int) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can adjust volume."
+                ),
+                ephemeral=True,
+            )
+            return
+        await player.set_volume(player.volume + delta)
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(player, settings),
+            view=self,
+        )
+
+    @discord.ui.button(
+        label="Queue",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:queue",
+        row=2,
+    )
+    async def queue_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        embed, _, total = build_queue_embed(player, settings, page=1)
+        view = QueuePaginationView(self.bot, interaction.guild.id, page=1, total_pages=total)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+
+    @discord.ui.button(
+        label="Favorite ♥",
+        style=discord.ButtonStyle.success,
+        custom_id="szeckbot:np:favorite",
+        row=2,
+    )
+    async def favorite_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Idle", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        meta = player.current.metadata
+        track_in = TrackInput(
+            title=meta.title,
+            url=meta.webpage_url,
+            artist=meta.artist,
+            duration=meta.duration,
+            thumbnail_url=meta.thumbnail_url,
+            provider=meta.provider,
+        )
+        added = await self.bot.favorites_repo.add_favorite(interaction.user.id, track_in)
+        if added:
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Added to Favorites", f"Saved **{meta.title}** to your favorites."
+                ),
+                ephemeral=True,
+            )
+        else:
+            await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
+            await interaction.response.send_message(
+                embed=info_embed(
+                    "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
+                ),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(
+        label="Lyrics 📄",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:lyrics",
+        row=2,
+    )
+    async def lyrics_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.get(interaction.guild.id)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Idle", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        meta = player.current.metadata
+        result = await self.bot.lyrics_client.get_lyrics(
+            self.bot.http_session,
+            query=meta.title,
+            artist=meta.artist,
+            duration=meta.duration,
+        )
+        if result is None:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Lyrics Not Found", f"No LRCLIB lyrics found for **{meta.title}**."
+                ),
+                ephemeral=True,
+            )
+            return
+        synced = bool(result.synced_lyrics)
+        embed, total_pages = build_lyrics_embed(
+            result,
+            page=0,
+            synced=synced,
+            position_seconds=player.playback_position(),
+        )
+        view = LyricsView(
+            self.bot,
+            guild_id=interaction.guild.id,
+            track_id=meta.track_id,
+            result=result,
+            total_pages=total_pages,
+            synced=synced,
+        )
+        msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
+        if synced:
+            view.start_sync_loop(msg)
+
+    @discord.ui.select(
+        placeholder="Quick Audio Filter...",
+        custom_id="szeckbot:np:filter_select",
+        min_values=1,
+        max_values=1,
+        row=3,
+        options=[
+            discord.SelectOption(label="Off (Clean)", value="off"),
+            discord.SelectOption(label="Bass Boost", value="bassboost"),
+            discord.SelectOption(label="Nightcore", value="nightcore"),
+            discord.SelectOption(label="Vaporwave", value="vaporwave"),
+            discord.SelectOption(label="8D Audio", value="8d"),
+            discord.SelectOption(label="Karaoke", value="karaoke"),
+            discord.SelectOption(label="Treble Boost", value="treble"),
+            discord.SelectOption(label="Soft / Warm", value="soft"),
+            discord.SelectOption(label="Slowed + Reverb", value="slowed_reverb"),
+            discord.SelectOption(label="Loudness Norm (EBU R128)", value="loudnorm"),
+        ],
+    )
+    async def filter_select(
+        self, interaction: discord.Interaction, select: discord.ui.Select[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can change audio filters."
+                ),
+                ephemeral=True,
+            )
+            return
+        key = select.values[0]
+        profile = FILTER_PRESETS.get(key, FILTER_PRESETS["off"])
+        await interaction.response.defer()
+        await player.apply_filter(profile)
+
+
+class QueuePaginationView(discord.ui.View):
+    """Interactive pagination view for /queue view."""
+
+    def __init__(self, bot: Szeckbot, guild_id: int, *, page: int, total_pages: int) -> None:
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.page = page
+        self.total_pages = total_pages
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.prev_page.disabled = self.page <= 1
+        self.next_page.disabled = self.page >= self.total_pages
+
+    @discord.ui.button(label="Previous Page", style=discord.ButtonStyle.secondary)
+    async def prev_page(
+        self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
+    ) -> None:
+        await self._render(interaction, self.page - 1)
+
+    @discord.ui.button(label="Refresh", style=discord.ButtonStyle.primary)
+    async def refresh_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
+    ) -> None:
+        await self._render(interaction, self.page)
+
+    @discord.ui.button(label="Next Page", style=discord.ButtonStyle.secondary)
+    async def next_page(
+        self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
+    ) -> None:
+        await self._render(interaction, self.page + 1)
+
+    async def _render(self, interaction: discord.Interaction, target_page: int) -> None:
+        player = self.bot.players.get(self.guild_id)
+        settings = await self.bot.settings_repo.get_settings(self.guild_id)
+        embed, safe_page, total_pages = build_queue_embed(player, settings, page=target_page)
+        self.page = safe_page
+        self.total_pages = total_pages
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+
+class SearchSelectView(discord.ui.View):
+    """Multi-select StringSelect menu for /search results."""
+
+    def __init__(
+        self,
+        bot: Szeckbot,
+        *,
+        results: list[TrackMetadata],
+        user_id: int,
+        guild_id: int,
+        channel_id: int,
+    ) -> None:
+        super().__init__(timeout=90)
+        self.bot = bot
+        self.results = results
+        self.user_id = user_id
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.message: discord.Message | None = None
+
+        options: list[discord.SelectOption] = []
+        for idx, track in enumerate(results[:10]):
+            dur = format_duration(track.duration)
+            label = track.title[:95] if len(track.title) > 95 else track.title
+            desc = f"{track.artist[:60]} • {dur}"
+            options.append(
+                discord.SelectOption(
+                    label=f"{idx + 1}. {label}"[:100],
+                    description=desc[:100],
+                    value=str(idx),
+                )
+            )
+        select = _SearchSelect(
+            options=options,
+            max_values=min(5, len(options)),
+        )
+        self.add_item(select)
+
+    async def handle_selection(self, interaction: discord.Interaction, values: list[str]) -> None:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Not Your Search", "Only the user who ran `/search` can pick results."
+                ),
+                ephemeral=True,
+            )
+            return
+        vc = await ensure_same_voice(interaction)
+        if vc is None:
+            return
+        await interaction.response.defer()
+
+        chosen = [
+            self.results[int(v)] for v in values if v.isdigit() and int(v) < len(self.results)
+        ]
+        if not chosen:
+            await interaction.followup.send(
+                embed=error_embed("No Selection", "No valid tracks selected."),
+                ephemeral=True,
+            )
+            return
+
+        player = self.bot.players.get(self.guild_id)
+        settings = await self.bot.settings_repo.get_settings(self.guild_id)
+        is_dj = isinstance(interaction.user, discord.Member) and is_dj_or_admin(
+            interaction.user, settings
+        )
+
+        queued: list[QueuedTrack] = []
+        skipped_reason: list[str] = []
+        for meta in chosen:
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and meta.duration
+                and meta.duration > settings.max_track_duration
+            ):
+                skipped_reason.append(f"{meta.title} (exceeds max duration)")
+                continue
+            queued.append(
+                QueuedTrack(
+                    metadata=meta,
+                    requester_id=interaction.user.id,
+                    requester_name=interaction.user.display_name,
+                    request_channel_id=self.channel_id,
+                )
+            )
+
+        if not queued:
+            await interaction.edit_original_response(
+                embed=error_embed(
+                    "Cannot Queue", "\n".join(skipped_reason) or "No tracks allowed."
+                ),
+                view=None,
+            )
+            return
+
+        started_now, positions = await player.enqueue_and_play(queued, vc)
+        titles = "\n".join(f"• **{t.metadata.title}**" for t in queued)
+        summary = (
+            f"Started **{queued[0].metadata.title}**"
+            + (f" and queued {len(queued) - 1} more." if len(queued) > 1 else ".")
+            if started_now
+            else f"Added {len(queued)} track(s) at position(s) {', '.join(map(str, positions))}:\n{titles}"
+        )
+        if skipped_reason:
+            summary += "\n\nSkipped:\n" + "\n".join(skipped_reason)
+        await interaction.edit_original_response(
+            embed=success_embed("Queued Search Selection", summary),
+            view=None,
+        )
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.danger, row=1)
+    async def cancel_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[SearchSelectView]
+    ) -> None:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                embed=error_embed("Not Your Search", "Only the user who ran `/search` can cancel."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.edit_message(
+            embed=info_embed("Search Cancelled", "No tracks were queued."),
+            view=None,
+        )
+        self.stop()
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            with contextlib.suppress(Exception):
+                await self.message.edit(view=None)
+
+
+class LyricsView(discord.ui.View):
+    """Interactive plain + live-synced lyrics viewer."""
+
+    def __init__(
+        self,
+        bot: Szeckbot,
+        *,
+        guild_id: int | None,
+        track_id: str | None,
+        result: LyricsResult,
+        total_pages: int,
+        synced: bool,
+    ) -> None:
+        super().__init__(timeout=240)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.track_id = track_id
+        self.result = result
+        self.page = 0
+        self.total_pages = total_pages
+        self.synced = synced
+        self._sync_task: asyncio.Task[None] | None = None
+        self._sync_controls()
+
+    def _sync_controls(self) -> None:
+        has_synced = bool(self.result.synced_lyrics) and self.guild_id is not None
+        self.toggle_mode.disabled = not has_synced
+        self.toggle_mode.label = "Plain Lyrics" if self.synced else "Live Synced"
+        self.prev_page.disabled = self.synced or self.page <= 0
+        self.next_page.disabled = self.synced or self.page >= self.total_pages - 1
+
+    def start_sync_loop(self, message: discord.Message) -> None:
+        if self._sync_task and not self._sync_task.done():
+            self._sync_task.cancel()
+        if not self.synced or self.guild_id is None:
+            return
+
+        async def _worker() -> None:
+            try:
+                for _ in range(45):
+                    await asyncio.sleep(3.5)
+                    if not self.synced or self.is_finished() or self.guild_id is None:
+                        return
+                    player = self.bot.players.get(self.guild_id)
+                    if (
+                        player.current is None
+                        or (self.track_id and player.current.metadata.track_id != self.track_id)
+                        or player.state not in {PlayerState.PLAYING, PlayerState.PAUSED}
+                    ):
+                        return
+                    embed, _ = build_lyrics_embed(
+                        self.result,
+                        synced=True,
+                        position_seconds=player.playback_position(),
+                    )
+                    await message.edit(embed=embed, view=self)
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                return
+
+        self._sync_task = self.bot.track_task(_worker(), name=f"lyrics_sync:{self.guild_id}")
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def prev_page(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        self.page = max(0, self.page - 1)
+        embed, self.total_pages = build_lyrics_embed(self.result, page=self.page, synced=False)
+        self._sync_controls()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @discord.ui.button(label="Live Synced", style=discord.ButtonStyle.primary)
+    async def toggle_mode(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        self.synced = not self.synced
+        pos = 0.0
+        if self.guild_id is not None:
+            pos = self.bot.players.get(self.guild_id).playback_position()
+        embed, self.total_pages = build_lyrics_embed(
+            self.result, page=self.page, synced=self.synced, position_seconds=pos
+        )
+        self._sync_controls()
+        await interaction.response.edit_message(embed=embed, view=self)
+        if self.synced and interaction.message is not None:
+            self.start_sync_loop(interaction.message)
+        elif self._sync_task and not self._sync_task.done():
+            self._sync_task.cancel()
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next_page(
+        self, interaction: discord.Interaction, button: discord.ui.Button[LyricsView]
+    ) -> None:
+        self.page = min(self.total_pages - 1, self.page + 1)
+        embed, self.total_pages = build_lyrics_embed(self.result, page=self.page, synced=False)
+        self._sync_controls()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    async def on_timeout(self) -> None:
+        if self._sync_task and not self._sync_task.done():
+            self._sync_task.cancel()
+
+
+class _SearchSelect(discord.ui.Select[SearchSelectView]):
+    def __init__(self, *, options: list[discord.SelectOption], max_values: int) -> None:
+        super().__init__(
+            placeholder="Choose one or more tracks to queue...",
+            min_values=1,
+            max_values=max_values,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is not None:
+            await self.view.handle_selection(interaction, list(self.values))
+
+
+class HelpView(discord.ui.View):
+    """Categorized interactive /help command browser."""
+
+    CATEGORIES: ClassVar[dict[str, tuple[str, str]]] = {
+        "playback": (
+            "Playback Controls",
+            "`/play <query|attachment>` — Play or queue from YouTube, SoundCloud, "
+            "Bandcamp, direct URL, audio file, or Spotify/Apple Music metadata\n"
+            "`/playnext <query>` — Insert a track at the front of the queue\n"
+            "`/pause` / `/resume` — Pause or resume playback\n"
+            "`/skip` / `/forceskip` — Vote-skip or force-skip the active track\n"
+            "`/previous` — Return to the previous track in history\n"
+            "`/seek <position>` — Jump to `mm:ss`, seconds, `+15/-15`, or a chapter name\n"
+            "`/restart` — Restart the current track from 0:00\n"
+            "`/volume <0-200>` — Adjust playback volume\n"
+            "`/loop <off|track|queue>` — Configure loop mode\n"
+            "`/nowplaying` — Show the interactive Now-Playing panel\n"
+            "`/stop` / `/leave` — Stop playback or disconnect from voice",
+        ),
+        "queue": (
+            "Queue Management",
+            "`/queue view [page]` — Paginated queue with remaining duration\n"
+            "`/queue remove <index|start-end>` — Remove a track or range (e.g. `2-5`)\n"
+            "`/queue move <from> <to>` — Move a track to a new position\n"
+            "`/queue swap <a> <b>` — Swap two queued tracks\n"
+            "`/queue jump <index>` — Jump directly to a queued track\n"
+            "`/queue shuffle` — Shuffle queued tracks\n"
+            "`/queue clear` — Clear the queue\n"
+            "`/queue dedupe` — Remove duplicate URLs\n"
+            "`/queue leavecleanup` — Remove tracks queued by users who left VC",
+        ),
+        "library": (
+            "Playlists, Favorites & History",
+            "`/playlist create|delete|rename|visibility` — Personal or server playlists\n"
+            "`/playlist list|view` — Browse saved playlists and tracks\n"
+            "`/playlist add|remove|move` — Edit playlist tracks\n"
+            "`/playlist play|shuffle` — Queue a saved playlist\n"
+            "`/playlist save-queue` — Save the active queue as a playlist\n"
+            "`/playlist import <url>` — Import tracks from a supported playlist link\n"
+            "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
+            "`/history [scope]` — Recently played tracks in the guild or your history",
+        ),
+        "audio": (
+            "Search, Lyrics, Filters & Extras",
+            "`/search <query> [source]` — Interactive multi-select search menu\n"
+            "`/lyrics [query]` — Plain paginated & Live Synced Lyrics via LRCLIB\n"
+            "`/filter preset <name>` — Bass Boost, Nightcore, Vaporwave, 8D, "
+            "Karaoke, Soft, Slowed+Reverb, Loudnorm\n"
+            "`/filter custom` — Custom speed, pitch, bass, treble & loudnorm\n"
+            "`/filter save|load|list|delete` — Saved personal filter presets\n"
+            "`/chapters` — List chapters for the active track\n"
+            "`/sleeptimer` — Stop & disconnect after N minutes or end of track",
+        ),
+        "admin": (
+            "Server Settings & Utility",
+            "`/settings view` — Inspect current guild settings\n"
+            "`/settings dj_role|request_channel|default_volume|max_queue_size` — "
+            "Configure server limits & roles\n"
+            "`/settings inactivity_timeout|autoplay_default|vote_skip_ratio|"
+            "fair_queue|stay_24_7|sponsorblock` — Fine-tune automation\n"
+            "`/stats bot|server|me` — Uptime, top tracks, top artists & playtime\n"
+            "`/ping` / `/about` / `/diagnostics` — Latency, info & system health checks",
+        ),
+    }
+
+    def __init__(self) -> None:
+        super().__init__(timeout=180)
+        options = [
+            discord.SelectOption(label=title, value=key)
+            for key, (title, _) in self.CATEGORIES.items()
+        ]
+        self.add_item(_HelpSelect(options=options))
+
+    def build_embed(self, category: str = "playback") -> discord.Embed:
+        title, body = self.CATEGORIES.get(category, self.CATEGORIES["playback"])
+        embed = discord.Embed(
+            title=f"Szeckbot Help — {title}",
+            description=body,
+            color=PRIMARY_COLOR,
+        )
+        embed.set_footer(text="Szeckbot • Use the dropdown below to switch categories")
+        return embed
+
+
+class _HelpSelect(discord.ui.Select[HelpView]):
+    def __init__(self, *, options: list[discord.SelectOption]) -> None:
+        super().__init__(placeholder="Select a command category...", options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is not None:
+            cat = self.values[0] if self.values else "playback"
+            await interaction.response.edit_message(
+                embed=self.view.build_embed(cat), view=self.view
+            )

@@ -1,0 +1,286 @@
+"""Tests for providers, LRCLIB lyrics, SponsorBlock, permissions, and Discord UI recovery."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import discord
+import pytest
+
+from szeckbot.audio.player import GuildPlayer
+from szeckbot.audio.queue import QueuedTrack
+from szeckbot.bot import Szeckbot
+from szeckbot.config import BotConfig
+from szeckbot.db.models import GuildSettings
+from szeckbot.providers import (
+    AgeRestrictedError,
+    DirectStreamProvider,
+    LrclibClient,
+    MetadataResolver,
+    ProviderRateLimitError,
+    SponsorBlockClient,
+    TrackMetadata,
+    TrackNotFoundError,
+    TrackUnavailableError,
+    YtDlpProvider,
+    is_supported_audio_attachment,
+    parse_lrc_lines,
+)
+from szeckbot.providers.ytdlp_provider import _classify_ytdlp_error, _parse_chapters
+from szeckbot.security import SSRFError
+from szeckbot.ui.embeds import build_lyrics_embed, build_now_playing_embed, build_queue_embed
+from szeckbot.ui.views import NowPlayingView
+from szeckbot.utils.permissions import compute_vote_skip_threshold, is_dj_or_admin
+
+
+def test_ytdlp_error_classification_and_chapters() -> None:
+    assert isinstance(
+        _classify_ytdlp_error(Exception("Sign in to confirm your age")), AgeRestrictedError
+    )
+    assert isinstance(
+        _classify_ytdlp_error(Exception("HTTP Error 429: Too Many Requests")),
+        ProviderRateLimitError,
+    )
+    assert isinstance(_classify_ytdlp_error(Exception("Private video")), TrackUnavailableError)
+    assert isinstance(_classify_ytdlp_error(Exception("No video results")), TrackNotFoundError)
+
+    chapters = _parse_chapters(
+        {
+            "chapters": [
+                {"title": "Intro", "start_time": 0, "end_time": 30},
+                {"title": "Verse 1", "start_time": 30, "end_time": 90},
+            ]
+        }
+    )
+    assert len(chapters) == 2
+    assert chapters[1].title == "Verse 1"
+
+
+async def test_ytdlp_provider_distinguishes_url_vs_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen_targets: list[str] = []
+
+    def fake_extract(self: Any, target: str, opts: dict[str, Any]) -> dict[str, Any]:
+        seen_targets.append(target)
+        if target.startswith("ytsearch"):
+            return {
+                "entries": [
+                    {
+                        "id": "abc12345678",
+                        "title": "Result One",
+                        "uploader": "Artist",
+                        "duration": 180,
+                        "webpage_url": "https://www.youtube.com/watch?v=abc12345678",
+                    }
+                ]
+            }
+        return {
+            "id": "abc12345678",
+            "title": "Direct Video",
+            "uploader": "Artist",
+            "duration": 200,
+            "webpage_url": target,
+            "url": "https://cdn.example.com/stream.webm",
+        }
+
+    async def fake_validate(url: str, **kwargs: Any) -> str:
+        return url
+
+    monkeypatch.setattr(YtDlpProvider, "_extract_sync", fake_extract)
+    monkeypatch.setattr("szeckbot.providers.ytdlp_provider.validate_http_url_async", fake_validate)
+
+    provider = YtDlpProvider()
+    search_hits = await provider.search("lofi beats", limit=3)
+    assert seen_targets[0] == "ytsearch3:lofi beats"
+    assert search_hits[0].title == "Result One"
+
+    direct = await provider.resolve_url("https://www.youtube.com/watch?v=abc12345678")
+    assert isinstance(direct, TrackMetadata)
+    assert seen_targets[1] == "https://www.youtube.com/watch?v=abc12345678"
+    assert direct.stream_url == "https://cdn.example.com/stream.webm"
+
+
+async def test_direct_attachment_and_ssrf_blocking() -> None:
+    assert is_supported_audio_attachment("song.flac") is True
+    assert is_supported_audio_attachment("malware.exe") is False
+
+    provider = DirectStreamProvider(user_agent="Szeckbot/2.0.0")
+    with pytest.raises(TrackUnavailableError):
+        await provider.from_attachment(
+            attachment_id=1,
+            filename="script.sh",
+            url="https://cdn.discordapp.com/attachments/1/2/script.sh",
+        )
+    with pytest.raises(SSRFError):
+        await provider.from_attachment(
+            attachment_id=2, filename="track.mp3", url="http://127.0.0.1/track.mp3"
+        )
+
+
+async def test_metadata_only_resolver_spotify_and_apple_music(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_json(session: Any, url: str, **kwargs: Any) -> tuple[int, Any]:
+        return 200, {"title": "Midnight City", "author_name": "M83"}
+
+    async def fake_bytes(
+        session: Any, url: str, **kwargs: Any
+    ) -> tuple[int, dict[str, str], bytes]:
+        html_doc = (
+            b'<meta property="og:title" content="Starlight by Muse">'
+            b'<meta property="og:description" content="Song">'
+        )
+        return 200, {}, html_doc
+
+    monkeypatch.setattr("szeckbot.providers.metadata_resolver.safe_fetch_json", fake_json)
+    monkeypatch.setattr("szeckbot.providers.metadata_resolver.safe_fetch_bytes", fake_bytes)
+
+    resolver = MetadataResolver(user_agent="Szeckbot/2.0.0")
+    sp = await resolver.resolve(None, "https://open.spotify.com/track/123")  # type: ignore[arg-type]
+    assert sp.search_query == "M83 - Midnight City"
+
+    am = await resolver.resolve(None, "https://music.apple.com/us/album/starlight/123")  # type: ignore[arg-type]
+    assert am.title == "Starlight"
+    assert am.artist == "Muse"
+
+
+def test_lrc_parsing_and_lyrics_embed() -> None:
+    lrc = "[00:05.00]First line\n[00:12.50]Second line\n[00:20.00]Third line"
+    lines = parse_lrc_lines(lrc)
+    assert len(lines) == 3
+    assert lines[1].timestamp_seconds == pytest.approx(12.5)
+    assert lines[1].text == "Second line"
+
+
+async def test_lrclib_client_caching_and_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    async def fake_fetch_json(session: Any, url: str, **kwargs: Any) -> tuple[int, Any]:
+        nonlocal calls
+        calls += 1
+        assert kwargs["headers"]["User-Agent"].startswith("Szeckbot/")
+        if calls == 1:
+            return 429, None
+        return 200, [
+            {
+                "trackName": "Test Song",
+                "artistName": "Test Artist",
+                "duration": 180,
+                "plainLyrics": "Line A\nLine B",
+                "syncedLyrics": "[00:01.00]Line A\n[00:10.00]Line B",
+            }
+        ]
+
+    monkeypatch.setattr("szeckbot.providers.lyrics.safe_fetch_json", fake_fetch_json)
+    client = LrclibClient(user_agent="Szeckbot/2.0.0 (https://github.com/qylen/szeckbot)")
+
+    res1 = await client.get_lyrics(None, query="Test Song")  # type: ignore[arg-type]
+    assert res1 is not None
+    assert len(res1.synced_lyrics) == 2
+    assert calls == 2
+
+    # Second identical lookup hits LRU cache without HTTP call
+    res2 = await client.get_lyrics(None, query="Test Song")  # type: ignore[arg-type]
+    assert res2 is res1
+    assert calls == 2
+
+    embed, _ = build_lyrics_embed(res1, synced=True, position_seconds=10.2)
+    assert "▶ **`[00:10] Line B`**" in (embed.description or "")
+
+
+async def test_sponsorblock_fail_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def broken_fetch(*args: Any, **kwargs: Any) -> Any:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("szeckbot.providers.sponsorblock.safe_fetch_json", broken_fetch)
+    sb = SponsorBlockClient(user_agent="Szeckbot/2.0.0")
+    assert await sb.get_segments(None, "dQw4w9WgXcQ") == []  # type: ignore[arg-type]
+
+
+def test_permissions_and_vote_skip_math() -> None:
+    class _Voice:
+        def __init__(self, self_deaf: bool = False, deaf: bool = False) -> None:
+            self.self_deaf = self_deaf
+            self.deaf = deaf
+
+    class _Member:
+        def __init__(self, uid: int, *, bot: bool = False, self_deaf: bool = False) -> None:
+            self.id = uid
+            self.bot = bot
+            self.voice = _Voice(self_deaf=self_deaf)
+            self.roles = [type("R", (), {"id": 500})()]
+            self.guild_permissions = type(
+                "P", (), {"administrator": False, "manage_guild": False}
+            )()
+
+    vc = type(
+        "VC",
+        (),
+        {
+            "members": [
+                _Member(1),
+                _Member(2),
+                _Member(3, self_deaf=True),  # excluded deafened user
+                _Member(4, bot=True),  # excluded bot
+            ]
+        },
+    )()
+    # 2 eligible listeners * 0.5 => threshold 1; at 0.75 => ceil(1.5) == 2
+    assert compute_vote_skip_threshold(vc, 0.5) == 1  # type: ignore[arg-type]
+    assert compute_vote_skip_threshold(vc, 0.75) == 2  # type: ignore[arg-type]
+    assert is_dj_or_admin(_Member(1), GuildSettings(guild_id=1, dj_role_id=500)) is True  # type: ignore[arg-type]
+    assert is_dj_or_admin(_Member(1), GuildSettings(guild_id=1, dj_role_id=999)) is False  # type: ignore[arg-type]
+
+
+async def test_persistent_view_custom_ids_and_embeds(bot_config: BotConfig) -> None:
+    bot = Szeckbot(bot_config)
+    await bot.db.connect()
+    try:
+        view = NowPlayingView(bot)
+        custom_ids = [getattr(item, "custom_id", None) for item in view.children]
+        assert "szeckbot:np:pause_resume" in custom_ids
+        assert "szeckbot:np:skip" in custom_ids
+        assert "szeckbot:np:favorite" in custom_ids
+        assert "szeckbot:np:lyrics" in custom_ids
+        assert "szeckbot:np:filter_select" in custom_ids
+
+        player = GuildPlayer(bot, 1)
+        player.current = QueuedTrack(
+            metadata=TrackMetadata(
+                track_id="1",
+                title="Test Title",
+                artist="Test Artist",
+                webpage_url="https://example.com/1",
+                provider="youtube",
+                duration=240,
+            ),
+            requester_id=1,
+            requester_name="Bob",
+            request_channel_id=10,
+        )
+        settings = GuildSettings(guild_id=1)
+        np_embed = build_now_playing_embed(player, settings, is_favorited=True)
+        assert "♥" in (np_embed.title or "")
+
+        q_embed, page, total = build_queue_embed(player, settings, page=1)
+        assert page == 1 and total == 1
+        assert q_embed.title == "Szeckbot Queue"
+
+        # Verify panel recovery clears deleted message reference gracefully
+        await bot.settings_repo.set_now_playing_message(1, 200, 300)
+
+        class _DeletedMsgChannel(discord.abc.Messageable):
+            async def _get_channel(self) -> Any:
+                return self
+
+            async def fetch_message(self, msg_id: int) -> Any:
+                raise discord.NotFound(
+                    type("R", (), {"status": 404, "reason": "Not Found"})(),
+                    "Unknown Message",
+                )
+
+        bot.get_channel = lambda cid: _DeletedMsgChannel() if cid == 200 else None  # type: ignore[method-assign]
+        await bot.refresh_now_playing_panel(1)
+        refreshed_settings = await bot.settings_repo.get_settings(1)
+        assert refreshed_settings.now_playing_message_id is None
+    finally:
+        await bot.close()

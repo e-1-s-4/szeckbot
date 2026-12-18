@@ -1,0 +1,108 @@
+"""Typed persistence models for SQLite repositories."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(slots=True)
+class GuildSettings:
+    guild_id: int
+    dj_role_id: int | None = None
+    request_channel_id: int | None = None
+    now_playing_channel_id: int | None = None
+    now_playing_message_id: int | None = None
+    default_volume: int = 80
+    max_queue_size: int = 500
+    max_track_duration: int = 14400  # 4 hours in seconds; 0 = unlimited
+    inactivity_timeout: int = 180
+    autoplay_default: bool = False
+    vote_skip_ratio: float = 0.5
+    fair_queue: bool = False
+    stay_24_7: bool = False
+    announce_tracks: bool = True
+    loudnorm: bool = False
+    sponsorblock: bool = False
+    sponsorblock_categories: str = "music_offtopic,intro,outro"
+
+
+@dataclass(frozen=True, slots=True)
+class PlaylistRecord:
+    id: int
+    guild_id: int
+    owner_id: int
+    name: str
+    visibility: str  # "private" or "shared"
+    created_at: str
+    updated_at: str
+    item_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PlaylistItemRecord:
+    id: int
+    playlist_id: int
+    position: int
+    title: str
+    url: str
+    artist: str
+    duration: int | None
+    thumbnail_url: str | None
+    provider: str
+    added_by: int
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class FavoriteRecord:
+    id: int
+    user_id: int
+    title: str
+    url: str
+    artist: str
+    duration: int | None
+    thumbnail_url: str | None
+    provider: str
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryRecord:
+    id: int
+    guild_id: int
+    user_id: int
+    track_key: str
+    title: str
+    url: str
+    artist: str
+    duration: int | None
+    provider: str
+    played_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class FilterPresetRecord:
+    id: int
+    user_id: int
+    name: str
+    filter_key: str
+    speed: float
+    pitch: float
+    bass: float
+    treble: float
+    loudnorm: bool
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class RankedEntry:
+    label: str
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticsSummary:
+    total_plays: int
+    total_duration_seconds: int
+    top_tracks: list[RankedEntry] = field(default_factory=list)
+    top_artists: list[RankedEntry] = field(default_factory=list)

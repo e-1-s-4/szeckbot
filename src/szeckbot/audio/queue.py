@@ -1,0 +1,168 @@
+"""Per-guild queue data structure with fair-play interleaving, loop modes, and history."""
+
+from __future__ import annotations
+
+import random
+from collections import deque
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+from szeckbot.providers.models import SponsorSegment, TrackMetadata
+
+
+class LoopMode(StrEnum):
+    OFF = "off"
+    TRACK = "track"
+    QUEUE = "queue"
+
+    def next_mode(self) -> LoopMode:
+        order = (LoopMode.OFF, LoopMode.TRACK, LoopMode.QUEUE)
+        idx = order.index(self)
+        return order[(idx + 1) % len(order)]
+
+
+@dataclass(slots=True)
+class QueuedTrack:
+    metadata: TrackMetadata
+    requester_id: int
+    requester_name: str
+    request_channel_id: int
+    sponsor_segments: list[SponsorSegment] = field(default_factory=list)
+
+
+class GuildQueue:
+    """Thread-unsafe queue operated strictly under GuildPlayer.lock."""
+
+    def __init__(self, *, max_history: int = 50) -> None:
+        self._items: list[QueuedTrack] = []
+        self._history: deque[QueuedTrack] = deque(maxlen=max_history)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    @property
+    def items(self) -> list[QueuedTrack]:
+        return list(self._items)
+
+    @property
+    def history(self) -> list[QueuedTrack]:
+        return list(self._history)
+
+    def peek_next(self) -> QueuedTrack | None:
+        return self._items[0] if self._items else None
+
+    def add(self, track: QueuedTrack, *, play_next: bool = False, fair_queue: bool = False) -> int:
+        """Add a track and return its 1-based position in the queue."""
+        if play_next:
+            self._items.insert(0, track)
+            return 1
+        if fair_queue and self._items:
+            idx = self._find_fair_insert_index(track.requester_id)
+            self._items.insert(idx, track)
+            return idx + 1
+        self._items.append(track)
+        return len(self._items)
+
+    def add_many(self, tracks: list[QueuedTrack], *, fair_queue: bool = False) -> list[int]:
+        positions: list[int] = []
+        for track in tracks:
+            positions.append(self.add(track, fair_queue=fair_queue))
+        return positions
+
+    def _find_fair_insert_index(self, requester_id: int) -> int:
+        """Compute round-robin insertion index so no single user monopolizes consecutive slots."""
+        user_count = sum(1 for item in self._items if item.requester_id == requester_id)
+        seen_per_user: dict[int, int] = {}
+        for idx, item in enumerate(self._items):
+            cnt = seen_per_user.get(item.requester_id, 0) + 1
+            seen_per_user[item.requester_id] = cnt
+            # Insert right after the current round-robin wave for user_count + 1
+            if cnt > user_count + 1:
+                return idx
+        return len(self._items)
+
+    def remove(self, index: int) -> QueuedTrack:
+        if not (1 <= index <= len(self._items)):
+            raise IndexError(f"Queue position {index} is out of range (1..{len(self._items)}).")
+        return self._items.pop(index - 1)
+
+    def remove_range(self, start: int, end: int) -> list[QueuedTrack]:
+        if start > end:
+            raise ValueError("Start index must be less than or equal to end index.")
+        if not (1 <= start <= len(self._items)) or not (1 <= end <= len(self._items)):
+            raise IndexError(f"Range {start}-{end} is out of bounds (1..{len(self._items)}).")
+        removed = self._items[start - 1 : end]
+        del self._items[start - 1 : end]
+        return removed
+
+    def move(self, from_index: int, to_index: int) -> QueuedTrack:
+        if not (1 <= from_index <= len(self._items)) or not (1 <= to_index <= len(self._items)):
+            raise IndexError("Move index is out of range.")
+        track = self._items.pop(from_index - 1)
+        self._items.insert(to_index - 1, track)
+        return track
+
+    def swap(self, index_a: int, index_b: int) -> tuple[QueuedTrack, QueuedTrack]:
+        if not (1 <= index_a <= len(self._items)) or not (1 <= index_b <= len(self._items)):
+            raise IndexError("Swap index is out of range.")
+        i, j = index_a - 1, index_b - 1
+        self._items[i], self._items[j] = self._items[j], self._items[i]
+        return self._items[i], self._items[j]
+
+    def jump(self, index: int) -> QueuedTrack:
+        return self.remove(index)
+
+    def shuffle(self) -> None:
+        random.shuffle(self._items)
+
+    def clear(self) -> int:
+        count = len(self._items)
+        self._items.clear()
+        return count
+
+    def dedupe(self) -> int:
+        seen: set[str] = set()
+        kept: list[QueuedTrack] = []
+        removed = 0
+        for item in self._items:
+            key = item.metadata.webpage_url
+            if key in seen:
+                removed += 1
+            else:
+                seen.add(key)
+                kept.append(item)
+        self._items = kept
+        return removed
+
+    def leave_cleanup(self, present_member_ids: set[int]) -> int:
+        kept = [item for item in self._items if item.requester_id in present_member_ids]
+        removed = len(self._items) - len(kept)
+        self._items = kept
+        return removed
+
+    def total_duration_seconds(self) -> int:
+        return sum(
+            item.metadata.duration
+            for item in self._items
+            if item.metadata.duration and item.metadata.duration > 0
+        )
+
+    def push_history(self, track: QueuedTrack) -> None:
+        self._history.append(track)
+
+    def pop_previous(self) -> QueuedTrack | None:
+        if not self._history:
+            return None
+        return self._history.pop()
+
+    def pop_next(self, current: QueuedTrack | None, loop_mode: LoopMode) -> QueuedTrack | None:
+        if current is not None:
+            if loop_mode == LoopMode.TRACK:
+                return current
+            self.push_history(current)
+            if loop_mode == LoopMode.QUEUE:
+                self._items.append(current)
+
+        if not self._items:
+            return None
+        return self._items.pop(0)

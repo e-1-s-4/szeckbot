@@ -1,0 +1,38 @@
+# Python / Packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+
+# Testing / Linters / Type-checkers
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & Local Data
+.env
+.env.*
+!.env.example
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Node / Editor artifacts
+node_modules/
+.next/
+coverage/
+.DS_Store
+.vscode/
+.idea/

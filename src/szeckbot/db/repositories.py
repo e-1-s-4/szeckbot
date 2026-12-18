@@ -1,0 +1,926 @@
+"""Parameterized SQLite repositories for Szeckbot."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from szeckbot.db.database import DatabaseManager
+from szeckbot.db.models import (
+    AnalyticsSummary,
+    FavoriteRecord,
+    FilterPresetRecord,
+    GuildSettings,
+    HistoryRecord,
+    PlaylistItemRecord,
+    PlaylistRecord,
+    RankedEntry,
+)
+
+MAX_PLAYLISTS_PER_USER = 50
+MAX_ITEMS_PER_PLAYLIST = 500
+MAX_FAVORITES_PER_USER = 500
+MAX_FILTER_PRESETS_PER_USER = 25
+MAX_PLAYLIST_NAME_LEN = 64
+MAX_PRESET_NAME_LEN = 32
+MAX_TEXT_LEN = 300
+MAX_URL_LEN = 2048
+
+_SETTINGS_COLUMNS = frozenset(
+    {
+        "dj_role_id",
+        "request_channel_id",
+        "now_playing_channel_id",
+        "now_playing_message_id",
+        "default_volume",
+        "max_queue_size",
+        "max_track_duration",
+        "inactivity_timeout",
+        "autoplay_default",
+        "vote_skip_ratio",
+        "fair_queue",
+        "stay_24_7",
+        "announce_tracks",
+        "loudnorm",
+        "sponsorblock",
+        "sponsorblock_categories",
+    }
+)
+
+_BOOL_SETTINGS = frozenset(
+    {
+        "autoplay_default",
+        "fair_queue",
+        "stay_24_7",
+        "announce_tracks",
+        "loudnorm",
+        "sponsorblock",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TrackInput:
+    title: str
+    url: str
+    artist: str = "Unknown"
+    duration: int | None = None
+    thumbnail_url: str | None = None
+    provider: str = "youtube"
+
+
+def _clip(value: str, max_len: int) -> str:
+    cleaned = value.strip()
+    return cleaned[:max_len] if len(cleaned) > max_len else cleaned
+
+
+class SettingsRepository:
+    """Per-guild settings repository."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def get_settings(self, guild_id: int) -> GuildSettings:
+        async with self._db.lock:
+            cursor = await self._db.conn.execute(
+                "SELECT * FROM guild_settings WHERE guild_id = ?",
+                (guild_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                await self._db.conn.execute(
+                    "INSERT OR IGNORE INTO guild_settings (guild_id) VALUES (?)",
+                    (guild_id,),
+                )
+                await self._db.conn.commit()
+                return GuildSettings(guild_id=guild_id)
+
+            return GuildSettings(
+                guild_id=int(row["guild_id"]),
+                dj_role_id=int(row["dj_role_id"]) if row["dj_role_id"] is not None else None,
+                request_channel_id=(
+                    int(row["request_channel_id"])
+                    if row["request_channel_id"] is not None
+                    else None
+                ),
+                now_playing_channel_id=(
+                    int(row["now_playing_channel_id"])
+                    if row["now_playing_channel_id"] is not None
+                    else None
+                ),
+                now_playing_message_id=(
+                    int(row["now_playing_message_id"])
+                    if row["now_playing_message_id"] is not None
+                    else None
+                ),
+                default_volume=int(row["default_volume"]),
+                max_queue_size=int(row["max_queue_size"]),
+                max_track_duration=int(row["max_track_duration"]),
+                inactivity_timeout=int(row["inactivity_timeout"]),
+                autoplay_default=bool(row["autoplay_default"]),
+                vote_skip_ratio=float(row["vote_skip_ratio"]),
+                fair_queue=bool(row["fair_queue"]),
+                stay_24_7=bool(row["stay_24_7"]),
+                announce_tracks=bool(row["announce_tracks"]),
+                loudnorm=bool(row["loudnorm"]),
+                sponsorblock=bool(row["sponsorblock"]),
+                sponsorblock_categories=str(row["sponsorblock_categories"]),
+            )
+
+    async def update_settings(self, guild_id: int, **updates: Any) -> GuildSettings:
+        invalid = set(updates.keys()) - _SETTINGS_COLUMNS
+        if invalid:
+            raise ValueError(f"Unsupported guild setting(s): {', '.join(sorted(invalid))}")
+        if not updates:
+            return await self.get_settings(guild_id)
+
+        await self.get_settings(guild_id)
+        columns: list[str] = []
+        values: list[Any] = []
+        for key, val in updates.items():
+            columns.append(f"{key} = ?")
+            if key in _BOOL_SETTINGS:
+                values.append(1 if val else 0)
+            else:
+                values.append(val)
+        values.append(guild_id)
+
+        sql = (
+            f"UPDATE guild_settings SET {', '.join(columns)}, "  # noqa: S608
+            "updated_at = CURRENT_TIMESTAMP WHERE guild_id = ?"
+        )
+        async with self._db.lock:
+            await self._db.conn.execute(sql, tuple(values))
+            await self._db.conn.commit()
+        return await self.get_settings(guild_id)
+
+    async def set_now_playing_message(
+        self, guild_id: int, channel_id: int | None, message_id: int | None
+    ) -> None:
+        await self.update_settings(
+            guild_id,
+            now_playing_channel_id=channel_id,
+            now_playing_message_id=message_id,
+        )
+
+
+class PlaylistRepository:
+    """Persistent personal and guild-shared playlists."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def create_playlist(
+        self,
+        guild_id: int,
+        owner_id: int,
+        name: str,
+        *,
+        visibility: str = "private",
+    ) -> PlaylistRecord:
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        if not clean_name:
+            raise ValueError("Playlist name cannot be empty.")
+        if visibility not in {"private", "shared"}:
+            raise ValueError("Visibility must be 'private' or 'shared'.")
+
+        async with self._db.lock:
+            count_cur = await self._db.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM playlists WHERE guild_id = ? AND owner_id = ?",
+                (guild_id, owner_id),
+            )
+            cnt_row = await count_cur.fetchone()
+            if cnt_row and int(cnt_row["cnt"]) >= MAX_PLAYLISTS_PER_USER:
+                raise ValueError(f"Maximum playlists limit ({MAX_PLAYLISTS_PER_USER}) reached.")
+
+            existing_cur = await self._db.conn.execute(
+                """
+                SELECT id FROM playlists
+                WHERE guild_id = ? AND owner_id = ? AND LOWER(name) = LOWER(?)
+                """,
+                (guild_id, owner_id, clean_name),
+            )
+            if await existing_cur.fetchone() is not None:
+                raise ValueError(f"Playlist '{clean_name}' already exists.")
+
+            cur = await self._db.conn.execute(
+                """
+                INSERT INTO playlists (guild_id, owner_id, name, visibility)
+                VALUES (?, ?, ?, ?)
+                """,
+                (guild_id, owner_id, clean_name, visibility),
+            )
+            await self._db.conn.commit()
+            playlist_id = int(cur.lastrowid or 0)
+
+        record = await self.get_playlist_by_id(playlist_id)
+        if record is None:
+            raise RuntimeError("Failed to read created playlist.")
+        return record
+
+    async def get_playlist_by_id(self, playlist_id: int) -> PlaylistRecord | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT p.*, COUNT(pi.id) AS item_count
+                FROM playlists p
+                LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
+                WHERE p.id = ?
+                GROUP BY p.id
+                """,
+                (playlist_id,),
+            )
+            row = await cur.fetchone()
+            return _row_to_playlist(row) if row else None
+
+    async def get_accessible_playlist(
+        self, guild_id: int, user_id: int, name: str
+    ) -> PlaylistRecord | None:
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT p.*, COUNT(pi.id) AS item_count
+                FROM playlists p
+                LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
+                WHERE p.guild_id = ?
+                  AND LOWER(p.name) = LOWER(?)
+                  AND (p.owner_id = ? OR p.visibility = 'shared')
+                GROUP BY p.id
+                ORDER BY CASE WHEN p.owner_id = ? THEN 0 ELSE 1 END
+                LIMIT 1
+                """,
+                (guild_id, clean_name, user_id, user_id),
+            )
+            row = await cur.fetchone()
+            return _row_to_playlist(row) if row else None
+
+    async def list_accessible_playlists(self, guild_id: int, user_id: int) -> list[PlaylistRecord]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT p.*, COUNT(pi.id) AS item_count
+                FROM playlists p
+                LEFT JOIN playlist_items pi ON pi.playlist_id = p.id
+                WHERE p.guild_id = ? AND (p.owner_id = ? OR p.visibility = 'shared')
+                GROUP BY p.id
+                ORDER BY p.updated_at DESC, p.name ASC
+                """,
+                (guild_id, user_id),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_playlist(r) for r in rows]
+
+    async def delete_playlist(self, guild_id: int, owner_id: int, name: str) -> bool:
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                DELETE FROM playlists
+                WHERE guild_id = ? AND owner_id = ? AND LOWER(name) = LOWER(?)
+                """,
+                (guild_id, owner_id, clean_name),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+    async def rename_playlist(
+        self, guild_id: int, owner_id: int, old_name: str, new_name: str
+    ) -> PlaylistRecord:
+        clean_old = _clip(old_name, MAX_PLAYLIST_NAME_LEN)
+        clean_new = _clip(new_name, MAX_PLAYLIST_NAME_LEN)
+        if not clean_new:
+            raise ValueError("New playlist name cannot be empty.")
+
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT id FROM playlists
+                WHERE guild_id = ? AND owner_id = ? AND LOWER(name) = LOWER(?)
+                """,
+                (guild_id, owner_id, clean_old),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise ValueError(f"Playlist '{clean_old}' not found.")
+            playlist_id = int(row["id"])
+
+            dup_cur = await self._db.conn.execute(
+                """
+                SELECT id FROM playlists
+                WHERE guild_id = ? AND owner_id = ? AND LOWER(name) = LOWER(?) AND id != ?
+                """,
+                (guild_id, owner_id, clean_new, playlist_id),
+            )
+            if await dup_cur.fetchone() is not None:
+                raise ValueError(f"Playlist '{clean_new}' already exists.")
+
+            await self._db.conn.execute(
+                """
+                UPDATE playlists
+                SET name = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (clean_new, playlist_id),
+            )
+            await self._db.conn.commit()
+
+        updated = await self.get_playlist_by_id(playlist_id)
+        if updated is None:
+            raise RuntimeError("Renamed playlist missing.")
+        return updated
+
+    async def set_visibility(
+        self, guild_id: int, owner_id: int, name: str, visibility: str
+    ) -> PlaylistRecord:
+        if visibility not in {"private", "shared"}:
+            raise ValueError("Visibility must be 'private' or 'shared'.")
+        clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT id FROM playlists
+                WHERE guild_id = ? AND owner_id = ? AND LOWER(name) = LOWER(?)
+                """,
+                (guild_id, owner_id, clean_name),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                raise ValueError(f"Playlist '{clean_name}' not found.")
+            playlist_id = int(row["id"])
+
+            await self._db.conn.execute(
+                """
+                UPDATE playlists
+                SET visibility = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (visibility, playlist_id),
+            )
+            await self._db.conn.commit()
+
+        updated = await self.get_playlist_by_id(playlist_id)
+        if updated is None:
+            raise RuntimeError("Updated playlist missing.")
+        return updated
+
+    async def get_items(self, playlist_id: int) -> list[PlaylistItemRecord]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT * FROM playlist_items
+                WHERE playlist_id = ?
+                ORDER BY position ASC, id ASC
+                """,
+                (playlist_id,),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_playlist_item(r) for r in rows]
+
+    async def add_items(self, playlist_id: int, added_by: int, tracks: list[TrackInput]) -> int:
+        if not tracks:
+            return 0
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM playlist_items WHERE playlist_id = ?",
+                (playlist_id,),
+            )
+            row = await cur.fetchone()
+            current_count = int(row["cnt"]) if row else 0
+            available = MAX_ITEMS_PER_PLAYLIST - current_count
+            if available <= 0:
+                raise ValueError(f"Playlist has reached the {MAX_ITEMS_PER_PLAYLIST}-track limit.")
+
+            to_add = tracks[:available]
+            try:
+                await self._db.conn.execute("BEGIN")
+                for offset, track in enumerate(to_add, start=1):
+                    await self._db.conn.execute(
+                        """
+                        INSERT INTO playlist_items (
+                            playlist_id, position, title, url, artist,
+                            duration, thumbnail_url, provider, added_by
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            playlist_id,
+                            current_count + offset,
+                            _clip(track.title, MAX_TEXT_LEN) or "Unknown Title",
+                            _clip(track.url, MAX_URL_LEN),
+                            _clip(track.artist, MAX_TEXT_LEN) or "Unknown",
+                            track.duration,
+                            _clip(track.thumbnail_url, MAX_URL_LEN)
+                            if track.thumbnail_url
+                            else None,
+                            _clip(track.provider, 64) or "youtube",
+                            added_by,
+                        ),
+                    )
+                await self._db.conn.execute(
+                    "UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (playlist_id,),
+                )
+                await self._db.conn.commit()
+            except Exception:
+                await self._db.conn.rollback()
+                raise
+            return len(to_add)
+
+    async def remove_item(self, playlist_id: int, position: int) -> PlaylistItemRecord | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM playlist_items WHERE playlist_id = ? AND position = ?",
+                (playlist_id, position),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            removed = _row_to_playlist_item(row)
+            try:
+                await self._db.conn.execute("BEGIN")
+                await self._db.conn.execute(
+                    "DELETE FROM playlist_items WHERE id = ?",
+                    (removed.id,),
+                )
+                await self._db.conn.execute(
+                    """
+                    UPDATE playlist_items
+                    SET position = position - 1
+                    WHERE playlist_id = ? AND position > ?
+                    """,
+                    (playlist_id, position),
+                )
+                await self._db.conn.execute(
+                    "UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (playlist_id,),
+                )
+                await self._db.conn.commit()
+            except Exception:
+                await self._db.conn.rollback()
+                raise
+            return removed
+
+    async def move_item(self, playlist_id: int, from_pos: int, to_pos: int) -> bool:
+        if from_pos == to_pos:
+            return True
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT id FROM playlist_items WHERE playlist_id = ? ORDER BY position ASC",
+                (playlist_id,),
+            )
+            rows = await cur.fetchall()
+            ids = [int(r["id"]) for r in rows]
+            if not (1 <= from_pos <= len(ids) and 1 <= to_pos <= len(ids)):
+                return False
+
+            moved_id = ids.pop(from_pos - 1)
+            ids.insert(to_pos - 1, moved_id)
+            try:
+                await self._db.conn.execute("BEGIN")
+                for idx, item_id in enumerate(ids, start=1):
+                    await self._db.conn.execute(
+                        "UPDATE playlist_items SET position = ? WHERE id = ?",
+                        (idx, item_id),
+                    )
+                await self._db.conn.execute(
+                    "UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (playlist_id,),
+                )
+                await self._db.conn.commit()
+            except Exception:
+                await self._db.conn.rollback()
+                raise
+            return True
+
+
+class FavoritesRepository:
+    """User favorite tracks repository."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def add_favorite(self, user_id: int, track: TrackInput) -> bool:
+        clean_url = _clip(track.url, MAX_URL_LEN)
+        async with self._db.lock:
+            exists_cur = await self._db.conn.execute(
+                "SELECT id FROM favorites WHERE user_id = ? AND url = ?",
+                (user_id, clean_url),
+            )
+            if await exists_cur.fetchone() is not None:
+                return False
+
+            cnt_cur = await self._db.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM favorites WHERE user_id = ?",
+                (user_id,),
+            )
+            cnt_row = await cnt_cur.fetchone()
+            if cnt_row and int(cnt_row["cnt"]) >= MAX_FAVORITES_PER_USER:
+                raise ValueError(f"Maximum favorites limit ({MAX_FAVORITES_PER_USER}) reached.")
+
+            await self._db.conn.execute(
+                """
+                INSERT INTO favorites (user_id, title, url, artist, duration, thumbnail_url, provider)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    _clip(track.title, MAX_TEXT_LEN) or "Unknown Title",
+                    clean_url,
+                    _clip(track.artist, MAX_TEXT_LEN) or "Unknown",
+                    track.duration,
+                    _clip(track.thumbnail_url, MAX_URL_LEN) if track.thumbnail_url else None,
+                    _clip(track.provider, 64) or "youtube",
+                ),
+            )
+            await self._db.conn.commit()
+            return True
+
+    async def remove_favorite(self, user_id: int, url: str) -> bool:
+        clean_url = _clip(url, MAX_URL_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM favorites WHERE user_id = ? AND url = ?",
+                (user_id, clean_url),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+    async def remove_favorite_by_index(self, user_id: int, index: int) -> FavoriteRecord | None:
+        favorites = await self.list_favorites(user_id, limit=MAX_FAVORITES_PER_USER)
+        if not (1 <= index <= len(favorites)):
+            return None
+        target = favorites[index - 1]
+        async with self._db.lock:
+            await self._db.conn.execute("DELETE FROM favorites WHERE id = ?", (target.id,))
+            await self._db.conn.commit()
+        return target
+
+    async def is_favorite(self, user_id: int, url: str) -> bool:
+        clean_url = _clip(url, MAX_URL_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT 1 FROM favorites WHERE user_id = ? AND url = ? LIMIT 1",
+                (user_id, clean_url),
+            )
+            return await cur.fetchone() is not None
+
+    async def list_favorites(self, user_id: int, *, limit: int = 50) -> list[FavoriteRecord]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT * FROM favorites
+                WHERE user_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (user_id, limit),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_favorite(r) for r in rows]
+
+
+class HistoryRepository:
+    """Playback history and listening analytics repository."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def record_play(
+        self,
+        *,
+        guild_id: int,
+        user_id: int,
+        track_key: str,
+        title: str,
+        url: str,
+        artist: str,
+        duration: int | None,
+        provider: str,
+    ) -> None:
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO play_history (
+                    guild_id, user_id, track_key, title, url, artist, duration, provider
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    guild_id,
+                    user_id,
+                    _clip(track_key, MAX_URL_LEN),
+                    _clip(title, MAX_TEXT_LEN) or "Unknown Title",
+                    _clip(url, MAX_URL_LEN),
+                    _clip(artist, MAX_TEXT_LEN) or "Unknown",
+                    duration,
+                    _clip(provider, 64) or "youtube",
+                ),
+            )
+            await self._db.conn.commit()
+
+    async def get_guild_history(self, guild_id: int, *, limit: int = 25) -> list[HistoryRecord]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT * FROM play_history
+                WHERE guild_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (guild_id, limit),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_history(r) for r in rows]
+
+    async def get_user_history(
+        self, user_id: int, *, guild_id: int | None = None, limit: int = 25
+    ) -> list[HistoryRecord]:
+        async with self._db.lock:
+            if guild_id is not None:
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT * FROM play_history
+                    WHERE user_id = ? AND guild_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (user_id, guild_id, limit),
+                )
+            else:
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT * FROM play_history
+                    WHERE user_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (user_id, limit),
+                )
+            rows = await cur.fetchall()
+            return [_row_to_history(r) for r in rows]
+
+    async def get_recent_track_urls(self, guild_id: int, *, limit: int = 25) -> set[str]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT url FROM play_history
+                WHERE guild_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (guild_id, limit),
+            )
+            rows = await cur.fetchall()
+            return {str(r["url"]) for r in rows}
+
+    async def get_guild_stats(self, guild_id: int, *, top_n: int = 5) -> AnalyticsSummary:
+        return await self._get_stats("guild_id = ?", (guild_id,), top_n=top_n)
+
+    async def get_user_stats(
+        self, user_id: int, *, guild_id: int | None = None, top_n: int = 5
+    ) -> AnalyticsSummary:
+        if guild_id is not None:
+            return await self._get_stats(
+                "user_id = ? AND guild_id = ?", (user_id, guild_id), top_n=top_n
+            )
+        return await self._get_stats("user_id = ?", (user_id,), top_n=top_n)
+
+    async def _get_stats(
+        self, where_clause: str, params: tuple[Any, ...], *, top_n: int
+    ) -> AnalyticsSummary:
+        async with self._db.lock:
+            totals_cur = await self._db.conn.execute(
+                f"""
+                SELECT COUNT(*) AS total_plays,
+                       COALESCE(SUM(COALESCE(duration, 0)), 0) AS total_duration
+                FROM play_history
+                WHERE {where_clause}
+                """,  # noqa: S608
+                params,
+            )
+            totals = await totals_cur.fetchone()
+
+            tracks_cur = await self._db.conn.execute(
+                f"""
+                SELECT title, COUNT(*) AS cnt
+                FROM play_history
+                WHERE {where_clause}
+                GROUP BY track_key
+                ORDER BY cnt DESC, MAX(id) DESC
+                LIMIT ?
+                """,  # noqa: S608
+                (*params, top_n),
+            )
+            track_rows = await tracks_cur.fetchall()
+
+            artists_cur = await self._db.conn.execute(
+                f"""
+                SELECT artist, COUNT(*) AS cnt
+                FROM play_history
+                WHERE {where_clause} AND artist != '' AND artist != 'Unknown'
+                GROUP BY LOWER(artist)
+                ORDER BY cnt DESC, MAX(id) DESC
+                LIMIT ?
+                """,  # noqa: S608
+                (*params, top_n),
+            )
+            artist_rows = await artists_cur.fetchall()
+
+        return AnalyticsSummary(
+            total_plays=int(totals["total_plays"]) if totals else 0,
+            total_duration_seconds=int(totals["total_duration"]) if totals else 0,
+            top_tracks=[
+                RankedEntry(label=str(r["title"]), count=int(r["cnt"])) for r in track_rows
+            ],
+            top_artists=[
+                RankedEntry(label=str(r["artist"]), count=int(r["cnt"])) for r in artist_rows
+            ],
+        )
+
+
+class FilterPresetRepository:
+    """User-saved custom FFmpeg filter presets."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def save_preset(
+        self,
+        *,
+        user_id: int,
+        name: str,
+        filter_key: str,
+        speed: float,
+        pitch: float,
+        bass: float,
+        treble: float,
+        loudnorm: bool,
+    ) -> FilterPresetRecord:
+        clean_name = _clip(name, MAX_PRESET_NAME_LEN)
+        if not clean_name:
+            raise ValueError("Preset name cannot be empty.")
+
+        async with self._db.lock:
+            existing_cur = await self._db.conn.execute(
+                "SELECT id FROM filter_presets WHERE user_id = ? AND LOWER(name) = LOWER(?)",
+                (user_id, clean_name),
+            )
+            existing = await existing_cur.fetchone()
+            if existing is None:
+                cnt_cur = await self._db.conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM filter_presets WHERE user_id = ?",
+                    (user_id,),
+                )
+                cnt_row = await cnt_cur.fetchone()
+                if cnt_row and int(cnt_row["cnt"]) >= MAX_FILTER_PRESETS_PER_USER:
+                    raise ValueError(
+                        f"Maximum filter presets limit ({MAX_FILTER_PRESETS_PER_USER}) reached."
+                    )
+                await self._db.conn.execute(
+                    """
+                    INSERT INTO filter_presets (
+                        user_id, name, filter_key, speed, pitch, bass, treble, loudnorm
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        clean_name,
+                        filter_key,
+                        speed,
+                        pitch,
+                        bass,
+                        treble,
+                        1 if loudnorm else 0,
+                    ),
+                )
+            else:
+                await self._db.conn.execute(
+                    """
+                    UPDATE filter_presets
+                    SET filter_key = ?, speed = ?, pitch = ?, bass = ?, treble = ?, loudnorm = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        filter_key,
+                        speed,
+                        pitch,
+                        bass,
+                        treble,
+                        1 if loudnorm else 0,
+                        int(existing["id"]),
+                    ),
+                )
+            await self._db.conn.commit()
+
+        saved = await self.get_preset(user_id, clean_name)
+        if saved is None:
+            raise RuntimeError("Saved filter preset missing.")
+        return saved
+
+    async def get_preset(self, user_id: int, name: str) -> FilterPresetRecord | None:
+        clean_name = _clip(name, MAX_PRESET_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT * FROM filter_presets
+                WHERE user_id = ? AND LOWER(name) = LOWER(?)
+                LIMIT 1
+                """,
+                (user_id, clean_name),
+            )
+            row = await cur.fetchone()
+            return _row_to_filter_preset(row) if row else None
+
+    async def list_presets(self, user_id: int) -> list[FilterPresetRecord]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM filter_presets WHERE user_id = ? ORDER BY name ASC",
+                (user_id,),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_filter_preset(r) for r in rows]
+
+    async def delete_preset(self, user_id: int, name: str) -> bool:
+        clean_name = _clip(name, MAX_PRESET_NAME_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM filter_presets WHERE user_id = ? AND LOWER(name) = LOWER(?)",
+                (user_id, clean_name),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
+def _row_to_playlist(row: Any) -> PlaylistRecord:
+    return PlaylistRecord(
+        id=int(row["id"]),
+        guild_id=int(row["guild_id"]),
+        owner_id=int(row["owner_id"]),
+        name=str(row["name"]),
+        visibility=str(row["visibility"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+        item_count=int(row["item_count"]) if "item_count" in row else 0,
+    )
+
+
+def _row_to_playlist_item(row: Any) -> PlaylistItemRecord:
+    return PlaylistItemRecord(
+        id=int(row["id"]),
+        playlist_id=int(row["playlist_id"]),
+        position=int(row["position"]),
+        title=str(row["title"]),
+        url=str(row["url"]),
+        artist=str(row["artist"]),
+        duration=int(row["duration"]) if row["duration"] is not None else None,
+        thumbnail_url=str(row["thumbnail_url"]) if row["thumbnail_url"] is not None else None,
+        provider=str(row["provider"]),
+        added_by=int(row["added_by"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_favorite(row: Any) -> FavoriteRecord:
+    return FavoriteRecord(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        title=str(row["title"]),
+        url=str(row["url"]),
+        artist=str(row["artist"]),
+        duration=int(row["duration"]) if row["duration"] is not None else None,
+        thumbnail_url=str(row["thumbnail_url"]) if row["thumbnail_url"] is not None else None,
+        provider=str(row["provider"]),
+        created_at=str(row["created_at"]),
+    )
+
+
+def _row_to_history(row: Any) -> HistoryRecord:
+    return HistoryRecord(
+        id=int(row["id"]),
+        guild_id=int(row["guild_id"]),
+        user_id=int(row["user_id"]),
+        track_key=str(row["track_key"]),
+        title=str(row["title"]),
+        url=str(row["url"]),
+        artist=str(row["artist"]),
+        duration=int(row["duration"]) if row["duration"] is not None else None,
+        provider=str(row["provider"]),
+        played_at=str(row["played_at"]),
+    )
+
+
+def _row_to_filter_preset(row: Any) -> FilterPresetRecord:
+    return FilterPresetRecord(
+        id=int(row["id"]),
+        user_id=int(row["user_id"]),
+        name=str(row["name"]),
+        filter_key=str(row["filter_key"]),
+        speed=float(row["speed"]),
+        pitch=float(row["pitch"]),
+        bass=float(row["bass"]),
+        treble=float(row["treble"]),
+        loudnorm=bool(row["loudnorm"]),
+        created_at=str(row["created_at"]),
+    )
