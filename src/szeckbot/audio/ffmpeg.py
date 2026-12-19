@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import queue
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
+_PCM_BUFFER_FRAMES = 50  # 1.0s of 20ms 48kHz stereo s16le frames (~192 KB)
 
 
 def _pcm_frame_peak(frame: bytes) -> int:
@@ -166,7 +168,7 @@ def build_ffmpeg_options(
 
 
 class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
-    """FFmpegPCMAudio wrapper guaranteeing explicit cleanup, global cap, and stderr capture."""
+    """FFmpegPCMAudio wrapper with read-ahead buffering, EOF-safe stderr reader, and cleanup."""
 
     def __init__(
         self,
@@ -175,14 +177,18 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         before_options: str = "",
         options: str = "-vn",
         executable: str = "ffmpeg",
+        buffer_frames: int = _PCM_BUFFER_FRAMES,
     ) -> None:
         self._stderr_buffer = _StderrRingBuffer(maxlen=12)
         self._stderr_tail = self._stderr_buffer.lines
-        self._stderr_thread: threading.Thread | None = None
         self._slot_held = False
         self._pcm_frames_read = 0
         self._pcm_peak_seen = 0
         self._pcm_check_done = False
+        self._pcm_queue: queue.Queue[bytes] = queue.Queue(maxsize=max(1, int(buffer_frames)))
+        self._pcm_stop = threading.Event()
+        self._pcm_eof = False
+        self._pcm_reader_thread: threading.Thread | None = None
         _acquire_ffmpeg_slot()
         self._slot_held = True
         resolved_executable = (
@@ -197,14 +203,117 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 options=options,
                 stderr=cast(Any, self._stderr_buffer),
             )
+            proc: Any = getattr(self, "_process", None)
+            pid = getattr(proc, "pid", "unknown") if proc else "unknown"
+            self._pcm_reader_thread = threading.Thread(
+                target=self._pcm_reader_loop,
+                daemon=True,
+                name=f"ffmpeg-pcm-reader:pid-{pid}",
+            )
+            self._pcm_reader_thread.start()
         except Exception:
+            self._stop_pcm_signal()
             if self._slot_held:
                 self._slot_held = False
                 _release_ffmpeg_slot()
             raise
 
+    def _pipe_reader(self, dest: Any) -> None:
+        """Read FFmpeg stderr without busy-looping on EOF (works around discord.py bug)."""
+        while not getattr(self, "_stopped", False):
+            proc: Any = getattr(self, "_process", None)
+            stderr: Any = getattr(self, "_stderr", None)
+            if not proc or stderr is None:
+                return
+            try:
+                read_fn = getattr(stderr, "read1", stderr.read)
+                data: bytes = read_fn(self.BLOCKSIZE)
+            except Exception:
+                logger.debug("FFmpeg stderr read error for %s", self, exc_info=True)
+                return
+            if not data:
+                return
+            try:
+                dest.write(data)
+            except Exception:
+                logger.debug("FFmpeg stderr write error for %s", self, exc_info=True)
+                with contextlib.suppress(Exception):
+                    stderr.close()
+                return
+
+    def _enqueue_pcm(self, item: bytes) -> bool:
+        """Put a PCM frame (or EOF sentinel) into the bounded queue without deadlocking stop."""
+        while not self._pcm_stop.is_set():
+            try:
+                self._pcm_queue.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _pcm_reader_loop(self) -> None:
+        """Continuously drain FFmpeg stdout into a bounded jitter buffer off the voice thread."""
+        frame_size = discord.opus.Encoder.FRAME_SIZE
+        stdout: Any = getattr(self, "_stdout", None)
+        try:
+            while not self._pcm_stop.is_set() and stdout:
+                try:
+                    data = stdout.read(frame_size)
+                except Exception:
+                    if not self._pcm_stop.is_set():
+                        logger.debug("FFmpeg stdout read error for %s", self, exc_info=True)
+                    break
+                if len(data) != frame_size:
+                    with contextlib.suppress(Exception):
+                        self._check_process_returncode()
+                    break
+                if not self._enqueue_pcm(data):
+                    break
+        finally:
+            if not self._pcm_stop.is_set():
+                self._enqueue_pcm(b"")
+
+    def _stop_pcm_signal(self) -> None:
+        """Signal the PCM reader to exit and wake any thread blocked on the queue."""
+        stop_event: Any = getattr(self, "_pcm_stop", None)
+        if stop_event is not None:
+            stop_event.set()
+        pcm_queue: Any = getattr(self, "_pcm_queue", None)
+        if pcm_queue is None:
+            return
+        while True:
+            try:
+                pcm_queue.get_nowait()
+            except queue.Empty:
+                break
+        with contextlib.suppress(queue.Full):
+            pcm_queue.put_nowait(b"")
+
+    def _read_buffered_frame(self) -> bytes:
+        if self._pcm_eof or self._pcm_stop.is_set():
+            return b""
+        while not self._pcm_stop.is_set():
+            try:
+                frame = self._pcm_queue.get(timeout=0.1)
+            except queue.Empty:
+                reader = self._pcm_reader_thread
+                if reader is None or not reader.is_alive():
+                    try:
+                        frame = self._pcm_queue.get_nowait()
+                    except queue.Empty:
+                        self._pcm_eof = True
+                        return b""
+                else:
+                    continue
+            if not frame:
+                self._pcm_eof = True
+                return b""
+            return frame
+        self._pcm_eof = True
+        return b""
+
     def read(self) -> bytes:
-        frame = super().read()
+        frame = self._read_buffered_frame()
         if not self._pcm_check_done:
             if not frame:
                 self._pcm_check_done = True
@@ -251,7 +360,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
     @property
     def returncode(self) -> int | None:
         proc: Any = getattr(self, "_process", None)
-        if proc is None:
+        if not proc:
             return None
         return cast(int | None, proc.poll())
 
@@ -259,10 +368,19 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
     def stderr_summary(self) -> str:
         return self._stderr_buffer.summary()
 
+    def _join_reader_threads(self) -> None:
+        current = threading.current_thread()
+        for attr in ("_pcm_reader_thread", "_pipe_reader_thread"):
+            reader: Any = getattr(self, attr, None)
+            if reader is not None and reader.is_alive() and reader is not current:
+                with contextlib.suppress(RuntimeError):
+                    reader.join(timeout=0.3)
+
     def terminate_process(self) -> None:
         try:
+            self._stop_pcm_signal()
             proc: Any = getattr(self, "_process", None)
-            if proc is not None and proc.poll() is None:
+            if proc and proc.poll() is None:
                 try:
                     proc.terminate()
                     proc.wait(timeout=1.0)
@@ -274,20 +392,19 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                         logger.debug("Wait after FFmpeg kill failed: %s", wait_exc)
                 except Exception as exc:
                     logger.debug("Error terminating FFmpeg process: %s", exc)
-            reader: Any = getattr(self, "_pipe_reader_thread", None)
-            if reader is not None and reader.is_alive() and reader is not threading.current_thread():
-                with contextlib.suppress(RuntimeError):
-                    reader.join(timeout=0.3)
+            self._join_reader_threads()
             self.cleanup()
         finally:
-            if self._slot_held:
+            if getattr(self, "_slot_held", False):
                 self._slot_held = False
                 _release_ffmpeg_slot()
 
     def cleanup(self) -> None:
         try:
+            self._stop_pcm_signal()
             super().cleanup()
+            self._join_reader_threads()
         finally:
-            if self._slot_held:
+            if getattr(self, "_slot_held", False):
                 self._slot_held = False
                 _release_ffmpeg_slot()

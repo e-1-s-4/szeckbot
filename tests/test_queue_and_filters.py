@@ -222,3 +222,65 @@ def test_stderr_ring_buffer_and_pcm_peak() -> None:
     assert _pcm_frame_peak(tone_frame) == 12345
     assert _pcm_frame_peak(b"") == 0
 
+
+def test_managed_ffmpeg_pipe_reader_exits_on_eof() -> None:
+    import io
+
+    import discord
+
+    from szeckbot.audio.ffmpeg import ManagedFFmpegAudio, _StderrRingBuffer
+
+    audio = ManagedFFmpegAudio.__new__(ManagedFFmpegAudio)
+    audio._stopped = False
+    audio._process = object()
+    audio._stderr = io.BytesIO(b"warning line\n")
+    buf = _StderrRingBuffer(maxlen=4)
+
+    # Would loop forever on discord.py's stock _pipe_reader because read() returns b"" on EOF.
+    audio._pipe_reader(buf)
+    audio._process = discord.utils.MISSING
+    assert list(buf.lines) == ["warning line"]
+
+
+def test_managed_ffmpeg_read_ahead_buffers_and_cleans_up() -> None:
+    import shutil
+    import time
+
+    from szeckbot.audio.ffmpeg import ManagedFFmpegAudio, active_ffmpeg_count
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+
+    before = active_ffmpeg_count()
+    src = ManagedFFmpegAudio(
+        "sine=frequency=440:duration=0.4",
+        before_options="-f lavfi",
+        buffer_frames=30,
+    )
+    try:
+        # Give the background PCM reader a moment to fill the read-ahead buffer.
+        deadline = time.monotonic() + 2.0
+        while src._pcm_queue.qsize() < 10 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert src._pcm_queue.qsize() >= 10
+
+        frames = 0
+        while True:
+            frame = src.read()
+            if not frame:
+                break
+            assert len(frame) == 3840
+            frames += 1
+
+        assert frames >= 15
+        read_count, peak = src.pcm_stats
+        assert read_count >= 1
+        assert peak > 1000
+    finally:
+        src.terminate_process()
+        # Second call must be safe after self._process becomes discord.utils.MISSING.
+        src.terminate_process()
+
+    assert active_ffmpeg_count() == before
+    assert src._pcm_reader_thread is not None and not src._pcm_reader_thread.is_alive()
+    assert src._pipe_reader_thread is None or not src._pipe_reader_thread.is_alive()

@@ -15,7 +15,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install system dependencies (FFmpeg & libopus)
         run: |
@@ -28,12 +28,16 @@ jobs:
           deno-version: ">=2.3.0"
 
       - name: Setup uv & Python ${{ matrix.python-version }}
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
+          enable-cache: false
 
       - name: Install Szeckbot with dev dependencies
-        run: uv pip install --system -e ".[dev]"
+        run: |
+          uv venv --python ${{ matrix.python-version }} .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Preflight diagnostic check
         run: szeckbot --check
@@ -57,25 +61,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: "22"
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Lint Next.js app
         run: npm run lint
 
       - name: Run TypeScript unit tests
-        run: npx --yes tsx --test lib/*.test.ts
+        run: npm test
 
       - name: Production build check
         run: npm run build
 
       - name: Security audit (runtime dependencies)
-        run: npm audit --omit=dev --audit-level=high
-
+        run: bun audit --prod --audit-level=high
