@@ -96,6 +96,10 @@ class BotConfig:
     dj_llm_model: str = ""
     audio_backend: str = "ffmpeg"
     lavalink_nodes: tuple[str, ...] = ()
+    lavalink_client_name: str = ""
+    lavalink_resume_timeout: int = 60
+    lavalink_retry_amount: int = 3
+    lavalink_search_prefix: str = "ytsearch:"
     alert_webhook_url: str = ""
     ytdlp_cookies_file: str = ""
     ytdlp_cookies_from_browser: str = ""
@@ -172,9 +176,30 @@ class BotConfig:
         dj_llm_api_key = os.getenv("SZECKBOT_DJ_LLM_API_KEY", "").strip()
         dj_llm_model = os.getenv("SZECKBOT_DJ_LLM_MODEL", "").strip()
         audio_backend_raw = os.getenv("SZECKBOT_AUDIO_BACKEND", "ffmpeg").strip().lower()
-        audio_backend = audio_backend_raw if audio_backend_raw in {"ffmpeg", "lavalink"} else "ffmpeg"
+        audio_backend = (
+            audio_backend_raw if audio_backend_raw in {"ffmpeg", "lavalink", "auto"} else "ffmpeg"
+        )
         raw_nodes = os.getenv("SZECKBOT_LAVALINK_NODES", "").strip()
-        lavalink_nodes = tuple(n.strip() for n in raw_nodes.split(",") if n.strip())
+        if raw_nodes.startswith("["):
+            lavalink_nodes = (raw_nodes,)
+        else:
+            lavalink_nodes = tuple(n.strip() for n in raw_nodes.split(",") if n.strip())
+        lavalink_client_name = os.getenv("SZECKBOT_LAVALINK_CLIENT_NAME", "").strip()
+        lavalink_resume_timeout = _parse_clamped_int(
+            os.getenv("SZECKBOT_LAVALINK_RESUME_TIMEOUT"),
+            60,
+            minimum=0,
+            maximum=3600,
+        )
+        lavalink_retry_amount = _parse_clamped_int(
+            os.getenv("SZECKBOT_LAVALINK_RETRY_AMOUNT"),
+            3,
+            minimum=1,
+            maximum=10,
+        )
+        lavalink_search_prefix = os.getenv("SZECKBOT_LAVALINK_SEARCH_PREFIX", "ytsearch:").strip() or "ytsearch:"
+        if not lavalink_search_prefix.endswith(":"):
+            lavalink_search_prefix += ":"
         alert_webhook_url = os.getenv("SZECKBOT_ALERT_WEBHOOK_URL", "").strip()
         ytdlp_cookies_file = os.getenv("SZECKBOT_YTDLP_COOKIES_FILE", "").strip()
         ytdlp_cookies_from_browser = os.getenv("SZECKBOT_YTDLP_COOKIES_FROM_BROWSER", "").strip().lower()
@@ -213,6 +238,10 @@ class BotConfig:
             dj_llm_model=dj_llm_model,
             audio_backend=audio_backend,
             lavalink_nodes=lavalink_nodes,
+            lavalink_client_name=lavalink_client_name,
+            lavalink_resume_timeout=lavalink_resume_timeout,
+            lavalink_retry_amount=lavalink_retry_amount,
+            lavalink_search_prefix=lavalink_search_prefix,
             alert_webhook_url=alert_webhook_url,
             ytdlp_cookies_file=ytdlp_cookies_file,
             ytdlp_cookies_from_browser=ytdlp_cookies_from_browser,

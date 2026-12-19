@@ -215,12 +215,34 @@ class ApiRouter:
         app.router.add_delete("/api/filter-presets/{name}", self.filter_presets_delete)
 
         app.router.add_get("/api/sources", self.sources_list)
+        app.router.add_get("/api/lavalink", self.lavalink_status)
         app.router.add_get("/api/guilds/{guild_id}/settings", self.settings_get)
         app.router.add_patch("/api/guilds/{guild_id}/settings", self.settings_patch)
 
     async def sources_list(self, request: web.Request) -> web.Response:
         _ = self._require_session(request)
         return web.json_response({"sources": self.bot.provider_registry.health_snapshot()})
+
+    async def lavalink_status(self, request: web.Request) -> web.Response:
+        _ = self._require_session(request)
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None:
+            return web.json_response(
+                {
+                    "audioBackend": self.bot.config.audio_backend,
+                    "configured": False,
+                    "available": False,
+                    "healthy": False,
+                    "detail": "Lavalink manager not initialized.",
+                    "nodeCount": 0,
+                    "healthyNodes": 0,
+                    "failoverEvents": 0,
+                    "nodes": [],
+                }
+            )
+        payload = ll.snapshot()
+        payload["audioBackend"] = self.bot.config.audio_backend
+        return web.json_response(payload)
 
     def _check_limit(self, key: str, *, limit: int, window: float) -> None:
         allowed, retry = self.sessions.rate_limiter.check(key, limit=limit, window_seconds=window)
@@ -258,11 +280,17 @@ class ApiRouter:
         return f"{self.bot.config.public_url}/api/bot/auth/callback"
 
     async def health(self, request: web.Request) -> web.Response:
+        ll = getattr(self.bot, "lavalink", None)
+        ll_ready = bool(ll is not None and getattr(ll, "available", False))
+        ll_nodes = len(getattr(ll, "specs", ()) or ()) if ll is not None else 0
         return web.json_response(
             {
                 "ok": True,
                 "version": self.bot.config.version,
                 "botReady": self.bot.is_ready(),
+                "audioBackend": self.bot.config.audio_backend,
+                "lavalinkReady": ll_ready,
+                "lavalinkNodes": ll_nodes,
             }
         )
 

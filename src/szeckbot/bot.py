@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.ffmpeg import set_ffmpeg_cap
+from szeckbot.audio.lavalink import LavalinkManager
 from szeckbot.audio.manager import PlayerManager
 from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.config import BotConfig
@@ -109,6 +110,15 @@ class Szeckbot(commands.AutoShardedBot):
         self.players = PlayerManager(self)
         self.orchestrator = BotOrchestrator(self, worker_tokens=config.worker_tokens)
         self.provider_registry = ProviderRegistry(breakers=self.breakers)
+        self.lavalink = LavalinkManager(
+            config.lavalink_nodes,
+            client_name=config.lavalink_client_name,
+            resume_timeout=config.lavalink_resume_timeout,
+            retry_amount=config.lavalink_retry_amount,
+            search_prefix=config.lavalink_search_prefix,
+        )
+        self.lavalink.add_event_listener(self._handle_lavalink_event)
+        self._lavalink_started = False
 
         self._http_session: aiohttp.ClientSession | None = None
         self.ytdlp_provider = YtDlpProvider(
@@ -150,8 +160,38 @@ class Szeckbot(commands.AutoShardedBot):
                 http_session=self.http_session,
                 radio=self.radio_provider,
                 registry=self.provider_registry,
+                lavalink=self.lavalink,
+                audio_backend=self.config.audio_backend,
             )
         return self._media_resolver
+
+    async def _handle_lavalink_event(
+        self, event_type: str, guild_id: int, payload: dict[str, Any]
+    ) -> None:
+        player = self.players.get(guild_id)
+        if getattr(player, "active_backend", "ffmpeg") != "lavalink":
+            return
+        if event_type == "TrackEndEvent":
+            reason = str(payload.get("reason") or "").lower()
+            if reason in {"replaced", "stopped"}:
+                return
+            had_error = reason in {"loadfailed", "load_failed"}
+            self.schedule_track_end(guild_id, player._generation, had_error)
+        elif event_type == "TrackExceptionEvent":
+            exc_info = payload.get("exception") if isinstance(payload.get("exception"), dict) else {}
+            logger.warning(
+                "Lavalink TrackExceptionEvent in guild %s: %s",
+                guild_id,
+                exc_info.get("message") or payload,
+            )
+            self.schedule_track_end(guild_id, player._generation, True)
+        elif event_type == "TrackStuckEvent":
+            logger.warning(
+                "Lavalink TrackStuckEvent in guild %s (thresholdMs=%s)",
+                guild_id,
+                payload.get("thresholdMs"),
+            )
+            self.schedule_track_end(guild_id, player._generation, True)
 
     def track_task(
         self, coro: Coroutine[Any, Any, Any], *, name: str | None = None
@@ -248,6 +288,14 @@ class Szeckbot(commands.AutoShardedBot):
 
     async def on_ready(self) -> None:
         logger.info("Connected to Discord as %s across %d guild(s)", self.user, len(self.guilds))
+        if (
+            not self._lavalink_started
+            and self.user is not None
+            and self.config.audio_backend in {"lavalink", "auto"}
+            and self.lavalink.configured
+        ):
+            self._lavalink_started = True
+            self.track_task(self.lavalink.start(self.user.id), name="szeckbot:lavalink_start")
         await self.change_presence(
             activity=discord.Activity(
                 type=discord.ActivityType.listening,
@@ -464,6 +512,8 @@ class Szeckbot(commands.AutoShardedBot):
             await self._persist_active_sessions()
         with contextlib.suppress(Exception):
             await self.players.shutdown_all()
+        with contextlib.suppress(Exception):
+            await self.lavalink.close()
         with contextlib.suppress(Exception):
             await self.orchestrator.close_workers()
         with contextlib.suppress(Exception):

@@ -28,27 +28,43 @@ try:
         FFmpegAudioBackend,
         build_lavalink_voice_state_payload,
         map_filter_to_lavalink,
+        normalize_lavalink_query,
         parse_lavalink_nodes,
         select_backend_for_profile,
     )
     from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile
+    from szeckbot.audio.lavalink import (
+        LavalinkManager,
+        LavalinkNodeStats,
+        parse_lavalink_load_response,
+    )
 except ModuleNotFoundError:
     # Allow running pure-contract tests in environments without discord.py installed
     pkg_root = types.ModuleType("szeckbot")
     pkg_root.__path__ = [str(SRC_DIR / "szeckbot")]
+    pkg_root.__version__ = "2.0.0"  # type: ignore[attr-defined]
     pkg_audio = types.ModuleType("szeckbot.audio")
     pkg_audio.__path__ = [str(SRC_DIR / "szeckbot" / "audio")]
+    pkg_providers = types.ModuleType("szeckbot.providers")
+    pkg_providers.__path__ = [str(SRC_DIR / "szeckbot" / "providers")]
     sys.modules.setdefault("szeckbot", pkg_root)
     sys.modules.setdefault("szeckbot.audio", pkg_audio)
+    sys.modules.setdefault("szeckbot.providers", pkg_providers)
+    _models_mod = _load_module("szeckbot.providers.models", SRC_DIR / "szeckbot" / "providers" / "models.py")
     _filters_mod = _load_module("szeckbot.audio.filters", SRC_DIR / "szeckbot" / "audio" / "filters.py")
     _backend_mod = _load_module("szeckbot.audio.backend", SRC_DIR / "szeckbot" / "audio" / "backend.py")
+    _lavalink_mod = _load_module("szeckbot.audio.lavalink", SRC_DIR / "szeckbot" / "audio" / "lavalink.py")
     FFmpegAudioBackend = _backend_mod.FFmpegAudioBackend
     build_lavalink_voice_state_payload = _backend_mod.build_lavalink_voice_state_payload
     map_filter_to_lavalink = _backend_mod.map_filter_to_lavalink
+    normalize_lavalink_query = _backend_mod.normalize_lavalink_query
     parse_lavalink_nodes = _backend_mod.parse_lavalink_nodes
     select_backend_for_profile = _backend_mod.select_backend_for_profile
     FILTER_PRESETS = _filters_mod.FILTER_PRESETS
     FilterProfile = _filters_mod.FilterProfile
+    LavalinkManager = _lavalink_mod.LavalinkManager
+    LavalinkNodeStats = _lavalink_mod.LavalinkNodeStats
+    parse_lavalink_load_response = _lavalink_mod.parse_lavalink_load_response
 
 
 class TestAudioBackendContracts(unittest.TestCase):
@@ -57,14 +73,56 @@ class TestAudioBackendContracts(unittest.TestCase):
             [
                 "http://lavalink-a:2333:supersecret",
                 "https://node.internal:443:pass:with:colons",
+                "ws://stream-node:2333:wssecret",
+                "wss://secure-node.example:securepass",
+                "http://[::1]:2333:ipv6pass",
                 "malformed-entry",
                 "http://missing-port:abc:secret",
             ]
         )
-        self.assertEqual(len(nodes), 2)
+        self.assertEqual(len(nodes), 5)
         self.assertEqual(nodes[0].uri, "http://lavalink-a:2333")
+        self.assertEqual(nodes[0].ws_uri, "ws://lavalink-a:2333/v4/websocket")
         self.assertEqual(nodes[0].password, "supersecret")
         self.assertEqual(nodes[1].password, "pass:with:colons")
+        self.assertEqual(nodes[2].uri, "http://stream-node:2333")
+        self.assertEqual(nodes[2].password, "wssecret")
+        self.assertEqual(nodes[3].uri, "https://secure-node.example:443")
+        self.assertEqual(nodes[3].ws_uri, "wss://secure-node.example:443/v4/websocket")
+        self.assertEqual(nodes[4].uri, "http://[::1]:2333")
+        self.assertEqual(nodes[4].password, "ipv6pass")
+
+    def test_parse_lavalink_nodes_json_array(self) -> None:
+        raw = (
+            '[{"name":"eu-1","uri":"wss://eu1.example:443","password":"secret"},'
+            '{"name":"local","host":"127.0.0.1","port":2333,"password":"pw","secure":false}]'
+        )
+        nodes = parse_lavalink_nodes(raw)
+        self.assertEqual(len(nodes), 2)
+        self.assertEqual(nodes[0].name, "eu-1")
+        self.assertEqual(nodes[0].uri, "https://eu1.example:443")
+        self.assertTrue(nodes[0].secure)
+        self.assertEqual(nodes[1].name, "local")
+        self.assertEqual(nodes[1].uri, "http://127.0.0.1:2333")
+        self.assertFalse(nodes[1].secure)
+
+    def test_normalize_lavalink_query(self) -> None:
+        self.assertEqual(
+            normalize_lavalink_query("https://www.youtube.com/watch?v=abc"),
+            "https://www.youtube.com/watch?v=abc",
+        )
+        self.assertEqual(
+            normalize_lavalink_query("daft punk around the world"),
+            "ytsearch:daft punk around the world",
+        )
+        self.assertEqual(
+            normalize_lavalink_query("daft punk", default_source="soundcloud"),
+            "scsearch:daft punk",
+        )
+        self.assertEqual(
+            normalize_lavalink_query("spsearch:midnight city"),
+            "spsearch:midnight city",
+        )
 
     def test_voice_state_payload_includes_dave_channel_id(self) -> None:
         payload = build_lavalink_voice_state_payload(
@@ -91,7 +149,21 @@ class TestAudioBackendContracts(unittest.TestCase):
             )
 
     def test_mappable_filters_stay_on_lavalink(self) -> None:
-        for preset in ("off", "bassboost", "nightcore", "vaporwave", "8d", "karaoke", "soft"):
+        for preset in (
+            "off",
+            "bassboost",
+            "bassboost_high",
+            "nightcore",
+            "vaporwave",
+            "daycore",
+            "chipmunk",
+            "8d",
+            "tremolo",
+            "vibrato",
+            "party",
+            "karaoke",
+            "soft",
+        ):
             decision = map_filter_to_lavalink(FILTER_PRESETS[preset])
             self.assertEqual(decision.target_backend, "lavalink", f"preset={preset}")
             self.assertEqual(decision.fallback_reasons, ())
@@ -100,6 +172,15 @@ class TestAudioBackendContracts(unittest.TestCase):
         nc = map_filter_to_lavalink(FILTER_PRESETS["nightcore"])
         assert nc.lavalink_filters is not None
         self.assertEqual(nc.lavalink_filters["timescale"]["speed"], 1.25)
+
+        tr = map_filter_to_lavalink(FILTER_PRESETS["tremolo"])
+        assert tr.lavalink_filters is not None
+        self.assertIn("tremolo", tr.lavalink_filters)
+
+        party = map_filter_to_lavalink(FILTER_PRESETS["party"])
+        assert party.lavalink_filters is not None
+        self.assertIn("equalizer", party.lavalink_filters)
+        self.assertIn("vibrato", party.lavalink_filters)
 
     def test_ffmpeg_only_features_never_drop_silently(self) -> None:
         for preset in ("loudnorm", "lofi", "compressor", "slowed_reverb", "echo", "wide", "mono"):
@@ -115,14 +196,28 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertEqual(quiz_decision.target_backend, "ffmpeg")
         self.assertIn("quiz_clip_seek", quiz_decision.fallback_reasons)
 
-    def test_select_backend_falls_back_when_lavalink_unavailable(self) -> None:
-        decision = select_backend_for_profile(
-            "lavalink",
-            FILTER_PRESETS["bassboost"],
-            lavalink_available=False,
+    def test_select_backend_auto_and_fallback(self) -> None:
+        # Auto chooses Lavalink when healthy & filter is supported
+        auto_ll = select_backend_for_profile(
+            "auto", FILTER_PRESETS["bassboost"], lavalink_available=True
         )
-        self.assertEqual(decision.target_backend, "ffmpeg")
-        self.assertIn("lavalink_unavailable", decision.fallback_reasons)
+        self.assertEqual(auto_ll.target_backend, "lavalink")
+
+        # Auto smoothly routes FFmpeg-only preset to FFmpeg
+        auto_dsp = select_backend_for_profile(
+            "auto", FILTER_PRESETS["lofi"], lavalink_available=True
+        )
+        self.assertEqual(auto_dsp.target_backend, "ffmpeg")
+
+        # Auto and lavalink fall back to FFmpeg when no node is available
+        for mode in ("lavalink", "auto"):
+            decision = select_backend_for_profile(
+                mode,
+                FILTER_PRESETS["bassboost"],
+                lavalink_available=False,
+            )
+            self.assertEqual(decision.target_backend, "ffmpeg")
+            self.assertIn("lavalink_unavailable", decision.fallback_reasons)
 
     def test_ffmpeg_backend_descriptor_defaults(self) -> None:
         backend = FFmpegAudioBackend()
@@ -139,6 +234,65 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertEqual(eq[0], {"band": 0, "gain": 1.0})
         self.assertEqual(eq[1], {"band": 1, "gain": -0.25})
         self.assertEqual(eq[2], {"band": 9, "gain": 0.5})
+
+    def test_lavalink_load_response_parser(self) -> None:
+        sample_track = {
+            "encoded": "QAAAjQIA",
+            "info": {
+                "identifier": "dQw4w9WgXcQ",
+                "title": "Test Song",
+                "author": "Test Artist",
+                "length": 185000,
+                "isStream": False,
+                "uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "sourceName": "youtube",
+                "isrc": "USRC12345678",
+                "artworkUrl": "https://img.example/cover.jpg",
+            },
+        }
+        single = parse_lavalink_load_response({"loadType": "track", "data": sample_track})
+        self.assertEqual(single.load_type, "track")
+        self.assertEqual(len(single.tracks), 1)
+        self.assertEqual(single.tracks[0].encoded_track, "QAAAjQIA")
+        self.assertEqual(single.tracks[0].isrc, "USRC12345678")
+        self.assertEqual(single.tracks[0].duration, 185)
+
+        pl = parse_lavalink_load_response(
+            {
+                "loadType": "playlist",
+                "data": {"info": {"name": "Chill Mix", "selectedTrack": 0}, "tracks": [sample_track]},
+            }
+        )
+        self.assertEqual(pl.playlist_name, "Chill Mix")
+        self.assertEqual(len(pl.tracks), 1)
+
+        err = parse_lavalink_load_response(
+            {"loadType": "error", "data": {"message": "Blocked", "severity": "fault"}}
+        )
+        self.assertEqual(err.load_type, "error")
+        self.assertEqual(err.error_message, "Blocked")
+
+        empty = parse_lavalink_load_response({"loadType": "empty", "data": None})
+        self.assertEqual(empty.tracks, [])
+
+    def test_lavalink_node_penalty_and_snapshot_redacts_password(self) -> None:
+        light = LavalinkNodeStats.from_payload(
+            {"players": 2, "playingPlayers": 1, "cpu": {"systemLoad": 0.05, "lavalinkLoad": 0.03}}
+        )
+        heavy = LavalinkNodeStats.from_payload(
+            {
+                "players": 20,
+                "playingPlayers": 18,
+                "cpu": {"systemLoad": 0.65, "lavalinkLoad": 0.55},
+                "frameStats": {"sent": 3000, "nulled": 120, "deficit": 80},
+            }
+        )
+        self.assertLess(light.load_penalty(), heavy.load_penalty())
+
+        mgr = LavalinkManager(["http://node1:2333:top-secret-password"])
+        snap = mgr.snapshot()
+        self.assertTrue(snap["configured"])
+        self.assertNotIn("top-secret-password", str(snap))
 
 
 if __name__ == "__main__":

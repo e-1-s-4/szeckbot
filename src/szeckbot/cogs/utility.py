@@ -90,11 +90,17 @@ class UtilityCog(commands.Cog):
             icon = {"ok": "OK", "warn": "WARN", "fail": "FAIL"}[check.status]
             lines.append(f"**[{icon}] {check.name}:** {check.detail}")
         lines.append(f"**[OK] SQLite Round-Trip:** {db_ms:.2f}ms")
+        lines.append(f"**[OK] Audio Backend:** `{self.bot.config.audio_backend}`")
         lines.append(f"**[OK] FFmpeg Slots:** `{active_ffmpeg_count()}/{get_ffmpeg_cap()}` active")
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is not None and ll.configured:
+            ll_h = ll.health()
+            tag = "OK" if ll_h.healthy else "WARN"
+            lines.append(f"**[{tag}] Lavalink Pool:** {ll_h.detail}")
         if metrics is not None:
             lines.append(
                 f"**[INFO] Operational Metrics:** played=`{metrics.tracks_played}` "
-                f"recoveries=`{metrics.stream_recoveries}` cache_hit=`{metrics.cache_hit_rate}%` "
+                f"recoveries=`{metrics.stream_recoveries}` cache_hit=`{metrics.cache_hit_rate * 100:.1f}%` "
                 f"failures=`{metrics.ffmpeg_failures + metrics.extraction_failures + metrics.playback_failures}`"
             )
         await interaction.response.send_message(
@@ -162,6 +168,12 @@ class StatsCog(
         db_ms = await self.bot.db.measure_latency_ms()
         metrics = getattr(self.bot, "metrics", None)
 
+        ll = getattr(self.bot, "lavalink", None)
+        ll_summary = "Disabled"
+        if ll is not None and ll.configured:
+            ll_h = ll.health()
+            ll_summary = f"{ll_h.healthy_nodes}/{ll_h.node_count} ready"
+
         embed = info_embed(
             "Szeckbot Runtime Stats",
             f"**Uptime:** {format_duration(uptime_secs)}\n"
@@ -169,6 +181,7 @@ class StatsCog(
             f"**SQLite Latency:** {db_ms:.2f}ms\n"
             f"**Guilds:** {len(self.bot.guilds)}\n"
             f"**Active Voice Players:** {self.bot.players.active_count()}\n"
+            f"**Audio Backend:** `{self.bot.config.audio_backend}` (Lavalink: {ll_summary})\n"
             f"**FFmpeg Slots:** {active_ffmpeg_count()}/{get_ffmpeg_cap()}\n"
             f"**Queued Tracks:** {self.bot.players.total_queued_count()}\n"
             f"**Peak Memory (RSS):** {rss_mb:.1f} MiB",
@@ -181,7 +194,7 @@ class StatsCog(
                     f"Stream Recoveries: `{metrics.stream_recoveries}`\n"
                     f"Autoplay Picks: `{metrics.autoplay_selections}` | "
                     f"SponsorBlock Skips: `{metrics.sponsorblock_skips}`\n"
-                    f"Cache Hit Rate: `{metrics.cache_hit_rate}%` | "
+                    f"Cache Hit Rate: `{metrics.cache_hit_rate * 100:.1f}%` | "
                     f"Audio/Ext Failures: `{metrics.ffmpeg_failures + metrics.extraction_failures}`"
                 ),
                 inline=False,
@@ -275,6 +288,84 @@ class StatsCog(
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
+class LavalinkCog(
+    commands.GroupCog, name="lavalink", description="Inspect Lavalink v4.2+ node pool status and health"
+):
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+        super().__init__()
+
+    @app_commands.command(
+        name="status", description="Show active audio backend and Lavalink pool summary"
+    )
+    async def status_cmd(self, interaction: discord.Interaction) -> None:
+        ll = getattr(self.bot, "lavalink", None)
+        backend_mode = self.bot.config.audio_backend
+        player = self.bot.players.for_interaction(interaction) if interaction.guild else None
+        active_here = getattr(player, "active_backend", "ffmpeg") if player else "idle"
+
+        if ll is None or not ll.configured:
+            embed = info_embed(
+                "Lavalink Status",
+                (
+                    f"**Configured Mode:** `{backend_mode}`\n"
+                    f"**Active Backend Here:** `{active_here}`\n"
+                    "**Nodes:** None configured.\n\n"
+                    "Set `SZECKBOT_LAVALINK_NODES` and `SZECKBOT_AUDIO_BACKEND=lavalink` (or `auto`) "
+                    "to route playback directly through Lavalink v4.2+."
+                ),
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        h = ll.health()
+        st = ll.stats()
+        embed = info_embed(
+            "Lavalink Pool Status",
+            (
+                f"**Configured Mode:** `{backend_mode}`\n"
+                f"**Active Backend Here:** `{active_here}`\n"
+                f"**Pool Health:** {'Healthy' if h.healthy else 'Degraded'} — {h.detail}\n"
+                f"**Playing Players:** `{st.active_players}` | **Failovers:** `{st.failover_events}`\n"
+                f"**Avg CPU Load:** `{f'{st.cpu_load * 100:.1f}%' if st.cpu_load is not None else 'n/a'}` | "
+                f"**Total RAM Used:** `{f'{st.memory_mb:.1f} MiB' if st.memory_mb is not None else 'n/a'}`"
+            ),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="nodes", description="List every configured Lavalink node with load, ping, and plugins"
+    )
+    async def nodes_cmd(self, interaction: discord.Interaction) -> None:
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            await interaction.response.send_message(
+                embed=info_embed("Lavalink Nodes", "No Lavalink nodes are configured."),
+                ephemeral=True,
+            )
+            return
+        snap = ll.snapshot()
+        lines: list[str] = []
+        for node in snap.get("nodes", []):
+            state = "ONLINE" if node.get("connected") else "OFFLINE"
+            ver = node.get("version") or "unknown"
+            ping = f"{node['pingMs']}ms" if node.get("pingMs") is not None else "n/a"
+            plugins = ", ".join(node.get("plugins") or []) or "none"
+            lines.append(
+                f"**[{state}] {node.get('name')}** (`{node.get('uri')}`)\n"
+                f"Version: `{ver}` | Ping: `{ping}` | Players: `{node.get('playingPlayers', 0)}/{node.get('players', 0)}` "
+                f"| Penalty: `{node.get('penalty', 0)}`\n"
+                f"CPU: `{node.get('lavalinkLoad', 0) * 100:.1f}%` | RAM: `{node.get('memoryUsedMb', 0)} MiB` | Plugins: `{plugins}`"
+            )
+            if node.get("lastError"):
+                lines.append(f"Last Error: `{str(node['lastError'])[:140]}`")
+        await interaction.response.send_message(
+            embed=info_embed("Lavalink Nodes", "\n\n".join(lines) or "No nodes."),
+            ephemeral=True,
+        )
+
+
 async def setup(bot: Szeckbot) -> None:
     await bot.add_cog(UtilityCog(bot))
     await bot.add_cog(StatsCog(bot))
+    await bot.add_cog(LavalinkCog(bot))

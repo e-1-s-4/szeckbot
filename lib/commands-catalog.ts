@@ -56,16 +56,28 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Jump to mm:ss, seconds, relative offsets (+15/-15), or chapter markers.",
   },
   {
-    command: "/restart / /volume <0-200> / /loop <mode> / /autoplay",
+    command: "/restart / /replay / /volume <0-200> / /loop <mode> / /autoplay",
     category: "Playback",
     permission: "Requester / DJ",
-    description: "Restart current track, scale PCM volume, cycle off/track/queue loop, or toggle skip-aware Autoplay.",
+    description: "Restart or replay current track, scale volume, cycle off/track/queue loop, or toggle skip-aware Autoplay.",
+  },
+  {
+    command: "/join / /grab / /skipto <position>",
+    category: "Playback",
+    permission: "Everyone",
+    description: "Summon the bot to your voice channel, save the active track privately, or jump straight to a queue slot.",
   },
   {
     command: "/nowplaying / /session / /activity",
     category: "Playback",
     permission: "Everyone",
     description: "Open interactive Now-Playing panel, inspect listening session summary, or launch the Discord Activity.",
+  },
+  {
+    command: "/lavalink status | nodes",
+    category: "Settings & Diagnostics",
+    permission: "Everyone",
+    description: "Inspect configured audio backend, Lavalink v4.2+ pool health, node latency, CPU/RAM load, and loaded plugins.",
   },
   {
     command: "/chapters / /sleeptimer",

@@ -11,6 +11,7 @@ from szeckbot.audio.backend import (
     LavalinkNodeSpec,
     build_lavalink_voice_state_payload,
     map_filter_to_lavalink,
+    normalize_lavalink_query,
     parse_lavalink_nodes,
     select_backend_for_profile,
 )
@@ -34,7 +35,11 @@ __all__ = [
     "FilterRoutingDecision",
     "GuildPlayer",
     "GuildQueue",
+    "LavalinkLoadResult",
+    "LavalinkManager",
+    "LavalinkNode",
     "LavalinkNodeSpec",
+    "LavalinkVoiceClient",
     "LoopMode",
     "ManagedFFmpegAudio",
     "PlayerManager",
@@ -45,6 +50,15 @@ __all__ = [
     "build_ffmpeg_options",
     "build_lavalink_voice_state_payload",
     "map_filter_to_lavalink",
+    "normalize_lavalink_query",
     "parse_lavalink_nodes",
     "select_backend_for_profile",
 ]
+
+
+def __getattr__(name: str):
+    if name in {"LavalinkLoadResult", "LavalinkManager", "LavalinkNode", "LavalinkVoiceClient"}:
+        from szeckbot.audio import lavalink as _ll
+
+        return getattr(_ll, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

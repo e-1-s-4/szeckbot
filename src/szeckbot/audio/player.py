@@ -11,8 +11,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 import discord
 
+from szeckbot.audio.backend import select_backend_for_profile
 from szeckbot.audio.ffmpeg import ManagedFFmpegAudio, build_ffmpeg_options
 from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile
+from szeckbot.audio.lavalink import LavalinkVoiceClient
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
 from szeckbot.audio.state import ALLOWED_TRANSITIONS, PlayerState, PlayerStateError
 from szeckbot.db.models import GuildSettings
@@ -61,6 +63,7 @@ class GuildPlayer:
         self._started_monotonic: float | None = None
         self._track_wall_started: float | None = None
         self._pending_filter_reapply: bool = False
+        self._active_backend: str = "ffmpeg"
 
         self._pre_resolve_task: asyncio.Task[None] | None = None
         self._inactivity_task: asyncio.Task[None] | None = None
@@ -72,6 +75,38 @@ class GuildPlayer:
     @property
     def bot_index(self) -> int:
         return self.assigned_bot_index
+
+    @property
+    def active_backend(self) -> str:
+        return self._active_backend
+
+    def _lavalink_manager(self) -> Any:
+        if self.assigned_bot_index != 0:
+            return None
+        manager = getattr(self.bot, "lavalink", None)
+        if manager is not None and getattr(manager, "available", False):
+            return manager
+        return None
+
+    def _preferred_backend(self) -> str:
+        cfg = getattr(self.bot, "config", None)
+        raw = str(getattr(cfg, "audio_backend", "ffmpeg") or "ffmpeg").lower()
+        return raw if raw in {"ffmpeg", "lavalink", "auto"} else "ffmpeg"
+
+    def _resolve_backend_decision(
+        self,
+        profile: FilterProfile | None = None,
+        *,
+        fade_in_seconds: float = 0.0,
+    ) -> Any:
+        pref = self._preferred_backend()
+        ll_ready = self._lavalink_manager() is not None
+        return select_backend_for_profile(
+            pref,  # type: ignore[arg-type]
+            profile or self.filter_profile,
+            lavalink_available=ll_ready,
+            fade_in_seconds=fade_in_seconds,
+        )
 
     def _touch_activity(self) -> None:
         self.last_activity_at = time.monotonic()
@@ -89,10 +124,17 @@ class GuildPlayer:
         """Return accurate elapsed playback position in seconds."""
         if self.current is None:
             return 0.0
-        elapsed = self._base_position
-        if self.state == PlayerState.PLAYING and self._started_monotonic is not None:
-            wall_delta = max(0.0, time.monotonic() - self._started_monotonic)
-            elapsed += wall_delta * self.filter_profile.effective_speed
+        if self._active_backend == "lavalink":
+            ll = self._lavalink_manager()
+            if ll is not None:
+                elapsed = float(ll.position_seconds(self.guild_id))
+            else:
+                elapsed = self._base_position
+        else:
+            elapsed = self._base_position
+            if self.state == PlayerState.PLAYING and self._started_monotonic is not None:
+                wall_delta = max(0.0, time.monotonic() - self._started_monotonic)
+                elapsed += wall_delta * self.filter_profile.effective_speed
         if self.current.metadata.duration:
             return min(float(self.current.metadata.duration), elapsed)
         return elapsed
@@ -108,9 +150,12 @@ class GuildPlayer:
         return settings
 
     async def ensure_voice_connected(
-        self, voice_channel: discord.VoiceChannel | discord.StageChannel
-    ) -> discord.VoiceClient:
-        """Connect or move voice client safely with DAVE support and backoff."""
+        self,
+        voice_channel: discord.VoiceChannel | discord.StageChannel,
+        *,
+        use_lavalink: bool | None = None,
+    ) -> Any:
+        """Connect or move voice client safely with DAVE support, Lavalink protocol, and backoff."""
         self._touch_activity()
         self.intentional_disconnect = False
         orchestrator = getattr(self.bot, "orchestrator", None)
@@ -122,13 +167,20 @@ class GuildPlayer:
                 if chan_match is not None:
                     target_channel = chan_match
 
+        if use_lavalink is None:
+            decision = self._resolve_backend_decision()
+            want_lavalink = decision.target_backend == "lavalink" and self._lavalink_manager() is not None
+        else:
+            want_lavalink = bool(use_lavalink and self._lavalink_manager() is not None)
+
         guild = target_channel.guild
         voice_client = self.get_voice_client() or getattr(guild, "voice_client", None)
+        is_ll_vc = isinstance(voice_client, LavalinkVoiceClient)
 
-        if isinstance(voice_client, discord.VoiceClient) and voice_client.is_connected():
+        if voice_client is not None and voice_client.is_connected() and (is_ll_vc == want_lavalink):
             if voice_client.channel == target_channel:
                 return voice_client
-            if voice_client.is_playing() or voice_client.is_paused():
+            if not is_ll_vc and (voice_client.is_playing() or voice_client.is_paused()):
                 self._generation += 1
                 voice_client.stop()
                 self._cleanup_active_source()
@@ -143,14 +195,22 @@ class GuildPlayer:
                 if existing_vc is not None:
                     with contextlib.suppress(Exception):
                         await existing_vc.disconnect(force=True)
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.4)
+
+                connect_kwargs: dict[str, Any] = {
+                    "timeout": 20.0,
+                    "reconnect": True,
+                    "self_deaf": True,
+                }
+                if want_lavalink:
+                    connect_kwargs["cls"] = LavalinkVoiceClient
 
                 vc: discord.VoiceProtocol = await asyncio.wait_for(
-                    target_channel.connect(timeout=20.0, reconnect=True, self_deaf=True),
+                    target_channel.connect(**connect_kwargs),
                     timeout=25.0,
                 )
                 if getattr(vc, "is_connected", lambda: False)():
-                    return vc  # type: ignore[return-value]
+                    return vc
             except Exception as exc:
                 last_exc = exc
                 metrics = self._metrics()
@@ -208,11 +268,21 @@ class GuildPlayer:
     async def pause(self) -> bool:
         async with self.lock:
             vc = self._get_voice_client()
-            if self.state != PlayerState.PLAYING or vc is None or not vc.is_playing():
+            if self.state != PlayerState.PLAYING or vc is None:
                 return False
-            self._base_position = self.playback_position()
-            self._started_monotonic = None
-            vc.pause()
+            if self._active_backend == "lavalink":
+                ll = self._lavalink_manager()
+                if ll is None:
+                    return False
+                self._base_position = self.playback_position()
+                self._started_monotonic = None
+                await ll.set_paused(self.guild_id, True)
+            else:
+                if not vc.is_playing():
+                    return False
+                self._base_position = self.playback_position()
+                self._started_monotonic = None
+                vc.pause()
             self.transition(PlayerState.PAUSED)
             settings = await self.sync_defaults()
             self._schedule_inactivity_check_locked(settings)
@@ -236,9 +306,15 @@ class GuildPlayer:
                     record_history=False,
                 )
 
-            if not vc.is_paused():
-                return False
-            vc.resume()
+            if self._active_backend == "lavalink":
+                ll = self._lavalink_manager()
+                if ll is None:
+                    return False
+                await ll.set_paused(self.guild_id, False)
+            else:
+                if not vc.is_paused():
+                    return False
+                vc.resume()
             self._started_monotonic = time.monotonic()
             self.transition(PlayerState.PLAYING)
             self._cancel_inactivity_task()
@@ -299,6 +375,14 @@ class GuildPlayer:
                 clamped = max(0.0, float(duration - 1))
             was_paused = self.state == PlayerState.PAUSED
             self._base_position = clamped
+            if self._active_backend == "lavalink":
+                ll = self._lavalink_manager()
+                if ll is not None:
+                    await ll.seek(self.guild_id, clamped)
+                    self._started_monotonic = None if was_paused else time.monotonic()
+                    await self._refresh_panel_soon(force=True)
+                    return clamped
+
             if was_paused:
                 self._generation += 1
                 vc = self._get_voice_client()
@@ -330,7 +414,11 @@ class GuildPlayer:
         clamped = max(0, min(200, volume))
         async with self.lock:
             self.volume = clamped
-            if self._transformer is not None:
+            if self._active_backend == "lavalink":
+                ll = self._lavalink_manager()
+                if ll is not None:
+                    await ll.set_volume(self.guild_id, min(150, clamped))
+            elif self._transformer is not None:
                 self._transformer.volume = clamped / 100.0
             await self._refresh_panel_soon(force=True)
             return clamped
@@ -350,21 +438,36 @@ class GuildPlayer:
     async def apply_filter(self, profile: FilterProfile) -> FilterProfile:
         async with self.lock:
             self.filter_profile = profile
+            settings = await self.sync_defaults()
+            crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
+            decision = self._resolve_backend_decision(profile, fade_in_seconds=crossfade)
+
+            if (
+                self.current is not None
+                and self._active_backend == "lavalink"
+                and decision.target_backend == "lavalink"
+                and self.state in {PlayerState.PLAYING, PlayerState.PAUSED}
+            ):
+                ll = self._lavalink_manager()
+                if ll is not None:
+                    await ll.set_filters(self.guild_id, decision.lavalink_filters or {})
+                    await self._refresh_panel_soon(force=True)
+                    return profile
+
             if self.current is not None and self.state == PlayerState.PAUSED:
-                # Defer FFmpeg restart until resume() so paused audio never blips
+                # Defer FFmpeg restart/switch until resume() so paused audio never blips
                 pos = self.playback_position()
                 self._base_position = pos
                 self._started_monotonic = None
                 self._generation += 1
                 vc = self._get_voice_client()
-                if vc is not None and (vc.is_playing() or vc.is_paused()):
+                if self._active_backend == "ffmpeg" and vc is not None and (vc.is_playing() or vc.is_paused()):
                     vc.stop()
                 self._cleanup_active_source()
                 self._pending_filter_reapply = True
                 await self._refresh_panel_soon(force=True)
             elif self.current is not None and self.state == PlayerState.PLAYING:
                 pos = self.playback_position()
-                settings = await self.sync_defaults()
                 await self._start_track_locked(
                     self.current, start_seconds=pos, settings=settings, record_history=False
                 )
@@ -434,9 +537,16 @@ class GuildPlayer:
         if self.state != PlayerState.IDLE:
             self.transition(PlayerState.STOPPING)
         self._generation += 1
-        vc = self._get_voice_client()
-        if vc is not None and (vc.is_playing() or vc.is_paused()):
-            vc.stop()
+        if self._active_backend == "lavalink":
+            ll = self._lavalink_manager()
+            if ll is not None:
+                self.bot.track_task(
+                    ll.stop_player(self.guild_id), name=f"lavalink_stop:{self.guild_id}"
+                )
+        else:
+            vc = self._get_voice_client()
+            if vc is not None and (vc.is_playing() or vc.is_paused()):
+                vc.stop()
         self._cleanup_active_source()
         self._cancel_sponsor_task()
         self._cancel_panel_task()
@@ -469,132 +579,195 @@ class GuildPlayer:
             self._stop_playback_locked()
             return False
 
-        if vc.is_playing() or vc.is_paused():
+        if self._active_backend == "ffmpeg" and (vc.is_playing() or vc.is_paused()):
             vc.stop()
         self._cleanup_active_source()
         self._cancel_sponsor_task()
         self.transition(PlayerState.LOADING)
         self.vote_skips.clear()
 
-        try:
-            try:
-                ready_meta = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
-            except Exception as exc:
-                from szeckbot.providers.models import BotCheckError
-
-                fallback_fn = getattr(self.bot.media_resolver, "fallback_to_soundcloud", None)
-                if (
-                    isinstance(exc, BotCheckError)
-                    and track.metadata.provider == "youtube"
-                    and fallback_fn is not None
-                ):
-                    logger.info(
-                        "YouTube bot check hit for %s; trying SoundCloud fallback.",
-                        track.metadata.title,
-                        extra={"guild_id": self.guild_id, "track_id": track.metadata.track_id},
-                    )
-                    ready_meta = await fallback_fn(
-                        track.metadata,
-                        guild_id=self.guild_id,
-                        enabled_sources_csv=str(getattr(settings, "enabled_sources", "") or ""),
-                        disabled_sources_csv=str(getattr(settings, "disabled_sources", "") or ""),
-                    )
-                else:
-                    raise
-            track.metadata = ready_meta
-            if not ready_meta.stream_url:
-                raise RuntimeError("Resolved track has no playable stream URL.")
-        except Exception as exc:
-            metrics = self._metrics()
-            if metrics is not None:
-                metrics.extraction_failures += 1
-            logger.warning(
-                "Failed to resolve stream for %s: %s",
-                track.metadata.title,
-                exc,
-                extra={"guild_id": self.guild_id, "track_id": track.metadata.track_id},
-            )
-            self._consecutive_failures += 1
-            self.transition(PlayerState.IDLE)
-            await self._send_notice(
-                "Track Unavailable",
-                f"Skipped **{track.metadata.title}**: {exc}",
-            )
-            if self._consecutive_failures < 3:
-                await self._advance_locked(reason="error")
-            else:
-                self._consecutive_failures = 0
-                self.current = None
-                await self._refresh_panel_soon(force=True)
-            return False
-
-        if active_gen != self._generation:
-            return False
-
         crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
-        ffmpeg_opts = build_ffmpeg_options(
-            ready_meta.stream_url,
-            start_seconds=start_seconds,
-            filter_profile=self.filter_profile,
-            http_headers=ready_meta.http_headers,
-            fade_in_seconds=crossfade,
-        )
+        decision = self._resolve_backend_decision(self.filter_profile, fade_in_seconds=crossfade)
+        ll = self._lavalink_manager()
+        want_lavalink = decision.target_backend == "lavalink" and ll is not None
+        ready_meta = track.metadata
+        started_via_lavalink = False
 
-        try:
-            source = ManagedFFmpegAudio(ready_meta.stream_url, **ffmpeg_opts)
-            transformer = discord.PCMVolumeTransformer(source, volume=self.volume / 100.0)
-            self._active_source = source
-            self._transformer = transformer
-
-            def after_playing(err: Exception | None) -> None:
-                if err:
-                    logger.error(
-                        "Voice playback callback error: %s",
-                        err,
-                        extra={"guild_id": self.guild_id, "bot_index": self.assigned_bot_index},
+        if want_lavalink and ll is not None:
+            try:
+                encoded = ready_meta.encoded_track
+                if not encoded:
+                    lookup = ready_meta.webpage_url
+                    if not lookup or lookup.startswith("lavalink://"):
+                        lookup = f"{ready_meta.artist} - {ready_meta.title}".strip(" -")
+                    ll_res = await ll.load_tracks(
+                        lookup,
+                        default_source=self.bot.config.default_search_source,
                     )
-                loop = getattr(self.bot, "loop", None)
-                if loop is None or loop.is_closed():
-                    return
-                if self.assigned_bot_index != 0:
-                    loop.call_soon_threadsafe(
-                        lambda: self.bot.schedule_track_end(
+                    if ll_res.tracks:
+                        loaded = ll_res.tracks[0]
+                        encoded = loaded.encoded_track
+                        if encoded:
+                            ready_meta.encoded_track = encoded
+                            if not ready_meta.isrc and loaded.isrc:
+                                ready_meta.isrc = loaded.isrc
+                            if not ready_meta.thumbnail_url and loaded.thumbnail_url:
+                                ready_meta.thumbnail_url = loaded.thumbnail_url
+                if not encoded:
+                    raise RuntimeError("No Lavalink encoded track available.")
+
+                if not isinstance(vc, LavalinkVoiceClient) and vc.channel is not None:
+                    vc = await self.ensure_voice_connected(vc.channel, use_lavalink=True)
+
+                if active_gen != self._generation:
+                    return False
+
+                await ll.play_track(
+                    self.guild_id,
+                    encoded_track=encoded,
+                    start_seconds=start_seconds,
+                    volume=min(150, self.volume),
+                    filters=decision.lavalink_filters or {},
+                    paused=False,
+                )
+                self._active_backend = "lavalink"
+                track.metadata = ready_meta
+                started_via_lavalink = True
+            except Exception as ll_exc:
+                logger.warning(
+                    "Lavalink playback failed for %s (%s); falling back to FFmpeg.",
+                    track.metadata.title,
+                    ll_exc,
+                    extra={"guild_id": self.guild_id},
+                )
+                if self._preferred_backend() == "lavalink":
+                    metrics = self._metrics()
+                    if metrics is not None:
+                        metrics.playback_failures += 1
+                want_lavalink = False
+
+        if not started_via_lavalink:
+            self._active_backend = "ffmpeg"
+            try:
+                if isinstance(vc, LavalinkVoiceClient) and vc.channel is not None:
+                    vc = await self.ensure_voice_connected(vc.channel, use_lavalink=False)
+                try:
+                    ready_meta = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
+                except Exception as exc:
+                    from szeckbot.providers.models import BotCheckError
+
+                    fallback_fn = getattr(self.bot.media_resolver, "fallback_to_soundcloud", None)
+                    if (
+                        isinstance(exc, BotCheckError)
+                        and track.metadata.provider == "youtube"
+                        and fallback_fn is not None
+                    ):
+                        logger.info(
+                            "YouTube bot check hit for %s; trying SoundCloud fallback.",
+                            track.metadata.title,
+                            extra={"guild_id": self.guild_id, "track_id": track.metadata.track_id},
+                        )
+                        ready_meta = await fallback_fn(
+                            track.metadata,
+                            guild_id=self.guild_id,
+                            enabled_sources_csv=str(getattr(settings, "enabled_sources", "") or ""),
+                            disabled_sources_csv=str(getattr(settings, "disabled_sources", "") or ""),
+                        )
+                    else:
+                        raise
+                track.metadata = ready_meta
+                if not ready_meta.stream_url:
+                    raise RuntimeError("Resolved track has no playable stream URL.")
+            except Exception as exc:
+                metrics = self._metrics()
+                if metrics is not None:
+                    metrics.extraction_failures += 1
+                logger.warning(
+                    "Failed to resolve stream for %s: %s",
+                    track.metadata.title,
+                    exc,
+                    extra={"guild_id": self.guild_id, "track_id": track.metadata.track_id},
+                )
+                self._consecutive_failures += 1
+                self.transition(PlayerState.IDLE)
+                await self._send_notice(
+                    "Track Unavailable",
+                    f"Skipped **{track.metadata.title}**: {exc}",
+                )
+                if self._consecutive_failures < 3:
+                    await self._advance_locked(reason="error")
+                else:
+                    self._consecutive_failures = 0
+                    self.current = None
+                    await self._refresh_panel_soon(force=True)
+                return False
+
+            if active_gen != self._generation:
+                return False
+
+            ffmpeg_opts = build_ffmpeg_options(
+                ready_meta.stream_url,
+                start_seconds=start_seconds,
+                filter_profile=self.filter_profile,
+                http_headers=ready_meta.http_headers,
+                fade_in_seconds=crossfade,
+            )
+
+            try:
+                source = ManagedFFmpegAudio(ready_meta.stream_url, **ffmpeg_opts)
+                transformer = discord.PCMVolumeTransformer(source, volume=self.volume / 100.0)
+                self._active_source = source
+                self._transformer = transformer
+
+                def after_playing(err: Exception | None) -> None:
+                    if err:
+                        logger.error(
+                            "Voice playback callback error: %s",
+                            err,
+                            extra={"guild_id": self.guild_id, "bot_index": self.assigned_bot_index},
+                        )
+                    loop = getattr(self.bot, "loop", None)
+                    if loop is None or loop.is_closed():
+                        return
+                    if self.assigned_bot_index != 0:
+                        loop.call_soon_threadsafe(
+                            lambda: self.bot.schedule_track_end(
+                                self.guild_id,
+                                active_gen,
+                                err is not None,
+                                bot_index=self.assigned_bot_index,
+                            )
+                        )
+                    else:
+                        loop.call_soon_threadsafe(
+                            self.bot.schedule_track_end,
                             self.guild_id,
                             active_gen,
                             err is not None,
-                            bot_index=self.assigned_bot_index,
                         )
-                    )
-                else:
-                    loop.call_soon_threadsafe(
-                        self.bot.schedule_track_end,
-                        self.guild_id,
-                        active_gen,
-                        err is not None,
-                    )
 
-            vc.play(transformer, after=after_playing)
-        except Exception as exc:
-            metrics = self._metrics()
-            if metrics is not None:
-                metrics.playback_failures += 1
-                metrics.ffmpeg_failures += 1
-            logger.error(
-                "Failed to spawn playback for %s: %s",
-                track.metadata.title,
-                exc,
-                extra={"guild_id": self.guild_id},
-            )
-            self._cleanup_active_source()
-            self._consecutive_failures += 1
-            self.transition(PlayerState.IDLE)
-            if self._consecutive_failures < 3:
-                await self._advance_locked(reason="error")
-            else:
-                self._consecutive_failures = 0
-                self.current = None
-                await self._refresh_panel_soon(force=True)
-            return False
+                vc.play(transformer, after=after_playing)
+            except Exception as exc:
+                metrics = self._metrics()
+                if metrics is not None:
+                    metrics.playback_failures += 1
+                    metrics.ffmpeg_failures += 1
+                logger.error(
+                    "Failed to spawn playback for %s: %s",
+                    track.metadata.title,
+                    exc,
+                    extra={"guild_id": self.guild_id},
+                )
+                self._cleanup_active_source()
+                self._consecutive_failures += 1
+                self.transition(PlayerState.IDLE)
+                if self._consecutive_failures < 3:
+                    await self._advance_locked(reason="error")
+                else:
+                    self._consecutive_failures = 0
+                    self.current = None
+                    await self._refresh_panel_soon(force=True)
+                return False
 
         self.current = track
         self._consecutive_failures = 0
@@ -665,7 +838,8 @@ class GuildPlayer:
             self._cancel_sponsor_task()
 
             premature_eof = (
-                self.current is not None
+                self._active_backend == "ffmpeg"
+                and self.current is not None
                 and not self.current.metadata.is_live
                 and self.current.metadata.duration is not None
                 and self.current.metadata.duration > 15
@@ -839,6 +1013,13 @@ class GuildPlayer:
                                 metrics = self._metrics()
                                 if metrics is not None:
                                     metrics.sponsorblock_skips += 1
+                                if self._active_backend == "lavalink":
+                                    ll = self._lavalink_manager()
+                                    if ll is not None:
+                                        await ll.seek(self.guild_id, target_seg.end_time)
+                                        self._base_position = target_seg.end_time
+                                        self._started_monotonic = time.monotonic()
+                                        continue
                                 await self._start_track_locked(
                                     track,
                                     start_seconds=target_seg.end_time,
@@ -1023,16 +1204,25 @@ class GuildPlayer:
         """Play a short soundboard clip ephemerally without altering queue or track history."""
         async with self.lock:
             self._touch_activity()
-            vc = await self.ensure_voice_connected(voice_channel)
             was_playing = self.state == PlayerState.PLAYING and self.current is not None
             saved_track = self.current
             saved_pos = self.playback_position() if was_playing else 0.0
             saved_state = self.state
+            was_lavalink = self._active_backend == "lavalink"
 
             if was_playing:
                 self._base_position = saved_pos
                 self._started_monotonic = None
             self._cancel_sponsor_task()
+
+            if was_lavalink:
+                ll = self._lavalink_manager()
+                if ll is not None:
+                    with contextlib.suppress(Exception):
+                        await ll.stop_player(self.guild_id)
+                self._active_backend = "ffmpeg"
+
+            vc = await self.ensure_voice_connected(voice_channel, use_lavalink=False)
 
             if vc.is_playing() or vc.is_paused():
                 self._generation += 1

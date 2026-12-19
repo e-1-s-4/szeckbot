@@ -83,7 +83,9 @@ export interface OrchestraBotStatus {
 export interface PlayerStatePayload {
   guildId: string;
   botIndex: number;
-  state: "stopped" | "loading" | "playing" | "paused";
+  state: "idle" | "loading" | "playing" | "paused" | "stopping";
+  audioBackend?: "ffmpeg" | "lavalink" | "auto";
+  activeBackend?: "ffmpeg" | "lavalink";
   volume: number;
   loopMode: "off" | "track" | "queue";
   autoplay: boolean;

@@ -83,6 +83,10 @@ class FilterProfile:
             base_rate = 0.80
         elif self.key == "slowed_reverb":
             base_rate = 0.85
+        elif self.key == "daycore":
+            base_rate = 0.85
+        elif self.key == "chipmunk":
+            base_rate = 1.40
         elif self.key == "lofi":
             base_rate = 0.96
         return max(0.5, min(4.0, base_rate * self.speed))
@@ -109,9 +113,15 @@ class FilterProfile:
 FILTER_PRESETS: dict[str, FilterProfile] = {
     "off": FilterProfile(key="off", label="Off"),
     "bassboost": FilterProfile(key="bassboost", label="Bass Boost"),
+    "bassboost_high": FilterProfile(key="bassboost_high", label="Heavy Bass"),
     "nightcore": FilterProfile(key="nightcore", label="Nightcore"),
     "vaporwave": FilterProfile(key="vaporwave", label="Vaporwave"),
+    "daycore": FilterProfile(key="daycore", label="Daycore"),
+    "chipmunk": FilterProfile(key="chipmunk", label="Chipmunk"),
     "8d": FilterProfile(key="8d", label="8D Audio"),
+    "tremolo": FilterProfile(key="tremolo", label="Tremolo"),
+    "vibrato": FilterProfile(key="vibrato", label="Vibrato"),
+    "party": FilterProfile(key="party", label="Party Mode"),
     "karaoke": FilterProfile(key="karaoke", label="Karaoke"),
     "treble": FilterProfile(key="treble", label="Treble Boost"),
     "soft": FilterProfile(key="soft", label="Soft / Warm"),
@@ -219,9 +229,24 @@ def build_ffmpeg_filtergraph(
             "equalizer=f=60:width_type=h:width=50:g=9",
             "equalizer=f=120:width_type=h:width=80:g=5",
         ],
+        "bassboost_high": [
+            "equalizer=f=50:width_type=h:width=45:g=13",
+            "equalizer=f=100:width_type=h:width=70:g=9",
+            "equalizer=f=200:width_type=h:width=100:g=4",
+        ],
         "nightcore": ["asetrate=48000*1.25", "aresample=48000"],
         "vaporwave": ["asetrate=48000*0.80", "aresample=48000"],
+        "daycore": ["asetrate=48000*0.85", "aresample=48000"],
+        "chipmunk": ["asetrate=48000*1.40", "aresample=48000"],
         "8d": ["apulsator=hz=0.125"],
+        "tremolo": ["tremolo=f=4.0:d=0.6"],
+        "vibrato": ["vibrato=f=6.0:d=0.5"],
+        "party": [
+            "equalizer=f=60:width_type=h:width=50:g=6",
+            "equalizer=f=120:width_type=h:width=80:g=4",
+            "equalizer=f=8000:width_type=h:width=2500:g=4",
+            "vibrato=f=4.0:d=0.15",
+        ],
         "karaoke": ["stereotools=mlev=0.03"],
         "treble": [
             "equalizer=f=8000:width_type=h:width=2000:g=7",

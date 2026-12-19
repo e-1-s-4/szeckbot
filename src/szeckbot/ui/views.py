@@ -172,8 +172,8 @@ class NowPlayingView(discord.ui.View):
             await player.skip()
             return
 
-        vc = member.guild.voice_client
-        vc_channel = vc.channel if isinstance(vc, discord.VoiceClient) else None
+        vc = player.get_voice_client()
+        vc_channel = getattr(vc, "channel", None) if vc is not None else None
         threshold = compute_vote_skip_threshold(vc_channel, settings.vote_skip_ratio)
         player.vote_skips.add(member.id)
         votes = len(player.vote_skips)
@@ -880,7 +880,8 @@ class HelpView(discord.ui.View):
             "`/skip` / `/forceskip` — Vote-skip or force-skip the active track\n"
             "`/previous` — Return to the previous track in history\n"
             "`/seek <position>` — Jump to `mm:ss`, seconds, `+15/-15`, or a chapter name\n"
-            "`/restart` — Restart the current track from 0:00\n"
+            "`/restart` / `/replay` — Restart the current track from 0:00\n"
+            "`/join` / `/grab` / `/skipto <position>` — Summon bot, save track privately, or jump to queue slot\n"
             "`/volume <0-200>` — Adjust playback volume\n"
             "`/loop <off|track|queue>` — Configure loop mode\n"
             "`/nowplaying` / `/session` — Active Now-Playing panel & live session summary\n"
@@ -916,8 +917,8 @@ class HelpView(discord.ui.View):
             "Search, Lyrics, EQ & Filters",
             "`/search <query> [source]` — Multi-select search (YouTube, SoundCloud, Bandcamp)\n"
             "`/lyrics [query] [offset]` — Plain paginated & Live Synced Lyrics with sync controls\n"
-            "`/filter preset <name>` — Bass Boost, Vocal Boost, Nightcore, Vaporwave, 8D, "
-            "Wide, Lo-Fi, Electronic, Karaoke, Soft, Slowed+Reverb, Loudnorm\n"
+            "`/filter preset <name>` — Bass Boost, Heavy Bass, Vocal Boost, Nightcore, Vaporwave, Daycore, "
+            "Chipmunk, 8D, Tremolo, Vibrato, Party, Wide, Lo-Fi, Electronic, Karaoke, Soft, Slowed+Reverb, Loudnorm\n"
             "`/filter eq` — 10-band graphic equalizer (`31Hz` to `16kHz`)\n"
             "`/filter custom` — Custom speed, pitch, bass, treble, vocal, compression & width\n"
             "`/filter save|load|list|delete` — Saved personal filter presets\n"
@@ -934,6 +935,7 @@ class HelpView(discord.ui.View):
             "Fine-tune automation\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language` — "
             "Provider policy, moderation, audit log & server locale (`en`, `es`, `pt-BR`, `fr`, `de`)\n"
+            "`/lavalink status|nodes` — Lavalink v4.2+ node pool health, latency, CPU/RAM & plugins\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy` / `/stats bot|server|me` — Privacy opt-out, playtime & server stats\n"
             "`/ping` / `/about` / `/diagnostics` — Latency, info & operational health metrics",

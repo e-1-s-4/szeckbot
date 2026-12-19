@@ -242,12 +242,42 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
                 )
             )
 
+    backend = (config.audio_backend or "ffmpeg").strip().lower()
+    ffmpeg_required = backend != "lavalink"
+
+    if backend in {"lavalink", "auto"}:
+        from szeckbot.audio.backend import parse_lavalink_nodes
+
+        specs = parse_lavalink_nodes(config.lavalink_nodes)
+        if specs:
+            uris = ", ".join(s.uri for s in specs)
+            checks.append(
+                DiagnosticCheck(
+                    name="lavalink_nodes",
+                    status="ok",
+                    detail=f"{len(specs)} node(s) configured ({uris}) [backend={backend}]",
+                    required=backend == "lavalink",
+                )
+            )
+        else:
+            checks.append(
+                DiagnosticCheck(
+                    name="lavalink_nodes",
+                    status="fail" if backend == "lavalink" else "warn",
+                    detail="No valid Lavalink nodes parsed from SZECKBOT_LAVALINK_NODES",
+                    required=backend == "lavalink",
+                )
+            )
+
     ffmpeg_ok, ffmpeg_detail = check_ffmpeg_binary()
     checks.append(
         DiagnosticCheck(
             name="ffmpeg",
-            status="ok" if ffmpeg_ok else "fail",
-            detail=ffmpeg_detail,
+            status="ok" if ffmpeg_ok else ("fail" if ffmpeg_required else "warn"),
+            detail=ffmpeg_detail
+            if ffmpeg_ok or ffmpeg_required
+            else f"{ffmpeg_detail} (optional when SZECKBOT_AUDIO_BACKEND=lavalink)",
+            required=ffmpeg_required,
         )
     )
 
@@ -255,8 +285,11 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
     checks.append(
         DiagnosticCheck(
             name="libopus",
-            status="ok" if opus_ok else "fail",
-            detail=opus_detail,
+            status="ok" if opus_ok else ("fail" if ffmpeg_required else "warn"),
+            detail=opus_detail
+            if opus_ok or ffmpeg_required
+            else f"{opus_detail} (handled remotely by Lavalink)",
+            required=ffmpeg_required,
         )
     )
 
@@ -264,8 +297,11 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
     checks.append(
         DiagnosticCheck(
             name="dave_e2ee",
-            status="ok" if davey_ok else "fail",
-            detail=davey_detail,
+            status="ok" if davey_ok else ("fail" if ffmpeg_required else "warn"),
+            detail=davey_detail
+            if davey_ok or ffmpeg_required
+            else f"{davey_detail} (handled remotely by Lavalink v4.2.0+)",
+            required=ffmpeg_required,
         )
     )
 

@@ -145,6 +145,8 @@ async def serialize_player_state(
         "guildId": str(guild_id),
         "botIndex": bot_index,
         "state": player.state.value,
+        "audioBackend": getattr(bot.config, "audio_backend", "ffmpeg"),
+        "activeBackend": getattr(player, "active_backend", "ffmpeg"),
         "volume": player.volume,
         "loopMode": player.loop_mode.value,
         "autoplay": player.autoplay,

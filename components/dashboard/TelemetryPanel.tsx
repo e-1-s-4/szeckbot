@@ -12,6 +12,8 @@ export interface StatusPayload {
     devGuildConfigured: boolean;
     sponsorblockEnabled: boolean;
     logLevel: string;
+    audioBackend?: "ffmpeg" | "lavalink" | "auto";
+    lavalinkNodesConfigured?: boolean;
   } | null;
   heartbeat: {
     present: boolean;
@@ -181,6 +183,22 @@ export function TelemetryPanel({
                     }`}
                   >
                     {status?.env?.discordTokenConfigured ? "CONFIGURED" : "UNSET"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between rounded-md border border-white/5 bg-[#0D111A] px-3 py-2">
+                  <span className="text-slate-300">Audio Backend</span>
+                  <span className="font-mono text-[11px] uppercase text-indigo-300">
+                    {status?.env?.audioBackend ?? "ffmpeg"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between rounded-md border border-white/5 bg-[#0D111A] px-3 py-2">
+                  <span className="text-slate-300">Lavalink Nodes</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      status?.env?.lavalinkNodesConfigured ? "text-emerald-400" : "text-slate-500"
+                    }`}
+                  >
+                    {status?.env?.lavalinkNodesConfigured ? "CONFIGURED" : "UNSET"}
                   </span>
                 </div>
                 <div className="flex items-center justify-between rounded-md border border-white/5 bg-[#0D111A] px-3 py-2">

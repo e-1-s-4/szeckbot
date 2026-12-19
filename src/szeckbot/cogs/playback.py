@@ -671,10 +671,8 @@ class PlaybackCog(commands.Cog):
                 ephemeral=True,
             )
             return
-        async with player.lock:
-            player.autoplay = (not player.autoplay) if enabled is None else enabled
-            state = player.autoplay
-        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
+        target_state = (not player.autoplay) if enabled is None else enabled
+        state = await player.set_autoplay(target_state)
         await interaction.response.send_message(
             embed=success_embed(
                 "Autoplay Radio",
@@ -767,6 +765,104 @@ class PlaybackCog(commands.Cog):
         else:
             await interaction.followup.send(
                 embed=error_embed("Nothing Playing", "No track is currently playing."),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="replay", description="Replay the current track from the very beginning"
+    )
+    async def replay_cmd(self, interaction: discord.Interaction) -> None:
+        await self.restart_cmd.callback(self, interaction)
+
+    @app_commands.command(
+        name="join", description="Summon Szeckbot into your current voice channel"
+    )
+    async def join_cmd(self, interaction: discord.Interaction) -> None:
+        vc_chan = await ensure_same_voice(interaction)
+        if vc_chan is None or interaction.guild is None:
+            return
+        player = self.bot.players.for_interaction(interaction)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await player.ensure_voice_connected(vc_chan)
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Connected",
+                    f"Joined **{vc_chan.name}** (backend: `{player.active_backend}`).",
+                ),
+                ephemeral=True,
+            )
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("Join Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="grab", description="Save the currently playing track details privately"
+    )
+    async def grab_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        player = self.bot.players.for_interaction(interaction)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        meta = player.current.metadata
+        pos = format_duration(player.playback_position())
+        dur = "LIVE" if meta.is_live else format_duration(meta.duration)
+        embed = info_embed(
+            "Track Saved",
+            (
+                f"**[{meta.title}]({meta.webpage_url})**\n"
+                f"Artist: **{meta.artist}**\n"
+                f"Progress: `{pos} / {dur}`\n"
+                f"Source: `{meta.provider}` | Backend: `{player.active_backend}`"
+            ),
+        )
+        if meta.thumbnail_url:
+            embed.set_thumbnail(url=meta.thumbnail_url)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="skipto", description="Jump directly to a specific track position in the queue"
+    )
+    @app_commands.describe(position="1-based queue position to jump to")
+    async def skipto_cmd(
+        self,
+        interaction: discord.Interaction,
+        position: app_commands.Range[int, 1, 500],
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "Only a DJ or requester can skip to a position."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
+        try:
+            target = await player.jump(position)
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Jumped",
+                    f"Now playing **{target.metadata.title}** (from queue position `#{position}`).",
+                )
+            )
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("Skip To Failed", str(exc)),
                 ephemeral=True,
             )
 
@@ -960,12 +1056,13 @@ class PlaybackCog(commands.Cog):
                 await player.evaluate_voice_presence(settings)
             return
 
-        vc = guild.voice_client
+        vc = player.get_voice_client()
+        vc_channel = getattr(vc, "channel", None) if vc is not None else None
         if (
-            isinstance(vc, discord.VoiceClient)
+            vc is not None
             and vc.is_connected()
-            and vc.channel is not None
-            and (before.channel == vc.channel or after.channel == vc.channel)
+            and vc_channel is not None
+            and (before.channel == vc_channel or after.channel == vc_channel)
         ):
             settings = await self.bot.settings_repo.get_settings(guild.id)
             await player.evaluate_voice_presence(settings)

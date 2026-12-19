@@ -235,6 +235,11 @@ export async function GET(req: NextRequest) {
       devGuildConfigured: Boolean(process.env.SZECKBOT_DEV_GUILD_ID?.trim()),
       sponsorblockEnabled: (process.env.SZECKBOT_SPONSORBLOCK_ENABLED || "true").toLowerCase() !== "false",
       logLevel: process.env.SZECKBOT_LOG_LEVEL || "INFO",
+      audioBackend: (() => {
+        const raw = (process.env.SZECKBOT_AUDIO_BACKEND || "ffmpeg").trim().toLowerCase();
+        return raw === "lavalink" || raw === "auto" ? raw : "ffmpeg";
+      })(),
+      lavalinkNodesConfigured: Boolean(process.env.SZECKBOT_LAVALINK_NODES?.trim()),
     },
     heartbeat,
     binaries,

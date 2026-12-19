@@ -53,6 +53,8 @@ class MediaResolver:
         http_session: aiohttp.ClientSession,
         radio: RadioProvider | None = None,
         registry: ProviderRegistry | None = None,
+        lavalink: object | None = None,
+        audio_backend: str = "ffmpeg",
     ) -> None:
         self._ytdlp = ytdlp
         self._direct = direct
@@ -60,6 +62,48 @@ class MediaResolver:
         self._http = http_session
         self._radio = radio
         self._registry = registry or ProviderRegistry()
+        self._lavalink = lavalink
+        self._audio_backend = audio_backend
+
+    def _lavalink_ready(self) -> bool:
+        return (
+            self._lavalink is not None
+            and self._audio_backend in {"lavalink", "auto"}
+            and bool(getattr(self._lavalink, "available", False))
+        )
+
+    async def _try_lavalink_load(
+        self,
+        query: str,
+        *,
+        max_playlist_items: int = 100,
+        default_source: str | None = None,
+    ) -> TrackMetadata | PlaylistResolution | None:
+        if not self._lavalink_ready() or self._lavalink is None:
+            return None
+        source = default_source or self._ytdlp.default_search_source or "youtube"
+        try:
+            load_fn = self._lavalink.load_tracks  # type: ignore[attr-defined]
+            result = await load_fn(query, default_source=source)
+        except Exception as exc:
+            logger.debug("Lavalink load skipped for %r: %s", query[:80], exc)
+            return None
+
+        load_type = getattr(result, "load_type", "empty")
+        tracks = list(getattr(result, "tracks", []) or [])
+        if load_type == "playlist" and tracks:
+            truncated = len(tracks) > max_playlist_items
+            return PlaylistResolution(
+                title=getattr(result, "playlist_name", None) or "Playlist",
+                webpage_url=query,
+                tracks=tracks[:max_playlist_items],
+                truncated=truncated,
+            )
+        if load_type == "track" and tracks:
+            return tracks[0]
+        if load_type == "search" and tracks:
+            return tracks[0]
+        return None
 
     def _assert_source_allowed(
         self,
@@ -160,6 +204,20 @@ class MediaResolver:
                 if looks_like_direct_audio_url(validated):
                     return await self._direct.resolve_direct_url(self._http, validated)
 
+                if self._lavalink_ready():
+                    ll_resolved = await self._try_lavalink_load(
+                        validated, max_playlist_items=max_playlist_items
+                    )
+                    if isinstance(ll_resolved, TrackMetadata):
+                        self._assert_source_allowed(
+                            ll_resolved.provider,
+                            enabled_sources_csv=enabled_sources_csv,
+                            disabled_sources_csv=disabled_sources_csv,
+                        )
+                        return ll_resolved
+                    if isinstance(ll_resolved, PlaylistResolution):
+                        return ll_resolved
+
                 try:
                     resolved = await self._ytdlp.resolve_url(
                         validated, max_playlist_items=max_playlist_items
@@ -202,6 +260,20 @@ class MediaResolver:
                     enabled_sources_csv=enabled_sources_csv,
                     disabled_sources_csv=disabled_sources_csv,
                 )
+            if self._lavalink_ready():
+                preferred_src = (
+                    "soundcloud"
+                    if (self._ytdlp.default_search_source == "soundcloud" and sc_allowed)
+                    or (not yt_allowed and sc_allowed)
+                    else "youtube"
+                )
+                ll_match = await self._try_lavalink_load(
+                    clean,
+                    max_playlist_items=max_playlist_items,
+                    default_source=preferred_src,
+                )
+                if isinstance(ll_match, TrackMetadata):
+                    return ll_match
             if self._ytdlp.default_search_source == "soundcloud" and sc_allowed:
                 return await self._resolve_soundcloud_alternative(title=clean)
             if not yt_allowed and sc_allowed:
@@ -299,6 +371,14 @@ class MediaResolver:
                     await self._radio.station_to_track(self._http, st, probe_title=False)
                     for st in stations
                 ]
+            if self._lavalink_ready() and self._lavalink is not None:
+                try:
+                    res = await self._lavalink.load_tracks(query, default_source=source)  # type: ignore[attr-defined]
+                    ll_tracks = list(getattr(res, "tracks", []) or [])
+                    if ll_tracks:
+                        return ll_tracks[:limit]
+                except Exception as exc:
+                    logger.debug("Lavalink search fallback to yt-dlp for %r: %s", query[:80], exc)
             return await self._ytdlp.search(query, limit=limit, source=source)
         finally:
             if token is not None:
@@ -351,6 +431,8 @@ class MediaResolver:
     async def ensure_stream_ready(
         self, track: TrackMetadata, *, guild_id: int | None = None
     ) -> TrackMetadata:
+        if track.encoded_track and self._lavalink_ready():
+            return track
         if track.provider in {"direct", "attachment", "radio"} and track.stream_url:
             if track.provider == "radio" and self._radio is not None:
                 icy_name, stream_title = await self._radio.probe_icy_metadata(

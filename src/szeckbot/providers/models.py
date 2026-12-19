@@ -56,6 +56,8 @@ class TrackMetadata:
     chapters: list[Chapter] = field(default_factory=list)
     needs_stream_refresh: bool = True
     http_headers: dict[str, str] = field(default_factory=dict)
+    encoded_track: str | None = None
+    isrc: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
