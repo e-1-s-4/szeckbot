@@ -193,8 +193,10 @@ class GuildPlayer:
         opus_ok = True
         opus_detail = ""
         if not want_lavalink:
+            from szeckbot.audio.dave_compat import install_davey_compat_patch
             from szeckbot.diagnostics import ensure_opus_loaded
 
+            install_davey_compat_patch()
             opus_ok, opus_detail = ensure_opus_loaded()
             if not opus_ok:
                 logger.warning("libopus unavailable before voice connect: %s", opus_detail)

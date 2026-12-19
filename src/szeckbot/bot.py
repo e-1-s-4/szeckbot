@@ -227,6 +227,9 @@ class Szeckbot(commands.AutoShardedBot):
 
     async def setup_hook(self) -> None:
         if (self.config.audio_backend or "ffmpeg").strip().lower() != "lavalink":
+            from szeckbot.audio.dave_compat import install_davey_compat_patch
+
+            install_davey_compat_patch()
             opus_ok, opus_detail = ensure_opus_loaded()
             if opus_ok:
                 logger.info("Opus ready for voice playback: %s", opus_detail)
