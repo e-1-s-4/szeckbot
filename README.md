@@ -13,14 +13,14 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 ### Core Playback, Queues & Audio Engine
 - **Multi-Guild & Multi-Bot Orchestra:** Independent per-guild players, async locks, automatic stream-expiry recovery, loop states (`off`, `track`, `queue`), PCM volume (`0–200%`), crossfade fade-ins, and Multi-Bot Orchestra support (`SZECKBOT_WORKER_TOKENS`) so Primary + Worker bots can play in separate voice channels simultaneously (`/instances`).
 - **Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`, `/session`, `/activity`, plus `Message → Apps → Add to Queue` context menu.
-- **Advanced Queue Management (`/queue`):** `view`, `remove` (single or range `2-5`), `removeuser`, `move`, `swap`, `jump`, `search`, `shuffle`, `smartshuffle` (artist-spaced), `clear`, `dedupe`, `leavecleanup`, `snapshot-save`, `snapshot-load`, `export`, `import` (JSON), **Fair-Play Queue** interleaving, and per-user quotas.
-- **Persistent Interactive Now-Playing Panel & Request Channel:** Rich embed with progress bar, artwork, requester, filter/loop badges, and persistent buttons (`Pause/Resume`, `Previous`, `Skip`, `Stop`, `Loop`, `Shuffle`, `Vol -/+`, `Queue`, `Favorite ♥`, `Lyrics 📄`, filter quick-select) registered on boot, plus optional auto-queue `/settings request-channel`.
+- **Advanced Queue Management (`/queue`):** `view`, `remove` (single or range `2-5`), `removeuser`, `move`, `swap`, `jump`, `search`, `shuffle`, `smartshuffle` (artist-spaced), `reverse`, `clear`, `dedupe`, `leavecleanup`, `snapshot-save`, `snapshot-load`, `export`, `import` (JSON), **Fair-Play Queue** interleaving, and per-user quotas.
+- **Persistent Interactive Now-Playing Panel & Request Channel:** Rich embed with progress bar, artwork, requester, filter/loop badges, and persistent buttons (`Pause/Resume`, `Previous`, `Skip`, `Stop`, `Loop`, `Shuffle`, `Vol -/+`, `Queue`, `Favorite ♥`, `Lyrics 📄`, quick-select with 18 filter presets) registered on boot and coordinated across Orchestra bots, plus optional auto-queue `/settings request-channel`.
 
 ### Broad Provider & Discovery Support
 - **Playable Sources & Radio:** YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch streams, curated SomaFM & custom live internet radio (`/radio <station>`), SSRF-safe direct HTTP/HTTPS audio URLs, and Discord audio attachments.
 - **Metadata-Only Resolvers:** Spotify, Apple Music, Deezer, and Tidal links are resolved strictly from public metadata and matched to playable open sources via scored candidate ranking.
 - **Natural-Language Smart DJ & Skip-Aware Autoplay:** `/dj <prompt>` builds tailored multi-track mixes deterministically (or optionally enhanced via `SZECKBOT_DJ_LLM_ENDPOINT`), while Autoplay downweights early-skipped artists and tracks (`SkipSignalRepository`).
-- **Synced Lyrics & DSP Filters:** Official LRCLIB `/lyrics` with saved per-user sync offsets, real-time FFmpeg `/filter` presets (`bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm`, `vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`), 10-band EQ (`/filter eq`), and `/filter custom`.
+- **Synced Lyrics & DSP Filters:** Official LRCLIB `/lyrics` with saved per-user sync offsets, real-time FFmpeg `/filter` presets (`bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm`, `vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`, `pop`, `rock`, `jazz`, `classical`), 10-band EQ (`/filter eq`), and `/filter custom`, with NaN/Inf input sanitization and deduplicated Lavalink equalizer band mapping.
 
 ### Social, Moderation & Internationalization
 - **Social & Games:** Personal & guild Wrapped image cards (`/wrapped`), server playtime leaderboards (`/leaderboard`), Guess the Song trivia (`/quiz`), built-in FFmpeg synth soundboard cues (`/soundboard`), collaborative share codes (`/playlist share|join`), and analytics opt-out (`/privacy`).
@@ -28,9 +28,14 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 - **5-Locale UI & Responses:** `en`, `es`, `pt-BR`, `fr`, `de` selectable per server (`/settings language`) and in the Companion Console / Activity header.
 
 ### Companion Web Console & Discord Activity (Next.js)
-- **Live Web Player (`/`):** Discord OAuth2 sign-in with CSRF protection and RBAC parity, real-time WebSocket state updates, drag-and-drop queue reordering, guild settings editor, and Orchestra bot switcher.
-- **Discord Activity (`/activity`):** Embedded App SDK launch inside Discord Voice channels featuring live Canvas audio spectrum visualization, collaborative queue, synced karaoke lyrics, live emoji bursts, trivia rounds, and browser `<audio>` listen-along strictly gated to open `browserPlayable` sources (`radio`, `direct`, `attachment`).
+- **Live Web Player (`/`):** Discord OAuth2 sign-in with CSRF protection and RBAC parity, real-time WebSocket state updates, drag-and-drop queue reordering, one-click queue **Reverse**, smooth commit-on-release volume control, decimal crossfade stepping (`0.5s`), guild settings editor, and Orchestra bot switcher.
+- **Discord Activity (`/activity`):** Embedded App SDK launch inside Discord Voice channels featuring live Canvas audio spectrum visualization, collaborative queue, search provider selector (`youtube`, `soundcloud`, `bandcamp`, `radio`), synced karaoke lyrics, live emoji bursts, real-time Music Trivia updates, fallback state polling if the WebSocket drops, all built-in filter presets, and browser `<audio>` listen-along strictly gated to open `browserPlayable` sources (`radio`, `direct`, `attachment`).
 - **Filter Studio, Command Explorer & Telemetry:** Real-time FFmpeg `-af` filtergraph generator, searchable command catalog, and live runtime/DB diagnostics (`/api/status`).
+
+### Hardening & Reliability
+- **Network & Redirect Safety:** Verified host/IP resolution on stream and radio redirects, rate-limited stream proxying, and explicit transient error handling across providers.
+- **Moderation & Quota Consistency:** Text-channel allowlists, source allow/blocklists, phrase blocklists, and per-user queue limits are enforced consistently across playback, playlist loading, queue snapshots, soundboard cues, and the Web API.
+- **Strict Numeric & WebSocket Validation:** API and filter parameters validate finite numeric ranges; WebSocket subscriptions authorize before mutating state and clamp Orchestra bot indices cleanly.
 
 ---
 
@@ -98,7 +103,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install -e .
+uv pip install -e ".[dev]"   # or `uv pip install -e .` for runtime only
 cp .env.example .env
 # Edit .env and set DISCORD_TOKEN=...
 szeckbot --check
@@ -131,7 +136,7 @@ docker compose up -d --build
 | `/pause` / `/resume` / `/skip` / `/forceskip` / `/previous` | Playback transport and democratic/forced skips |
 | `/seek <position>` / `/restart` / `/volume <0-200>` / `/loop <mode>` / `/autoplay` | Seek, volume, loop modes, and skip-aware Autoplay |
 | `/nowplaying` / `/session` / `/activity` / `/chapters` / `/sleeptimer` / `/stop` / `/leave` | Panel, session stats, Activity launcher, chapters, sleep timer, disconnect |
-| `/queue view\|remove\|removeuser\|move\|swap\|jump\|search\|shuffle\|smartshuffle\|clear\|dedupe\|leavecleanup\|snapshot-save\|snapshot-load\|export\|import` | Queue inspection, editing, snapshots, and JSON import/export |
+| `/queue view\|remove\|removeuser\|move\|swap\|jump\|search\|shuffle\|smartshuffle\|reverse\|clear\|dedupe\|leavecleanup\|snapshot-save\|snapshot-load\|export\|import` | Queue inspection, editing, reversal, snapshots, and JSON import/export |
 | `/playlist create\|delete\|rename\|visibility\|list\|view\|add\|remove\|move\|play\|shuffle\|share\|join\|save-queue\|import\|vote\|export` | Persistent & collaborative shared playlists |
 | `/favorites add\|remove\|list\|play\|shuffle` / `/history [scope]` | Personal favorites and guild/user playback history |
 | `/search <query> [source]` / `/discover recommendations\|radio\|mood\|decade` / `/radio [station]` / `/dj <prompt>` | Interactive search, discovery, live radio stations, and Smart DJ |
@@ -145,5 +150,5 @@ docker compose up -d --build
 
 ## Contributing & License
 
-Pull requests are welcome. Run `.venv/bin/ruff check .`, `.venv/bin/ruff format --check .`, `.venv/bin/mypy src/szeckbot`, `.venv/bin/pip-audit`, `.venv/bin/pytest`, `npx --yes tsx --test lib/*.test.ts`, and `npm run lint && npm run build` before opening a PR.  
+Pull requests are welcome. Run `.venv/bin/ruff check src tests`, `.venv/bin/mypy`, `.venv/bin/pytest`, `npx tsc --noEmit`, and `npm run lint && npm run build` before opening a PR.  
 Licensed under the MIT License — see [LICENSE](LICENSE).
