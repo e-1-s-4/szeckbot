@@ -21,6 +21,10 @@ class AgeRestrictedError(ProviderError):
     """Raised when a track requires age verification or sign-in."""
 
 
+class BotCheckError(TrackUnavailableError):
+    """Raised when an upstream host blocks a server/cloud IP with an anti-bot verification check."""
+
+
 class ProviderRateLimitError(ProviderError):
     """Raised when an upstream provider throttles or rate-limits requests."""
 

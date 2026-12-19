@@ -48,6 +48,12 @@ def test_ytdlp_error_classification_chapters_and_scoring() -> None:
     assert isinstance(
         _classify_ytdlp_error(Exception("Sign in to confirm your age")), AgeRestrictedError
     )
+    from szeckbot.providers.models import BotCheckError
+
+    assert isinstance(
+        _classify_ytdlp_error(Exception("Sign in to confirm you\u2019re not a bot.")),
+        BotCheckError,
+    )
     assert isinstance(
         _classify_ytdlp_error(Exception("HTTP Error 429: Too Many Requests")),
         ProviderRateLimitError,
@@ -368,3 +374,71 @@ async def test_persistent_view_custom_ids_and_embeds(bot_config: BotConfig) -> N
         assert refreshed_settings.now_playing_message_id is None
     finally:
         await bot.close()
+
+
+def test_ytdlp_cookie_options_applied(tmp_path: Any) -> None:
+    cookies_path = tmp_path / "cookies.txt"
+    cookies_path.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    with_file = YtDlpProvider(cookies_file=str(cookies_path))
+    assert with_file._base_options()["cookiefile"] == str(cookies_path)
+
+    with_browser = YtDlpProvider(cookies_from_browser="firefox")
+    assert with_browser._base_options()["cookiesfrombrowser"] == ("firefox",)
+
+    missing_file = YtDlpProvider(cookies_file=str(tmp_path / "missing.txt"))
+    assert "cookiefile" not in missing_file._base_options()
+
+
+async def test_media_resolver_falls_back_to_soundcloud_on_bot_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from szeckbot.providers.direct_provider import DirectStreamProvider
+    from szeckbot.providers.metadata_resolver import MetadataResolver
+    from szeckbot.providers.models import BotCheckError
+    from szeckbot.providers.resolver import MediaResolver
+
+    yt = YtDlpProvider()
+    yt_track = TrackMetadata(
+        track_id="mdJaqO5_J1M",
+        title="Dead Fresh",
+        artist="Lil Baby",
+        webpage_url="https://www.youtube.com/watch?v=mdJaqO5_J1M",
+        provider="youtube",
+        duration=180,
+    )
+    sc_track = TrackMetadata(
+        track_id="sc-99",
+        title="Dead Fresh",
+        artist="Lil Baby",
+        webpage_url="https://soundcloud.com/lilbaby/dead-fresh",
+        provider="soundcloud",
+        duration=180,
+        stream_url="https://cdn.example.com/sc-dead-fresh.mp3",
+        needs_stream_refresh=False,
+    )
+
+    async def fake_search(query: str, *, limit: int = 5, source: str = "youtube") -> list[TrackMetadata]:
+        if source == "soundcloud":
+            return [sc_track]
+        return [yt_track]
+
+    async def fake_resolve_stream(track: TrackMetadata) -> TrackMetadata:
+        if track.provider == "youtube":
+            raise BotCheckError("YouTube blocked this server IP with a bot check.")
+        return sc_track
+
+    monkeypatch.setattr(yt, "search", fake_search)
+    monkeypatch.setattr(yt, "resolve_stream", fake_resolve_stream)
+
+    resolver = MediaResolver(
+        ytdlp=yt,
+        direct=DirectStreamProvider(user_agent="Szeckbot/2.0.0"),
+        metadata=MetadataResolver(user_agent="Szeckbot/2.0.0"),
+        http_session=None,  # type: ignore[arg-type]
+    )
+    result = await resolver.resolve_query("Lil Baby - Dead Fresh")
+    assert isinstance(result, TrackMetadata)
+    assert result.provider == "soundcloud"
+    assert result.stream_url == sc_track.stream_url
+

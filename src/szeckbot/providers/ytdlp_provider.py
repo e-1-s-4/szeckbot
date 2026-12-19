@@ -8,6 +8,7 @@ import re
 import time
 from collections import OrderedDict
 from difflib import SequenceMatcher
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
@@ -15,6 +16,7 @@ import yt_dlp
 
 from szeckbot.providers.models import (
     AgeRestrictedError,
+    BotCheckError,
     Chapter,
     PlaylistResolution,
     ProviderRateLimitError,
@@ -115,6 +117,10 @@ def _classify_ytdlp_error(exc: Exception) -> Exception:
     if "429" in lower or "too many requests" in lower or "rate limit" in lower:
         return ProviderRateLimitError(
             "Provider rate-limited the request. Please try again shortly."
+        )
+    if "not a bot" in lower or "bot check" in lower:
+        return BotCheckError(
+            "YouTube blocked this server IP with a bot check. Falling back to SoundCloud when allowed, or set SZECKBOT_YTDLP_COOKIES_FILE."
         )
     if "sign in" in lower or "age" in lower or "confirm your age" in lower:
         return AgeRestrictedError("This track is age-restricted or requires sign-in.")
@@ -304,13 +310,27 @@ class YtDlpProvider:
         executor: ExecutorPool | None = None,
         metrics: OperationalMetrics | None = None,
         breakers: BreakerRegistry | None = None,
+        cookies_file: str = "",
+        cookies_from_browser: str = "",
+        default_search_source: str = "youtube",
     ) -> None:
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
         self._cache_size = cache_size
         self._executor = executor
         self._metrics = metrics
         self._breakers = breakers or BreakerRegistry()
+        self._cookies_file = cookies_file.strip()
+        self._cookies_from_browser = cookies_from_browser.strip().lower()
+        self._default_search_source = (
+            default_search_source.strip().lower()
+            if default_search_source.strip().lower() in {"youtube", "soundcloud"}
+            else "youtube"
+        )
         self._search_cache: OrderedDict[str, tuple[float, list[TrackMetadata]]] = OrderedDict()
+
+    @property
+    def default_search_source(self) -> str:
+        return self._default_search_source
 
     def _base_options(
         self,
@@ -334,6 +354,10 @@ class YtDlpProvider:
             opts["playlistend"] = playlist_end
         if youtube_client:
             opts["extractor_args"] = {"youtube": {"player_client": [youtube_client]}}
+        if self._cookies_file and Path(self._cookies_file).expanduser().is_file():
+            opts["cookiefile"] = str(Path(self._cookies_file).expanduser())
+        elif self._cookies_from_browser:
+            opts["cookiesfrombrowser"] = (self._cookies_from_browser,)
         return opts
 
     def _extract_sync(self, target: str, opts: dict[str, Any]) -> dict[str, Any]:
@@ -442,7 +466,14 @@ class YtDlpProvider:
         query = f"{artist} - {title}".strip(" -") if artist else title
         candidates: list[TrackMetadata] = []
         last_exc: Exception | None = None
-        for source in ("youtube", "soundcloud") if fallback_to_soundcloud else ("youtube",):
+        if self._default_search_source == "soundcloud" and fallback_to_soundcloud:
+            search_order: tuple[str, ...] = ("soundcloud", "youtube")
+        elif fallback_to_soundcloud:
+            search_order = ("youtube", "soundcloud")
+        else:
+            search_order = ("youtube",)
+
+        for source in search_order:
             try:
                 candidates = await self.search(query, limit=5, source=source)
                 if candidates:
@@ -539,14 +570,14 @@ class YtDlpProvider:
                     validated_url, opts, provider_key=track.provider or "ytdlp"
                 )
                 break
-            except (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError):
+            except (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError, BotCheckError):
                 raise
             except Exception as exc:
                 last_exc = exc
                 classified = _classify_ytdlp_error(exc)
                 if isinstance(
                     classified,
-                    (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError),
+                    (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError, BotCheckError),
                 ):
                     raise classified from exc
                 continue

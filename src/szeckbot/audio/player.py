@@ -477,7 +477,30 @@ class GuildPlayer:
         self.vote_skips.clear()
 
         try:
-            ready_meta = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
+            try:
+                ready_meta = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
+            except Exception as exc:
+                from szeckbot.providers.models import BotCheckError
+
+                fallback_fn = getattr(self.bot.media_resolver, "fallback_to_soundcloud", None)
+                if (
+                    isinstance(exc, BotCheckError)
+                    and track.metadata.provider == "youtube"
+                    and fallback_fn is not None
+                ):
+                    logger.info(
+                        "YouTube bot check hit for %s; trying SoundCloud fallback.",
+                        track.metadata.title,
+                        extra={"guild_id": self.guild_id, "track_id": track.metadata.track_id},
+                    )
+                    ready_meta = await fallback_fn(
+                        track.metadata,
+                        guild_id=self.guild_id,
+                        enabled_sources_csv=str(getattr(settings, "enabled_sources", "") or ""),
+                        disabled_sources_csv=str(getattr(settings, "disabled_sources", "") or ""),
+                    )
+                else:
+                    raise
             track.metadata = ready_meta
             if not ready_meta.stream_url:
                 raise RuntimeError("Resolved track has no playable stream URL.")

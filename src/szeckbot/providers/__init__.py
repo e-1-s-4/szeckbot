@@ -9,6 +9,7 @@ from szeckbot.providers.metadata_resolver import (
 )
 from szeckbot.providers.models import (
     AgeRestrictedError,
+    BotCheckError,
     Chapter,
     LyricLine,
     LyricsResult,
@@ -36,6 +37,7 @@ from szeckbot.providers.ytdlp_provider import YtDlpProvider
 __all__ = [
     "CURATED_STATIONS",
     "AgeRestrictedError",
+    "BotCheckError",
     "BreakerRegistry",
     "Chapter",
     "CircuitBreaker",

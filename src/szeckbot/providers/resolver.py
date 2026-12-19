@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from urllib.parse import urlparse
 
 import aiohttp
@@ -17,6 +18,7 @@ from szeckbot.providers.metadata_resolver import (
     is_metadata_only_url,
 )
 from szeckbot.providers.models import (
+    BotCheckError,
     PlaylistResolution,
     TrackMetadata,
     TrackNotFoundError,
@@ -27,6 +29,8 @@ from szeckbot.providers.registry import ProviderRegistry
 from szeckbot.providers.resilience import extraction_guild_id
 from szeckbot.providers.ytdlp_provider import YtDlpProvider
 from szeckbot.security.ssrf import sanitize_input_text, validate_http_url_async
+
+logger = logging.getLogger(__name__)
 
 
 def is_http_url(text: str) -> bool:
@@ -139,7 +143,16 @@ class MediaResolver:
                         target_duration=meta.duration,
                         fallback_to_soundcloud=sc_allowed,
                     )
-                    return await self._ytdlp.resolve_stream(best)
+                    try:
+                        return await self._ytdlp.resolve_stream(best)
+                    except BotCheckError:
+                        if best.provider == "youtube" and sc_allowed:
+                            return await self._resolve_soundcloud_alternative(
+                                title=meta.title,
+                                artist=meta.artist,
+                                target_duration=meta.duration,
+                            )
+                        raise
 
                 if matched_key == "radio" and self._radio is not None:
                     return await self._radio.resolve_radio_url(self._http, validated)
@@ -173,20 +186,43 @@ class MediaResolver:
                     except Exception:
                         raise ytdlp_exc from None
 
-            self._assert_source_allowed(
-                "youtube",
-                enabled_sources_csv=enabled_sources_csv,
-                disabled_sources_csv=disabled_sources_csv,
-            )
             sc_allowed = self._registry.is_source_allowed(
                 "soundcloud",
                 enabled_sources_csv=enabled_sources_csv,
                 disabled_sources_csv=disabled_sources_csv,
             )
+            yt_allowed = self._registry.is_source_allowed(
+                "youtube",
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
+            if not yt_allowed and not sc_allowed:
+                self._assert_source_allowed(
+                    "youtube",
+                    enabled_sources_csv=enabled_sources_csv,
+                    disabled_sources_csv=disabled_sources_csv,
+                )
+            if self._ytdlp.default_search_source == "soundcloud" and sc_allowed:
+                return await self._resolve_soundcloud_alternative(title=clean)
+            if not yt_allowed and sc_allowed:
+                return await self._resolve_soundcloud_alternative(title=clean)
             best = await self._ytdlp.search_best_match(
                 title=clean, fallback_to_soundcloud=sc_allowed
             )
-            return await self._ytdlp.resolve_stream(best)
+            try:
+                return await self._ytdlp.resolve_stream(best)
+            except BotCheckError:
+                if best.provider == "youtube" and sc_allowed:
+                    logger.info(
+                        "YouTube bot check hit for '%s'; falling back to SoundCloud.",
+                        best.title,
+                    )
+                    return await self._resolve_soundcloud_alternative(
+                        title=best.title,
+                        artist=best.artist,
+                        target_duration=best.duration,
+                    )
+                raise
         finally:
             if token is not None:
                 extraction_guild_id.reset(token)
@@ -264,6 +300,50 @@ class MediaResolver:
                     for st in stations
                 ]
             return await self._ytdlp.search(query, limit=limit, source=source)
+        finally:
+            if token is not None:
+                extraction_guild_id.reset(token)
+
+    async def _resolve_soundcloud_alternative(
+        self,
+        *,
+        title: str,
+        artist: str = "",
+        target_duration: int | None = None,
+    ) -> TrackMetadata:
+        from szeckbot.providers.ytdlp_provider import score_candidate_match
+
+        query = f"{artist} - {title}".strip(" -") if artist and artist != "Unknown" else title
+        candidates = await self._ytdlp.search(query, limit=5, source="soundcloud")
+        if not candidates:
+            raise TrackNotFoundError(f"No playable SoundCloud match found for '{query}'.")
+        best = max(
+            candidates,
+            key=lambda c: score_candidate_match(title, artist, c, target_duration=target_duration),
+        )
+        return await self._ytdlp.resolve_stream(best)
+
+    async def fallback_to_soundcloud(
+        self,
+        track: TrackMetadata,
+        *,
+        guild_id: int | None = None,
+        enabled_sources_csv: str = "",
+        disabled_sources_csv: str = "",
+    ) -> TrackMetadata:
+        """Attempt SoundCloud playback fallback when YouTube rejects a cloud/server IP."""
+        self._assert_source_allowed(
+            "soundcloud",
+            enabled_sources_csv=enabled_sources_csv,
+            disabled_sources_csv=disabled_sources_csv,
+        )
+        token = extraction_guild_id.set(guild_id) if guild_id is not None else None
+        try:
+            return await self._resolve_soundcloud_alternative(
+                title=track.title,
+                artist=track.artist,
+                target_duration=track.duration,
+            )
         finally:
             if token is not None:
                 extraction_guild_id.reset(token)

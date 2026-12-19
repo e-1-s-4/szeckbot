@@ -115,6 +115,9 @@ class Szeckbot(commands.AutoShardedBot):
             executor=self.executors,
             metrics=self.metrics,
             breakers=self.breakers,
+            cookies_file=config.ytdlp_cookies_file,
+            cookies_from_browser=config.ytdlp_cookies_from_browser,
+            default_search_source=config.default_search_source,
         )
         self.direct_provider = DirectStreamProvider(user_agent=config.user_agent)
         self.metadata_resolver = MetadataResolver(user_agent=config.user_agent)

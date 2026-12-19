@@ -97,6 +97,9 @@ class BotConfig:
     audio_backend: str = "ffmpeg"
     lavalink_nodes: tuple[str, ...] = ()
     alert_webhook_url: str = ""
+    ytdlp_cookies_file: str = ""
+    ytdlp_cookies_from_browser: str = ""
+    default_search_source: str = "youtube"
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -111,12 +114,14 @@ class BotConfig:
             os.getenv("SZECKBOT_DEV_GUILD_ID"),
             "SZECKBOT_DEV_GUILD_ID",
         )
-        db_path = Path(os.getenv("SZECKBOT_DB_PATH", "./data/szeckbot.db")).expanduser()
+        raw_db_path = os.getenv("SZECKBOT_DB_PATH", "").strip()
+        db_path = Path(raw_db_path or "./data/szeckbot.db").expanduser()
         log_level = os.getenv("SZECKBOT_LOG_LEVEL", "INFO").strip().upper() or "INFO"
         raw_log_dir = os.getenv("SZECKBOT_LOG_DIR", "./logs").strip()
         log_dir = Path(raw_log_dir).expanduser() if raw_log_dir else None
         default_health = str(Path(tempfile.gettempdir()) / "szeckbot.health")
-        health_file = Path(os.getenv("SZECKBOT_HEALTH_FILE", default_health)).expanduser()
+        raw_health_file = os.getenv("SZECKBOT_HEALTH_FILE", "").strip()
+        health_file = Path(raw_health_file or default_health).expanduser()
         user_agent = os.getenv("SZECKBOT_USER_AGENT", DEFAULT_USER_AGENT).strip()
         if not user_agent:
             user_agent = DEFAULT_USER_AGENT
@@ -171,6 +176,12 @@ class BotConfig:
         raw_nodes = os.getenv("SZECKBOT_LAVALINK_NODES", "").strip()
         lavalink_nodes = tuple(n.strip() for n in raw_nodes.split(",") if n.strip())
         alert_webhook_url = os.getenv("SZECKBOT_ALERT_WEBHOOK_URL", "").strip()
+        ytdlp_cookies_file = os.getenv("SZECKBOT_YTDLP_COOKIES_FILE", "").strip()
+        ytdlp_cookies_from_browser = os.getenv("SZECKBOT_YTDLP_COOKIES_FROM_BROWSER", "").strip().lower()
+        default_search_raw = os.getenv("SZECKBOT_DEFAULT_SEARCH_SOURCE", "youtube").strip().lower()
+        default_search_source = (
+            default_search_raw if default_search_raw in {"youtube", "soundcloud"} else "youtube"
+        )
 
         return cls(
             discord_token=token,
@@ -203,4 +214,7 @@ class BotConfig:
             audio_backend=audio_backend,
             lavalink_nodes=lavalink_nodes,
             alert_webhook_url=alert_webhook_url,
+            ytdlp_cookies_file=ytdlp_cookies_file,
+            ytdlp_cookies_from_browser=ytdlp_cookies_from_browser,
+            default_search_source=default_search_source,
         )

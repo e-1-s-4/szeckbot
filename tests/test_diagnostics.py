@@ -70,3 +70,20 @@ def test_operational_metrics_tracking() -> None:
     metrics.cache_hits = 3
     metrics.cache_misses = 1
     assert metrics.cache_hit_rate == pytest.approx(0.75)
+
+
+def test_empty_db_and_health_env_vars_use_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SZECKBOT_DB_PATH", "   ")
+    monkeypatch.setenv("SZECKBOT_HEALTH_FILE", "")
+    cfg = BotConfig.from_env(load_dotenv_file=False)
+    assert cfg.db_path == Path("./data/szeckbot.db")
+    assert cfg.health_file.name == "szeckbot.health"
+
+
+def test_preflight_rejects_directory_as_db_path(tmp_path: Path) -> None:
+    from szeckbot.diagnostics import check_sqlite_writable
+
+    ok, detail = check_sqlite_writable(tmp_path)
+    assert ok is False
+    assert "directory" in detail.lower()
+

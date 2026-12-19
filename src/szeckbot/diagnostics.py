@@ -183,7 +183,11 @@ def check_deno_runtime() -> tuple[str, str]:
 
 
 def check_sqlite_writable(db_path: Path) -> tuple[bool, str]:
-    """Ensure SQLite parent directory exists and is writable."""
+    """Ensure SQLite path is a file path (not a directory) and its parent directory is writable."""
+    if str(db_path) == ":memory:":
+        return True, "Using in-memory SQLite database"
+    if not str(db_path).strip() or db_path.is_dir():
+        return False, f"SZECKBOT_DB_PATH must be a file path, not a directory ({db_path})"
     try:
         parent = db_path.parent
         parent.mkdir(parents=True, exist_ok=True)
@@ -199,14 +203,14 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
     """Run all startup preflight checks and return a structured report."""
     checks: list[DiagnosticCheck] = []
 
-    if sys.version_info < (3, 12) or sys.version_info >= (3, 14):
+    if sys.version_info < (3, 12) or sys.version_info >= (3, 15):
         checks.append(
             DiagnosticCheck(
                 name="python",
                 status="warn",
                 detail=(
                     f"Running Python {sys.version_info.major}.{sys.version_info.minor}; "
-                    "recommended 3.12 or 3.13"
+                    "recommended 3.12, 3.13, or 3.14"
                 ),
                 required=False,
             )
