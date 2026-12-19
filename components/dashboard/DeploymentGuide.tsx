@@ -46,12 +46,12 @@ export function DeploymentGuide() {
         <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
             <TerminalSquare className="h-3.5 w-3.5" />
-            SQLite v3 Persistence
+            SQLite v5 Persistence
           </div>
           <p className="text-xs leading-relaxed text-zinc-400">
             WAL-mode <code className="font-mono text-zinc-200">aiosqlite</code> stores guild
             policies, shared playlists with voting, queue snapshots, user sync offsets, and
-            play analytics across restarts.
+            play analytics across restarts (forward migrations v1–v5).
           </p>
         </div>
       </div>
@@ -61,7 +61,9 @@ export function DeploymentGuide() {
           Quick Start Commands
         </div>
         <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-zinc-300">
-{`# 1. Configure secrets in .env (never commit .env)
+{`# 1. Clone and configure secrets in .env (never commit .env)
+git clone https://github.com/e-1-s-4/szeckbot.git
+cd szeckbot
 cp .env.example .env
 # Set DISCORD_TOKEN=<your-bot-token>
 

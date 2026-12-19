@@ -10,11 +10,48 @@ services:
     environment:
       SZECKBOT_DB_PATH: /data/szeckbot.db
       SZECKBOT_LOG_DIR: /data/logs
+      SZECKBOT_AUDIO_BACKEND: ${SZECKBOT_AUDIO_BACKEND:-ffmpeg}
     volumes:
       - szeckbot_data:/data
+    networks:
+      - szeckbot_internal
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
     init: true
     security_opt:
       - no-new-privileges:true
+
+  # Optional opt-in Lavalink v4.2+ audio node (DAVE E2EE requires v4.2.0+ and Java 17+)
+  # Start with: docker compose --profile lavalink up -d --build
+  # Note: mount your own application.yml configured for metadata/open-source mirroring only.
+  lavalink:
+    profiles: ["lavalink"]
+    image: ghcr.io/lavalink-devs/lavalink:4.2.0
+    container_name: szeckbot-lavalink
+    restart: unless-stopped
+    environment:
+      SERVER_PORT: 2333
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?Set LAVALINK_SERVER_PASSWORD in .env}
+      _JAVA_OPTIONS: "-Xmx768M"
+    networks:
+      - szeckbot_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2333/version >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  szeckbot_internal:
+    driver: bridge
 
 volumes:
   szeckbot_data:

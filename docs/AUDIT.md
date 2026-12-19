@@ -1,4 +1,4 @@
-# Szeckbot Codebase Audit (`qylen/szeckbot`)
+# Szeckbot Codebase Audit (`https://github.com/e-1-s-4/szeckbot`)
 
 **Audit Date:** 2026-12-18  
 **Audited Baseline Files:**

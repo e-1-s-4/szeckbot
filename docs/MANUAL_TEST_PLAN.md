@@ -30,3 +30,10 @@ Offline unit tests (`pytest` + `node:test`) verify state machines, SQLite migrat
 2. Run `/wrapped` and confirm PNG card renders crisply.
 3. Set `/settings blocklist add_word:testword`, `/settings command_channels`, and `/settings audit_channel`, then verify blocked terms/wrong channels reject ephemerally and `/forceskip` / `/queue clear` post audit logs.
 4. Set `/settings language locale:es` and verify bot responses localize cleanly.
+
+## 6. Optional Lavalink v4.2+ Backend & Benchmarks
+1. Start the opt-in node: `docker compose --profile lavalink up -d --build` with `LAVALINK_SERVER_PASSWORD` set and `SZECKBOT_AUDIO_BACKEND=lavalink`.
+2. Verify DAVE E2EE voice handshake succeeds using the `channelId` field in Lavalink v4.2.0+ voice state updates.
+3. Apply `nightcore` (stays on Lavalink) and `loudnorm` / `lofi` / `slowed_reverb` (routes cleanly to FFmpeg per `docs/FILTER_MATRIX.md`) and confirm zero silent drops.
+4. Stop the Lavalink container mid-track to confirm graceful failover/error handling, then run N = 5 / 25 / 50 guild benchmarks and record results in `docs/BENCHMARKS.md`.
+

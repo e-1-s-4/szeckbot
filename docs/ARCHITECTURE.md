@@ -17,6 +17,7 @@ Discord Gateway & Voice (DAVE E2EE: discord.py + davey + PyNaCl)
         │     └── utility.py    (/help, /about, /ping, /diagnostics, /stats, /instances, /activity)
         │
         ├── Audio Engine (src/szeckbot/audio/)
+        │     ├── backend.py    (AudioBackend protocol, FFmpegAudioBackend, Lavalink filter mapping & node pool spec)
         │     ├── manager.py    (PlayerManager & GuildPlayerRegistry + Orchestra routing)
         │     ├── player.py     (GuildPlayer state machine, per-guild asyncio.Lock, pre-resolve, recovery)
         │     ├── queue.py      (GuildQueue, Fair-Play interleaving, loop modes, history stack)
@@ -43,7 +44,7 @@ Discord Gateway & Voice (DAVE E2EE: discord.py + davey + PyNaCl)
         │
         ├── Persistence (src/szeckbot/db/)
         │     ├── database.py     (aiosqlite WAL connection + off-loop safety)
-        │     ├── migrations.py   (Versioned idempotent migrations v1 → v6)
+        │     ├── migrations.py   (Versioned idempotent migrations v1 → v5)
         │     └── repositories.py (Settings, Playlists, Favorites, History, SkipSignals, QueueSnapshots, Presets)
         │
         └── Embedded Web & Activity Server (src/szeckbot/web/)

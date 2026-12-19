@@ -4,6 +4,8 @@ A free, MIT-licensed, multi-server Discord music bot built in Python 3.12+ with 
 
 Every feature competitors lock behind paywalls or vote-walls ships 100% free, forever.
 
+**Repository:** [https://github.com/e-1-s-4/szeckbot](https://github.com/e-1-s-4/szeckbot)
+
 ---
 
 ## Features
@@ -84,6 +86,9 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `SZECKBOT_API_INTERNAL_URL` | For Next.js | `http://127.0.0.1:8765` | Server-side Next.js proxy target to Python API |
 | `SZECKBOT_CORS_ORIGINS` | No | — | Extra allowed CORS origins for `/api/bot/*` |
 | `SZECKBOT_DJ_LLM_ENDPOINT` / `API_KEY` / `MODEL` | No | — | Optional OpenAI-compatible JSON endpoint for `/dj` prompt enhancement |
+| `SZECKBOT_AUDIO_BACKEND` | No | `ffmpeg` | Default audio backend (`ffmpeg` default, `lavalink` opt-in) |
+| `SZECKBOT_LAVALINK_NODES` | No | — | Comma-separated Lavalink v4.2+ node URIs (`http://host:2333:password`) for opt-in backend |
+| `SZECKBOT_ALERT_WEBHOOK_URL` | No | — | Optional Discord webhook URL for circuit-breaker and node-failover alerts |
 
 ---
 

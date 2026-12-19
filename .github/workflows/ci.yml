@@ -52,3 +52,30 @@ jobs:
 
       - name: Run offline pytest suite
         run: pytest --cov=szeckbot --cov-report=term-missing
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint Next.js app
+        run: npm run lint
+
+      - name: Run TypeScript unit tests
+        run: npx --yes tsx --test lib/*.test.ts
+
+      - name: Production build check
+        run: npm run build
+
+      - name: Security audit (runtime dependencies)
+        run: npm audit --omit=dev --audit-level=high
+

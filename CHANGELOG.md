@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.3.0] - 2026-12-19
+
+### AudioBackend Abstraction, Hardening, Operations & Repo Standardization
+- **Added** `src/szeckbot/audio/backend.py` defining the `AudioBackend` protocol, `BackendHealth`, `BackendStats`, `FilterRoutingDecision`, Lavalink v4.2+ filter mapper (`map_filter_to_lavalink`), and `FFmpegAudioBackend` descriptor (keeping FFmpeg as the default backend).
+- **Added** optional Phase 3/5 configuration fields (`SZECKBOT_AUDIO_BACKEND`, `SZECKBOT_LAVALINK_NODES`, `SZECKBOT_ALERT_WEBHOOK_URL`) in `src/szeckbot/config.py`, `.env.example`, and an opt-in internal-only `lavalink` profile in `docker-compose.yml`.
+- **Added** Phase 3–5 documentation: `docs/PLAN.md`, `docs/BACKEND_RESEARCH.md`, `docs/FILTER_MATRIX.md`, `docs/BENCHMARKS.md`, `docs/HARDENING_REPORT.md`, `docs/RUNBOOK.md`, `docs/PRIVACY.md`, and `docs/TERMS.md`.
+- **Added** a `frontend` CI job in `.github/workflows/ci.yml` (`npm ci`, `npm run lint`, `npx tsx --test lib/*.test.ts`, `npm run build`, `npm audit --omit=dev`).
+- **Fixed** repository URL drift across `pyproject.toml`, `tests/conftest.py`, `tests/test_providers_and_ux.py`, `docs/AUDIT.md`, `components/dashboard/DeploymentGuide.tsx`, and `README.md` to consistently reference `https://github.com/e-1-s-4/szeckbot`.
+- **Fixed** SQLite migration version drift in docs and UI (`v1 → v6` / `v3` corrected to actual `v1 → v5`).
+
 ## [2.2.0] - 2026-12-19
 
 ### Orchestra, Live Web Player, Discord Activity, Discovery, Social & Moderation
@@ -10,7 +20,7 @@
 - **Added** Social, Game & Personalization commands (`src/szeckbot/cogs/social.py`, `src/szeckbot/ui/wrapped.py`): `/wrapped` PNG card generator, `/leaderboard`, `/quiz` music trivia, `/soundboard` synthesized FFmpeg cues, `/playlist share|join` collaborative invite codes, `/queue import`, `/privacy` analytics opt-out, and `Message → Apps → Add to Queue` context menu.
 - **Added** `/dj <prompt>` natural-language Smart DJ (`src/szeckbot/providers/smart_dj.py`) with optional SSRF-guarded OpenAI-compatible JSON enhancer (`SZECKBOT_DJ_LLM_ENDPOINT`), plus early-skip downweighting (`SkipSignalRepository`) in Autoplay.
 - **Added** server moderation & audit logging (`src/szeckbot/security/moderation.py`): `/settings sources`, `/settings blocklist`, `/settings command_channels`, `/settings audit_channel`, `/settings soundboard`, and `/settings language` across 5 locales (`en`, `es`, `pt-BR`, `fr`, `de`), mirrored into the Companion Console and Activity UI (`lib/i18n.ts`).
-- **Added** SQLite forward migrations v4–v6 covering orchestra assignments, playlist share codes, user privacy flags, early-skip signals, moderation settings, audit channel, and guild locale.
+- **Added** SQLite forward migrations v4–v5 covering orchestra assignments, playlist share codes, user privacy flags, early-skip signals, moderation settings, audit channel, and guild locale.
 
 ## [2.1.0] - 2026-12-18
 

@@ -19,7 +19,7 @@ def bot_config(tmp_path: Path) -> BotConfig:
         log_level="INFO",
         log_dir=None,
         health_file=tmp_path / "szeckbot.health",
-        user_agent="Szeckbot/2.0.0-test (https://github.com/qylen/szeckbot)",
+        user_agent="Szeckbot/2.0.0-test (https://github.com/e-1-s-4/szeckbot)",
         sponsorblock_enabled=True,
         api_enabled=False,
     )

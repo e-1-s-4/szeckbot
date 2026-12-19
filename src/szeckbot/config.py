@@ -94,6 +94,9 @@ class BotConfig:
     dj_llm_endpoint: str = ""
     dj_llm_api_key: str = ""
     dj_llm_model: str = ""
+    audio_backend: str = "ffmpeg"
+    lavalink_nodes: tuple[str, ...] = ()
+    alert_webhook_url: str = ""
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -163,6 +166,11 @@ class BotConfig:
         dj_llm_endpoint = os.getenv("SZECKBOT_DJ_LLM_ENDPOINT", "").strip()
         dj_llm_api_key = os.getenv("SZECKBOT_DJ_LLM_API_KEY", "").strip()
         dj_llm_model = os.getenv("SZECKBOT_DJ_LLM_MODEL", "").strip()
+        audio_backend_raw = os.getenv("SZECKBOT_AUDIO_BACKEND", "ffmpeg").strip().lower()
+        audio_backend = audio_backend_raw if audio_backend_raw in {"ffmpeg", "lavalink"} else "ffmpeg"
+        raw_nodes = os.getenv("SZECKBOT_LAVALINK_NODES", "").strip()
+        lavalink_nodes = tuple(n.strip() for n in raw_nodes.split(",") if n.strip())
+        alert_webhook_url = os.getenv("SZECKBOT_ALERT_WEBHOOK_URL", "").strip()
 
         return cls(
             discord_token=token,
@@ -192,4 +200,7 @@ class BotConfig:
             dj_llm_endpoint=dj_llm_endpoint,
             dj_llm_api_key=dj_llm_api_key,
             dj_llm_model=dj_llm_model,
+            audio_backend=audio_backend,
+            lavalink_nodes=lavalink_nodes,
+            alert_webhook_url=alert_webhook_url,
         )

@@ -246,7 +246,7 @@ async def test_lrclib_client_caching_candidates_and_offset(monkeypatch: pytest.M
         ]
 
     monkeypatch.setattr("szeckbot.providers.lyrics.safe_fetch_json", fake_fetch_json)
-    client = LrclibClient(user_agent="Szeckbot/2.0.0 (https://github.com/qylen/szeckbot)")
+    client = LrclibClient(user_agent="Szeckbot/2.0.0 (https://github.com/e-1-s-4/szeckbot)")
 
     res1 = await client.get_lyrics(None, query="Test Song")  # type: ignore[arg-type]
     assert res1 is not None

@@ -24,7 +24,7 @@
 - **Rationale:**
   - Never blocks the Discord gateway heartbeat loop, never disables TLS verification, and caches search queries in a bounded TTL cache.
 
-## 5. Persistence: SQLite via `aiosqlite` + Forward Versioned Migrations (v1 → v6)
+## 5. Persistence: SQLite via `aiosqlite` + Forward Versioned Migrations (v1 → v5)
 - **Decision:** Use SQLite (`aiosqlite`) with `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON`.
 - **Rationale:** Zero external database runtime, safe concurrent writes, and idempotent forward migrations supporting playlists, share codes, favorites, history, analytics privacy opt-out, early-skip signals, moderation policies, audit channel, and guild locale.
 
@@ -39,5 +39,14 @@
 - **Rationale:** Works out-of-the-box offline with zero API keys while supporting optional local or remote LLM prompt expansion safely.
 
 ## 8. Companion Console & Discord Activity (Next.js 15 App Router)
-- **Decision:** Retain Next.js 15 TypeScript UI strictly for the Companion Console (`/`) and Discord Embedded App Activity (`/activity`) with pure client logic decoupled into `lib/` (`filter-engine.ts`, `i18n.ts`, `commands-catalog.ts`) tested with `node:test`.
+- **Decision:** Retain Next.js 15 TypeScript UI strictly for the Companion Console (`/`) and Discord Embedded App Activity (`/activity`) with pure client logic decoupled into `lib/` (`filter-engine.ts`, `i18n.ts`, `commands-catalog.ts`) tested with `tsx --test`.
 - **Rationale:** `@discord/embedded-app-sdk` requires a JavaScript browser runtime inside Discord's iframe, while all audio, permissions, OAuth tokens, and database state remain in Python.
+
+## 9. Pluggable `AudioBackend` Abstraction (FFmpeg Default, Lavalink v4.2+ Opt-In)
+- **Decision:** Introduce `src/szeckbot/audio/backend.py` defining `AudioBackend` and `FilterRoutingDecision`, keeping `FFmpegAudioBackend` as the default backend and shipping an opt-in thin Lavalink v4.2+ REST/WebSocket contract adapter (`LavalinkAudioBackend`) with automatic FFmpeg routing for filters/features Lavalink cannot represent identically (e.g. `loudnorm`, `lofi`, `compressor`, `slowed_reverb`, crossfade, clip-accurate quiz seeking, and soundboard interrupts).
+- **Alternatives Considered:**
+  - *Full switch to Lavalink/Java 17+*: Adds a JVM runtime, higher base RAM, separate container orchestration, and breaks FFmpeg-only DSP filters unless custom Kotlin plugins are maintained.
+  - *`NodeLink` (Node.js) / `Lavende` (Rust)*: Promising alternatives, but neither has been live-benchmarked against Discord DAVE voice in this repo yet.
+- **Decision Gate:** FFmpeg remains the default until live N-guild benchmarks and DAVE handshake tests against real Lavalink v4.2+ nodes prove a clear win. See `docs/BACKEND_RESEARCH.md` and `docs/BENCHMARKS.md`.
+- **Repository:** `https://github.com/e-1-s-4/szeckbot`
+
