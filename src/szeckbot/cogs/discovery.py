@@ -707,7 +707,10 @@ class DiscoverRadioCog(
         user_queued = target_player.queue.count_for_requester(interaction.user.id)
         allowed_tracks: list[QueuedTrack] = []
         for qt in tracks_to_queue[:8]:
-            if not is_dj and len(target_player.queue) + len(allowed_tracks) >= settings.max_queue_size:
+            if (
+                not is_dj
+                and len(target_player.queue) + len(allowed_tracks) >= settings.max_queue_size
+            ):
                 break
             if (
                 not is_dj

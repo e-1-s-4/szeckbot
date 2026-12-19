@@ -195,7 +195,9 @@ async def test_soundboard_while_paused_preserves_resume_state(bot_config: BotCon
             patch("szeckbot.audio.player.discord.PCMVolumeTransformer", return_value=MagicMock()),
             patch("szeckbot.audio.player.asyncio.wait_for", side_effect=_fake_wait_for),
         ):
-            await player.play_soundboard_clip("https://cdn.example.com/horn.mp3", fake_voice_channel)  # type: ignore[arg-type]
+            await player.play_soundboard_clip(
+                "https://cdn.example.com/horn.mp3", fake_voice_channel
+            )  # type: ignore[arg-type]
 
         assert player.state == PlayerState.PAUSED
         assert player._base_position == pytest.approx(42.5)
@@ -294,7 +296,9 @@ async def test_search_select_view_enforces_guild_policies(bot_config: BotConfig)
 
         # DJ-only mode blocks non-DJ selections immediately.
         await bot.settings_repo.update_settings(guild_id, dj_only_queue=True)
-        view2 = SearchSelectView(bot, results=results, user_id=777, guild_id=guild_id, channel_id=10)
+        view2 = SearchSelectView(
+            bot, results=results, user_id=777, guild_id=guild_id, channel_id=10
+        )
         player.enqueue_and_play.reset_mock()
         interaction2 = SimpleNamespace(
             user=member,
@@ -505,9 +509,7 @@ async def test_web_api_dedupe_auth_policies_and_range_stream(bot_config: BotConf
                 provider="youtube",
             ),
         )
-        await bot.settings_repo.update_settings(
-            4200, dj_only_queue=True, max_track_duration=200
-        )
+        await bot.settings_repo.update_settings(4200, dj_only_queue=True, max_track_duration=200)
         r_pl_dj = await client.post(
             "/api/guilds/4200/playlists/Mix/play",
             headers={"Authorization": f"Bearer {tok_listener}"},
@@ -563,7 +565,9 @@ async def test_web_api_dedupe_auth_policies_and_range_stream(bot_config: BotConf
             async def __aexit__(self, *args: Any) -> None:
                 return None
 
-        def _fake_get(url: str, headers: dict[str, str] | None = None, **kwargs: Any) -> _FakeUpstream:
+        def _fake_get(
+            url: str, headers: dict[str, str] | None = None, **kwargs: Any
+        ) -> _FakeUpstream:
             seen_headers["headers"] = headers
             return _FakeUpstream()
 
