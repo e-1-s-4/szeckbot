@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import ctypes.util
 import importlib
 import os
@@ -9,10 +10,29 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from szeckbot.config import BotConfig
+
+WINDOWS_OPUS_DLL_NAMES: tuple[str, ...] = ("opus.dll", "libopus-0.dll", "libopus.dll")
+WINDOWS_OPUS_SEARCH_DIRS: tuple[str, ...] = (
+    r"C:\msys64\ucrt64\bin",
+    r"C:\msys64\mingw64\bin",
+    r"C:\msys64\clang64\bin",
+    r"C:\msys64\usr\bin",
+    r"C:\Program Files\Opus",
+    r"C:\Program Files (x86)\Opus",
+    r"C:\tools\opus",
+    r"C:\vcpkg\installed\x64-windows\bin",
+)
+
+# Keep DLL directory cookies and loaded CDLL handle alive for the lifetime of the process.
+_DLL_DIRECTORY_HANDLES: dict[str, Any] = {}
+_LOADED_OPUS_HANDLE: Any = None
+_LOADED_OPUS_PATH: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,13 +104,222 @@ class OperationalMetrics:
         return self.cache_hits / total
 
 
+def _dedupe_paths(paths: Sequence[str], *, case_insensitive: bool = False) -> list[str]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for raw in paths:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        key = os.path.normcase(cleaned) if case_insensitive else cleaned
+        if case_insensitive:
+            key = key.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(cleaned)
+    return unique
+
+
+def _join_dir_and_dll(directory: str, filename: str) -> str:
+    if "\\" in directory and "/" not in directory:
+        base = directory.rstrip("\\")
+        return f"{base}\\{filename}"
+    return str(Path(directory) / filename)
+
+
+def _get_windows_opus_search_dirs(
+    *,
+    env: Mapping[str, str] | None = None,
+    extra_dirs: Sequence[str | Path] = (),
+) -> list[str]:
+    """Build ordered Windows search directories for Opus DLLs."""
+    active_env = os.environ if env is None else env
+    dirs: list[str] = []
+
+    for extra in extra_dirs:
+        dirs.append(str(extra))
+
+    msystem_prefix = active_env.get("MSYSTEM_PREFIX", "").strip()
+    if msystem_prefix:
+        dirs.append(_join_dir_and_dll(msystem_prefix, "bin"))
+
+    msys2_root = active_env.get("MSYS2_ROOT", "").strip()
+    if msys2_root:
+        for sub in ("ucrt64", "mingw64", "clang64", "usr"):
+            dirs.append(_join_dir_and_dll(_join_dir_and_dll(msys2_root, sub), "bin"))
+
+    dirs.extend(WINDOWS_OPUS_SEARCH_DIRS)
+
+    raw_path = active_env.get("PATH", "")
+    if raw_path:
+        sep = ";" if (";" in raw_path or sys.platform == "win32") else os.pathsep
+        for entry in raw_path.split(sep):
+            cleaned = entry.strip().strip('"')
+            if cleaned:
+                dirs.append(cleaned)
+
+    # Conda / Python executable / virtualenv locations
+    exe_dir = str(Path(sys.executable).resolve().parent) if sys.executable else ""
+    if exe_dir:
+        dirs.append(exe_dir)
+    if sys.prefix:
+        dirs.append(str(Path(sys.prefix) / "Library" / "bin"))
+        dirs.append(str(Path(sys.prefix) / "bin"))
+
+    ffmpeg_path = shutil.which("ffmpeg")
+    if ffmpeg_path:
+        dirs.append(str(Path(ffmpeg_path).resolve().parent))
+
+    return _dedupe_paths(dirs, case_insensitive=True)
+
+
+def find_windows_opus_candidates(
+    *,
+    env: Mapping[str, str] | None = None,
+    extra_dirs: Sequence[str | Path] = (),
+    find_library_fn: Callable[[str], str | None] | None = None,
+    exists_fn: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """Locate existing full-path Opus DLL candidates on Windows in deterministic order."""
+    finder = ctypes.util.find_library if find_library_fn is None else find_library_fn
+    exists = os.path.isfile if exists_fn is None else exists_fn
+    candidates: list[str] = []
+
+    try:
+        found = finder("opus")
+    except Exception:
+        found = None
+    if found and exists(found):
+        candidates.append(found)
+
+    for directory in _get_windows_opus_search_dirs(env=env, extra_dirs=extra_dirs):
+        for dll_name in WINDOWS_OPUS_DLL_NAMES:
+            full_path = _join_dir_and_dll(directory, dll_name)
+            if exists(full_path):
+                candidates.append(full_path)
+
+    return _dedupe_paths(candidates, case_insensitive=True)
+
+
+def _register_dll_directory(directory: str) -> Any | None:
+    """Register a DLL search directory via os.add_dll_directory and retain its cookie."""
+    add_dll_dir = getattr(os, "add_dll_directory", None)
+    if add_dll_dir is None or not directory:
+        return None
+    norm_key = os.path.normcase(directory).lower()
+    if norm_key in _DLL_DIRECTORY_HANDLES:
+        return _DLL_DIRECTORY_HANDLES[norm_key]
+    try:
+        handle = add_dll_dir(directory)
+    except OSError:
+        return None
+    _DLL_DIRECTORY_HANDLES[norm_key] = handle
+    return handle
+
+
+def _get_opus_version_string(lib: Any) -> str | None:
+    """Verify lib exposes opus_get_version_string and return its version string."""
+    fn = getattr(lib, "opus_get_version_string", None)
+    if not callable(fn):
+        return None
+    fn.restype = ctypes.c_char_p
+    raw = fn()
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace").strip() or None
+    if isinstance(raw, str):
+        return raw.strip() or None
+    return None
+
+
+def _format_opus_load_error(path: str, exc: OSError) -> str:
+    """Format a clear error message for Windows DLL loading failures."""
+    winerror = getattr(exc, "winerror", None)
+    msg = str(exc).strip()
+    if winerror == 193:
+        return (
+            f"{path}: {msg} (architecture mismatch; ensure 64-bit Python uses a 64-bit Opus DLL)"
+        )
+    if winerror == 126 or "dependencies" in msg.lower():
+        return (
+            f"{path}: {msg} (a dependent DLL required by this Opus build may be missing; "
+            "ensure the directory containing sibling runtime DLLs is present)"
+        )
+    return f"{path}: {msg}"
+
+
+def _parent_dir_str(full_path: str) -> str:
+    if "\\" in full_path and "/" not in full_path:
+        idx = full_path.rfind("\\")
+        return full_path[:idx] if idx > 0 else full_path
+    return str(Path(full_path).parent)
+
+
+def _load_and_verify_opus_cdll(full_path: str) -> tuple[Any, str | None]:
+    """Load an Opus shared library by full path and verify opus_get_version_string."""
+    _register_dll_directory(_parent_dir_str(full_path))
+    lib = ctypes.CDLL(full_path)
+    fn = getattr(lib, "opus_get_version_string", None)
+    if not callable(fn):
+        raise RuntimeError(
+            f"{full_path} loaded but does not export required symbol 'opus_get_version_string'"
+        )
+    try:
+        version = _get_opus_version_string(lib)
+    except Exception as exc:
+        raise RuntimeError(
+            f"{full_path} loaded but calling 'opus_get_version_string' failed: {exc}"
+        ) from exc
+    return lib, version
+
+
 def ensure_opus_loaded() -> tuple[bool, str]:
     """Ensure discord.opus is loaded across Linux, macOS, and Windows."""
+    global _LOADED_OPUS_HANDLE, _LOADED_OPUS_PATH
     import discord.opus
 
     if discord.opus.is_loaded():
+        if _LOADED_OPUS_PATH:
+            return True, f"Loaded {_LOADED_OPUS_PATH}"
+        loaded_lib = getattr(discord.opus, "_lib", None)
+        lib_name = getattr(loaded_lib, "_name", None)
+        if isinstance(lib_name, str) and lib_name.strip():
+            return True, f"libopus already loaded ({lib_name})"
         return True, "libopus already loaded"
 
+    if sys.platform == "win32":
+        candidates = find_windows_opus_candidates()
+        if not candidates:
+            return (
+                False,
+                "libopus not found on Windows; searched opus.dll, libopus-0.dll, and "
+                r"libopus.dll in PATH, C:\msys64\ucrt64\bin, and common install locations",
+            )
+
+        errors: list[str] = []
+        for candidate in candidates:
+            full_path = os.path.abspath(candidate) if os.path.exists(candidate) else candidate
+            try:
+                lib, version = _load_and_verify_opus_cdll(full_path)
+                discord.opus.load_opus(full_path)
+                if discord.opus.is_loaded():
+                    _LOADED_OPUS_HANDLE = lib
+                    _LOADED_OPUS_PATH = full_path
+                    if version:
+                        return True, f"Loaded {full_path} ({version})"
+                    return True, f"Loaded {full_path}"
+                errors.append(f"{full_path}: discord.opus.load_opus returned without loading library")
+            except OSError as exc:
+                errors.append(_format_opus_load_error(full_path, exc))
+            except Exception as exc:
+                errors.append(f"{full_path}: {exc}")
+
+        return (
+            False,
+            f"Found Opus DLL candidate(s) but failed to load libopus: {'; '.join(errors)}",
+        )
+
+    # Linux and macOS behavior preserved
     candidates: list[str] = []
     found = ctypes.util.find_library("opus")
     if found:
@@ -99,13 +328,12 @@ def ensure_opus_loaded() -> tuple[bool, str]:
         candidates.extend(["libopus.so.0", "libopus.so"])
     elif sys.platform == "darwin":
         candidates.extend(["libopus.0.dylib", "libopus.dylib", "/opt/homebrew/lib/libopus.dylib"])
-    elif sys.platform == "win32":
-        candidates.extend(["opus.dll", "libopus-0.dll"])
 
     for candidate in candidates:
         try:
             discord.opus.load_opus(candidate)
             if discord.opus.is_loaded():
+                _LOADED_OPUS_PATH = candidate
                 return True, f"Loaded {candidate}"
         except OSError:
             continue
