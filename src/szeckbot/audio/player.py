@@ -163,10 +163,16 @@ class GuildPlayer:
         target_channel: Any = voice_channel
         if orchestrator is not None and self.assigned_bot_index != 0:
             worker_guild = orchestrator.get_guild(self.guild_id, self.assigned_bot_index)
-            if worker_guild is not None:
-                chan_match = worker_guild.get_channel(voice_channel.id)
-                if chan_match is not None:
-                    target_channel = chan_match
+            if worker_guild is None:
+                raise RuntimeError(
+                    f"Orchestra worker #{self.assigned_bot_index + 1} is not available in this server."
+                )
+            chan_match = worker_guild.get_channel(voice_channel.id)
+            if chan_match is None:
+                raise RuntimeError(
+                    f"Orchestra worker #{self.assigned_bot_index + 1} cannot see voice channel {voice_channel.id}."
+                )
+            target_channel = chan_match
 
         if use_lavalink is None:
             decision = self._resolve_backend_decision()
@@ -177,7 +183,11 @@ class GuildPlayer:
             want_lavalink = bool(use_lavalink and self._lavalink_manager() is not None)
 
         guild = target_channel.guild
-        voice_client = self.get_voice_client() or getattr(guild, "voice_client", None)
+        voice_client = (
+            self.get_voice_client()
+            if orchestrator is not None
+            else (self.get_voice_client() or getattr(guild, "voice_client", None))
+        )
         is_ll_vc = isinstance(voice_client, LavalinkVoiceClient)
 
         if voice_client is not None and voice_client.is_connected() and (is_ll_vc == want_lavalink):
@@ -202,6 +212,8 @@ class GuildPlayer:
                     )
                     if started and was_paused:
                         voice_client.pause()
+                        self._base_position = max(0.0, resume_pos)
+                        self._started_monotonic = None
                         self.transition(PlayerState.PAUSED)
                 else:
                     self.transition(PlayerState.IDLE)
@@ -225,7 +237,11 @@ class GuildPlayer:
         for attempt in range(3):
             try:
                 self._voice_generation += 1
-                existing_vc = self.get_voice_client() or getattr(guild, "voice_client", None)
+                existing_vc = (
+                    self.get_voice_client()
+                    if orchestrator is not None
+                    else (self.get_voice_client() or getattr(guild, "voice_client", None))
+                )
                 if existing_vc is not None:
                     with contextlib.suppress(Exception):
                         await existing_vc.disconnect(force=True)
@@ -1102,6 +1118,7 @@ class GuildPlayer:
                                         await ll.seek(self.guild_id, target_seg.end_time)
                                         self._base_position = target_seg.end_time
                                         self._started_monotonic = time.monotonic()
+                                        await self._refresh_panel_soon(force=True)
                                         continue
                                 await self._start_track_locked(
                                     track,
@@ -1461,12 +1478,13 @@ class GuildPlayer:
         async with self.lock:
             self._touch_activity()
             was_playing = self.state == PlayerState.PLAYING and self.current is not None
+            was_paused = self.state == PlayerState.PAUSED and self.current is not None
             saved_track = self.current
-            saved_pos = self.playback_position() if was_playing else 0.0
+            saved_pos = self.playback_position() if (was_playing or was_paused) else 0.0
             saved_state = self.state
             was_lavalink = self._active_backend == "lavalink"
 
-            if was_playing:
+            if was_playing or was_paused:
                 self._base_position = saved_pos
                 self._started_monotonic = None
             self._cancel_sponsor_task()
@@ -1529,3 +1547,14 @@ class GuildPlayer:
                     settings=settings,
                     record_history=False,
                 )
+            elif (
+                was_paused
+                and saved_track is not None
+                and self.current is saved_track
+                and saved_state == PlayerState.PAUSED
+            ):
+                # Mark pending reapply so the next /resume restarts cleanly from saved_pos
+                self._base_position = saved_pos
+                self._started_monotonic = None
+                self._pending_filter_reapply = True
+                await self._refresh_panel_soon(force=True)

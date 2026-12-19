@@ -15,6 +15,8 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat,
+  Repeat1,
   Search,
   Shuffle,
   SkipBack,
@@ -24,6 +26,7 @@ import {
   Trophy,
   Users,
   Volume2,
+  X,
 } from "lucide-react";
 import {
   ApiClientOptions,
@@ -123,7 +126,8 @@ export function ActivityApp() {
   const [lyricsTrackUrl, setLyricsTrackUrl] = useState("");
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
-  // Reactions & Trivia
+  // Reactions, Favorites & Trivia
+  const [favoriteUrls, setFavoriteUrls] = useState<Set<string>>(() => new Set());
   const [bursts, setBursts] = useState<FloatingBurst[]>([]);
   const burstSeqRef = useRef(0);
   const [quiz, setQuiz] = useState<QuizStatePayload>({ active: false });
@@ -204,6 +208,23 @@ export function ActivityApp() {
             list[0] ||
             null;
           setSelectedGuildId(preferred?.id ?? null);
+          apiRequest<{ favorites: Array<{ url: string }> }>(
+            "/favorites",
+            { method: "GET" },
+            {
+              apiBase: res.apiBase,
+              bearerToken: res.bearerToken,
+              csrfToken: res.csrfToken,
+            },
+          )
+            .then((favRes) => {
+              if (active) {
+                setFavoriteUrls(new Set((favRes.favorites ?? []).map((f) => f.url)));
+              }
+            })
+            .catch(() => {
+              // ignore transient favorites load failure
+            });
         }
       })
       .catch(() => {
@@ -596,6 +617,8 @@ export function ActivityApp() {
           emoji,
         }),
       );
+    } else {
+      setNotice("Live connection is reconnecting — try reacting in a moment.");
     }
   };
 
@@ -643,6 +666,15 @@ export function ActivityApp() {
         },
         apiOpts,
       );
+      setFavoriteUrls((prev) => {
+        const next = new Set(prev);
+        if (res.favorited) {
+          next.add(cur.webpageUrl);
+        } else {
+          next.delete(cur.webpageUrl);
+        }
+        return next;
+      });
       setNotice(res.favorited ? `Saved '${cur.title}'` : `Removed '${cur.title}'`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Favorite toggle failed.");
@@ -697,6 +729,15 @@ export function ActivityApp() {
   const isPlaying = playerState?.state === "playing";
   const isActive = isPlaying || playerState?.state === "paused";
   const activeGuild = guilds.find((g) => g.id === selectedGuildId) ?? null;
+  const isCurrentFavorited = Boolean(current && favoriteUrls.has(current.webpageUrl));
+  const progressPct =
+    duration > 0 && !current?.isLive
+      ? Math.min(100, Math.max(0, (displayPosition / duration) * 100))
+      : 0;
+  const totalQueueSeconds = (playerState?.queue ?? []).reduce(
+    (sum, item) => sum + (item.duration ?? 0),
+    0,
+  );
 
   return (
     <div className="relative mx-auto max-w-4xl px-3 py-4 sm:px-5 space-y-4">
@@ -761,8 +802,20 @@ export function ActivityApp() {
       </div>
 
       {notice && (
-        <div className="rounded-md border border-white/10 bg-[#121722] px-3.5 py-2 text-xs text-slate-200">
-          {notice}
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center justify-between gap-2 rounded-md border border-white/10 bg-[#121722] px-3.5 py-2 text-xs text-slate-200"
+        >
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss notification"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-100 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -796,10 +849,12 @@ export function ActivityApp() {
                 <button
                   type="button"
                   onClick={() => void handleToggleFav()}
-                  aria-label="Favorite track"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded border border-white/10 bg-[#0D111A] text-slate-300 hover:text-rose-400 cursor-pointer"
+                  aria-label={isCurrentFavorited ? "Remove from favorites" : "Favorite track"}
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded border border-white/10 bg-[#0D111A] hover:text-rose-400 cursor-pointer ${
+                    isCurrentFavorited ? "text-rose-400" : "text-slate-300"
+                  }`}
                 >
-                  <Heart className="h-4 w-4" />
+                  <Heart className={`h-4 w-4 ${isCurrentFavorited ? "fill-rose-400" : ""}`} />
                 </button>
               )}
             </div>
@@ -823,6 +878,22 @@ export function ActivityApp() {
             aria-label="Live audio spectrum visualizer"
           />
         </div>
+
+        {/* Progress Bar */}
+        {current && duration > 0 && !current.isLive && (
+          <div className="space-y-1">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full bg-indigo-400 transition-[width] duration-200"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <div className="flex justify-between font-mono text-[10px] text-slate-400 tabular-nums">
+              <span>{formatDuration(displayPosition)}</span>
+              <span>{formatDuration(duration)}</span>
+            </div>
+          </div>
+        )}
 
         {/* Transport & Reaction Row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -860,6 +931,56 @@ export function ActivityApp() {
                 ? dict.activity.skip
                 : `${dict.activity.vote} (${playerState?.voteSkips.count ?? 0}/${playerState?.voteSkips.threshold ?? 1})`}
             </button>
+            {canControl && (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!playerState) return;
+                    const nextLoop =
+                      playerState.loopMode === "off"
+                        ? "track"
+                        : playerState.loopMode === "track"
+                          ? "queue"
+                          : "off";
+                    void postAction(`/guilds/${selectedGuildId}/player/loop`, { mode: nextLoop });
+                  }}
+                  title={`Loop: ${playerState?.loopMode ?? "off"}`}
+                  className={`inline-flex h-10 items-center gap-1 rounded-md border px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer ${
+                    playerState?.loopMode !== "off"
+                      ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
+                      : "border-white/10 bg-[#0D111A] text-slate-300"
+                  }`}
+                >
+                  {playerState?.loopMode === "track" ? (
+                    <Repeat1 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Repeat className="h-3.5 w-3.5" />
+                  )}
+                  <span className="capitalize hidden sm:inline">{playerState?.loopMode ?? "off"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    playerState &&
+                    void postAction(`/guilds/${selectedGuildId}/player/autoplay`, {
+                      enabled: !playerState.autoplay,
+                    })
+                  }
+                  title="Toggle Autoplay"
+                  className={`inline-flex h-10 items-center gap-1 rounded-md border px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer ${
+                    playerState?.autoplay
+                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                      : "border-white/10 bg-[#0D111A] text-slate-300"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Auto</span>
+                </button>
+              </>
+            )}
           </div>
 
           {/* Live Reactions */}
@@ -868,8 +989,10 @@ export function ActivityApp() {
               <button
                 key={emoji}
                 type="button"
+                disabled={!wsConnected}
+                title={wsConnected ? `Send ${emoji} reaction` : "Reconnecting live reactions..."}
                 onClick={() => sendReaction(emoji)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-sm hover:bg-white/10 cursor-pointer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-sm hover:bg-white/10 disabled:opacity-40 cursor-pointer"
               >
                 {emoji}
               </button>
@@ -1029,6 +1152,11 @@ export function ActivityApp() {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-slate-300">
                   {dict.activity.upcomingTracks}
+                  {totalQueueSeconds > 0 && (
+                    <span className="ml-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                      · {formatDuration(totalQueueSeconds)}
+                    </span>
+                  )}
                 </span>
                 {canControl && (playerState?.queueLength ?? 0) > 1 && (
                   <button

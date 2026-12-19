@@ -50,6 +50,7 @@ from szeckbot.providers import (
 )
 from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.security import UserCooldownLimiter, redact_secrets
+from szeckbot.security.ssrf import validate_http_url_async
 from szeckbot.ui.embeds import build_now_playing_embed, error_embed
 from szeckbot.ui.views import NowPlayingView
 from szeckbot.web.server import WebServerManager
@@ -141,6 +142,7 @@ class Szeckbot(commands.AutoShardedBot):
         self._persistent_view: NowPlayingView | None = None
         self._commands_synced: bool = False
         self._sessions_restored: bool = False
+        self._alert_last_sent: dict[str, float] = {}
 
     @property
     def http_session(self) -> aiohttp.ClientSession:
@@ -180,19 +182,77 @@ class Szeckbot(commands.AutoShardedBot):
         elif event_type == "TrackExceptionEvent":
             raw_exc = payload.get("exception")
             exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
+            exc_msg = str(exc_info.get("message") or payload)
             logger.warning(
                 "Lavalink TrackExceptionEvent in guild %s: %s",
                 guild_id,
-                exc_info.get("message") or payload,
+                exc_msg,
             )
+            if self.config.alert_webhook_url:
+                self.track_task(
+                    self.send_alert(
+                        "Lavalink Track Exception",
+                        f"Guild `{guild_id}`: {exc_msg}",
+                        key=f"ll_exc:{guild_id}",
+                        cooldown_seconds=120.0,
+                    ),
+                    name=f"alert-ll-exc-{guild_id}",
+                )
             self.schedule_track_end(guild_id, player._generation, True)
         elif event_type == "TrackStuckEvent":
+            threshold = payload.get("thresholdMs")
             logger.warning(
                 "Lavalink TrackStuckEvent in guild %s (thresholdMs=%s)",
                 guild_id,
-                payload.get("thresholdMs"),
+                threshold,
             )
+            if self.config.alert_webhook_url:
+                self.track_task(
+                    self.send_alert(
+                        "Lavalink Track Stuck",
+                        f"Guild `{guild_id}` (thresholdMs={threshold})",
+                        key=f"ll_stuck:{guild_id}",
+                        cooldown_seconds=120.0,
+                    ),
+                    name=f"alert-ll-stuck-{guild_id}",
+                )
             self.schedule_track_end(guild_id, player._generation, True)
+
+    async def send_alert(
+        self,
+        title: str,
+        detail: str,
+        *,
+        key: str | None = None,
+        cooldown_seconds: float = 60.0,
+    ) -> bool:
+        """Send an SSRF-checked, rate-limited operational alert to SZECKBOT_ALERT_WEBHOOK_URL."""
+        raw_url = (self.config.alert_webhook_url or "").strip()
+        if not raw_url:
+            return False
+        bucket = key or title
+        now = time.monotonic()
+        last = self._alert_last_sent.get(bucket, 0.0)
+        if now - last < max(5.0, cooldown_seconds):
+            return False
+        try:
+            safe_url = await validate_http_url_async(raw_url)
+        except Exception as exc:
+            logger.debug("Alert webhook URL rejected by SSRF guard: %s", exc)
+            return False
+        self._alert_last_sent[bucket] = now
+        safe_title = redact_secrets(title, [self.config.discord_token])[:200]
+        safe_detail = redact_secrets(detail, [self.config.discord_token])[:1500]
+        payload = {
+            "content": f"**[Szeckbot Alert] {safe_title}**\n{safe_detail}",
+        }
+        try:
+            timeout = aiohttp.ClientTimeout(total=8.0)
+            async with self.http_session.post(safe_url, json=payload, timeout=timeout) as resp:
+                return 200 <= resp.status < 300
+        except Exception as exc:
+            logger.debug("Failed sending alert webhook: %s", exc)
+            return False
 
     def track_task(
         self, coro: Coroutine[Any, Any, Any], *, name: str | None = None
@@ -370,6 +430,8 @@ class Szeckbot(commands.AutoShardedBot):
                 player = self.players.get(sess.guild_id, bot_index=sess.bot_index)
                 player.volume = max(0, min(200, sess.volume))
                 player.autoplay = sess.autoplay
+                if sess.text_channel_id:
+                    player.last_text_channel_id = sess.text_channel_id
                 with contextlib.suppress(ValueError):
                     player.loop_mode = LoopMode(sess.loop_mode)
                 if restored_tracks:
@@ -486,8 +548,13 @@ class Szeckbot(commands.AutoShardedBot):
         embed = build_now_playing_embed(player, settings)
         view = self._persistent_view or NowPlayingView(self)
         try:
-            msg = await channel.fetch_message(settings.now_playing_message_id)
-            await msg.edit(embed=embed, view=view)
+            get_partial = getattr(channel, "get_partial_message", None)
+            if callable(get_partial):
+                msg = get_partial(settings.now_playing_message_id)
+                await msg.edit(embed=embed, view=view)
+            else:
+                msg = await channel.fetch_message(settings.now_playing_message_id)
+                await msg.edit(embed=embed, view=view)
         except discord.NotFound:
             if settings.request_channel_id == settings.now_playing_channel_id and isinstance(
                 channel, discord.TextChannel

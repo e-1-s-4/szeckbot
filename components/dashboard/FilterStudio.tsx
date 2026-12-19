@@ -354,6 +354,8 @@ export function FilterStudio({
 
       {feedback && (
         <div
+          role="status"
+          aria-live="polite"
           className={`rounded-md border px-3.5 py-2.5 text-xs ${
             feedback.kind === "ok"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
@@ -617,6 +619,46 @@ export function FilterStudio({
               value={config.reverb}
               onChange={(e) =>
                 setConfig((p) => ({ ...p, key: "custom", reverb: Number(e.target.value) }))
+              }
+              className="w-full"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300">Bass Shelf</span>
+              <span className="font-mono text-indigo-300 tabular-nums">
+                {config.bass > 0 ? `+${config.bass.toFixed(1)}` : config.bass.toFixed(1)} dB
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-12}
+              max={15}
+              step={0.5}
+              value={config.bass}
+              onChange={(e) =>
+                setConfig((p) => ({ ...p, key: "custom", bass: Number(e.target.value) }))
+              }
+              className="w-full"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <div className="flex justify-between text-xs">
+              <span className="text-slate-300">Treble Shelf</span>
+              <span className="font-mono text-indigo-300 tabular-nums">
+                {config.treble > 0 ? `+${config.treble.toFixed(1)}` : config.treble.toFixed(1)} dB
+              </span>
+            </div>
+            <input
+              type="range"
+              min={-12}
+              max={15}
+              step={0.5}
+              value={config.treble}
+              onChange={(e) =>
+                setConfig((p) => ({ ...p, key: "custom", treble: Number(e.target.value) }))
               }
               className="w-full"
             />

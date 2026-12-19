@@ -201,9 +201,15 @@ class PlaybackCog(commands.Cog):
         accepted: list[QueuedTrack] = []
         rejected_count = 0
         user_limit_capped = 0
+        queue_full_capped = 0
         max_add_for_user = (
             settings.max_user_queue_items - user_queued
             if (not is_dj and settings.max_user_queue_items > 0)
+            else None
+        )
+        max_add_for_queue = (
+            settings.max_queue_size - len(player.queue)
+            if (not is_dj and settings.max_queue_size > 0)
             else None
         )
         for meta in tracks_meta:
@@ -214,6 +220,9 @@ class PlaybackCog(commands.Cog):
                 and meta.duration > settings.max_track_duration
             ):
                 rejected_count += 1
+                continue
+            if max_add_for_queue is not None and len(accepted) >= max_add_for_queue:
+                queue_full_capped += 1
                 continue
             if max_add_for_user is not None and len(accepted) >= max_add_for_user:
                 user_limit_capped += 1
@@ -228,6 +237,16 @@ class PlaybackCog(commands.Cog):
             )
 
         if not accepted:
+            if queue_full_capped > 0 and rejected_count == 0 and user_limit_capped == 0:
+                return error_embed(
+                    "Queue Full",
+                    f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
+                )
+            if user_limit_capped > 0 and rejected_count == 0:
+                return error_embed(
+                    "Queue Limit Reached",
+                    f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
+                )
             max_mins = settings.max_track_duration // 60
             return error_embed(
                 "Track Duration Limit",
@@ -240,7 +259,7 @@ class PlaybackCog(commands.Cog):
 
         if playlist_title is not None:
             msg = f"Queued **{len(accepted)}** tracks from **{playlist_title}**."
-            if truncated or user_limit_capped:
+            if truncated or user_limit_capped or queue_full_capped:
                 msg += " *(Playlist capped by queue limits.)*"
             if rejected_count:
                 msg += f" *({rejected_count} skipped for exceeding max track duration.)*"
@@ -317,6 +336,13 @@ class PlaybackCog(commands.Cog):
             or interaction.guild is None
             or not isinstance(interaction.user, discord.Member)
         ):
+            return
+        cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "play")
+        if not cd.allowed:
+            await interaction.response.send_message(
+                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
+                ephemeral=True,
+            )
             return
         await interaction.response.defer()
         try:

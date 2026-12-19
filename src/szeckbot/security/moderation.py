@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any
 import discord
 
 from szeckbot.db.models import GuildSettings
-from szeckbot.ui.embeds import info_embed
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
@@ -107,6 +106,8 @@ async def log_audit_event(
             channel = await bot.fetch_channel(settings.audit_channel_id)
     if not isinstance(channel, discord.abc.Messageable):
         return
+
+    from szeckbot.ui.embeds import info_embed
 
     body = detail if actor_id is None else f"{detail}\n**Actor:** <@{actor_id}>"
     embed = info_embed(f"Audit · {title}", body)

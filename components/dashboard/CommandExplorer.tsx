@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Check, Copy, Search, Terminal } from "lucide-react";
+import { Check, Copy, Search, Terminal, X } from "lucide-react";
 import { COMMAND_CATALOG, CommandEntry } from "@/lib/commands-catalog";
 
 const CATEGORIES: Array<"All" | CommandEntry["category"]> = [
@@ -63,8 +63,19 @@ export function CommandExplorer() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter commands..."
-            className="w-full rounded-md border border-white/10 bg-[#10131a] py-2 pl-9 pr-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500/60 focus:outline-none"
+            aria-label="Filter slash commands"
+            className="w-full rounded-md border border-white/10 bg-[#10131a] py-2 pl-9 pr-8 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500/60 focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear command search"
+              className="absolute right-2 top-2 inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 hover:bg-white/10 hover:text-zinc-200 cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -85,6 +96,24 @@ export function CommandExplorer() {
         ))}
       </div>
 
+      {filtered.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-white/10 bg-[#10131a] p-8 text-center space-y-2">
+          <p className="text-sm font-medium text-zinc-200">No commands match your filter</p>
+          <p className="text-xs text-zinc-400">
+            Try clearing your search or switching back to all categories.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setQuery("");
+              setCategory("All");
+            }}
+            className="mt-2 inline-flex h-8 items-center rounded-md border border-white/10 bg-white/5 px-3 text-xs font-medium text-zinc-200 hover:bg-white/10 cursor-pointer"
+          >
+            Reset Filters
+          </button>
+        </div>
+      ) : (
       <div className="grid gap-3 md:grid-cols-2">
         {filtered.map((item) => (
           <div
@@ -128,6 +157,7 @@ export function CommandExplorer() {
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 }

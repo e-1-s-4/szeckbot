@@ -413,6 +413,7 @@ export default function SzeckbotCompanionPage() {
                 <button
                   key={tab.id}
                   type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => setActiveTab(tab.id)}
                   className={`inline-flex h-10 items-center gap-2 rounded-md px-3 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     active
@@ -489,6 +490,7 @@ export default function SzeckbotCompanionPage() {
               <button
                 key={tab.id}
                 type="button"
+                aria-current={active ? "page" : undefined}
                 onClick={() => setActiveTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
                   active

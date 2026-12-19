@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import math
+import re
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin
 
@@ -198,6 +199,7 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
         app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
         app.router.add_post("/api/guilds/{guild_id}/queue/reverse", self.queue_reverse)
+        app.router.add_post("/api/guilds/{guild_id}/queue/dedupe", self.queue_dedupe)
         app.router.add_post("/api/guilds/{guild_id}/queue/clear", self.queue_clear)
         app.router.add_delete("/api/guilds/{guild_id}/queue/{pos}", self.queue_remove)
 
@@ -617,13 +619,19 @@ class ApiRouter:
         except SSRFError as exc:
             return web.json_response({"error": str(exc)}, status=403)
 
-        resp_stream = web.StreamResponse(status=200)
+        upstream_headers: dict[str, str] = {}
+        raw_range = request.headers.get("Range", "").strip()
+        if raw_range and re.fullmatch(r"bytes=\d*-\d*", raw_range) and raw_range != "bytes=-":
+            upstream_headers["Range"] = raw_range
+
+        resp_stream: web.StreamResponse | None = None
         prepared = False
         try:
             timeout = aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=20.0)
             for _ in range(4):
                 async with self.bot.http_session.get(
                     current_url,
+                    headers=upstream_headers or None,
                     allow_redirects=False,
                     timeout=timeout,
                 ) as upstream:
@@ -637,6 +645,8 @@ class ApiRouter:
                             )
                         current_url = await validate_http_url_async(urljoin(current_url, location))
                         continue
+                    if upstream.status == 416:
+                        return web.Response(status=416)
                     if upstream.status >= 400:
                         return web.json_response(
                             {"error": f"Upstream stream returned HTTP {upstream.status}."},
@@ -659,9 +669,24 @@ class ApiRouter:
                         if raw_ctype.startswith("audio/") or raw_ctype in allowed_audio_types
                         else "audio/mpeg"
                     )
+                    stream_status = 206 if upstream.status == 206 else 200
+                    resp_stream = web.StreamResponse(status=stream_status)
                     resp_stream.content_type = safe_ctype
                     resp_stream.headers["X-Content-Type-Options"] = "nosniff"
                     resp_stream.headers["Cache-Control"] = "no-store"
+                    accept_ranges = upstream.headers.get("Accept-Ranges", "").strip()
+                    if accept_ranges in {"bytes", "none"}:
+                        resp_stream.headers["Accept-Ranges"] = accept_ranges
+                    elif stream_status == 206:
+                        resp_stream.headers["Accept-Ranges"] = "bytes"
+                    content_range = upstream.headers.get("Content-Range", "").strip()
+                    if content_range and re.fullmatch(
+                        r"bytes\s+(\d+-\d+|\*)/(\d+|\*)", content_range
+                    ):
+                        resp_stream.headers["Content-Range"] = content_range
+                    content_length = upstream.headers.get("Content-Length", "").strip()
+                    if content_length.isdigit():
+                        resp_stream.headers["Content-Length"] = content_length
                     await resp_stream.prepare(request)
                     prepared = True
                     async for chunk in upstream.content.iter_chunked(16384):
@@ -670,12 +695,12 @@ class ApiRouter:
                     return resp_stream
             return web.json_response({"error": "Too many upstream redirects."}, status=502)
         except SSRFError as exc:
-            if not prepared:
+            if not prepared or resp_stream is None:
                 return web.json_response({"error": str(exc)}, status=403)
             return resp_stream
         except Exception as exc:
             logger.debug("Stream proxy error for guild %s: %s", gid, exc)
-            if not prepared:
+            if not prepared or resp_stream is None:
                 return web.json_response(
                     {"error": "Upstream audio stream unavailable."}, status=502
                 )
@@ -1226,6 +1251,19 @@ class ApiRouter:
             }
         )
 
+    async def queue_dedupe(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        async with player.lock:
+            removed = player.queue.dedupe()
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "removed": removed,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
     async def queue_clear(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, _ = await self._control_guard(request)
         async with player.lock:
@@ -1387,6 +1425,13 @@ class ApiRouter:
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
             ) from exc
 
+        is_dj = is_dj_or_admin(member, settings)
+        if settings.dj_only_queue and not is_dj:
+            return web.json_response(
+                {"error": "This server currently restricts queueing to DJs and admins."},
+                status=403,
+            )
+
         pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
         if pl is None:
             return web.json_response({"error": f"Playlist '{name}' not found."}, status=404)
@@ -1405,27 +1450,73 @@ class ApiRouter:
 
         from szeckbot.providers.models import TrackMetadata
 
-        queued = [
-            QueuedTrack(
-                metadata=TrackMetadata(
-                    track_id=it.url,
-                    title=it.title,
-                    artist=it.artist,
-                    webpage_url=it.url,
-                    provider=it.provider,
-                    duration=it.duration,
-                    thumbnail_url=it.thumbnail_url,
-                    needs_stream_refresh=True,
-                ),
-                requester_id=member.id,
-                requester_name=member.display_name,
-                request_channel_id=player.last_text_channel_id or 0,
+        queued: list[QueuedTrack] = []
+        skipped_count = 0
+        existing_user_count = player.queue.count_for_requester(member.id)
+        registry = getattr(self.bot, "provider_registry", None)
+        for it in items:
+            if (
+                not is_dj
+                and registry is not None
+                and not registry.is_source_allowed(
+                    it.provider,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+            ):
+                skipped_count += 1
+                continue
+            try:
+                check_blocked_content(f"{it.title} {it.artist}", settings)
+            except ValueError:
+                skipped_count += 1
+                continue
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and it.duration
+                and it.duration > settings.max_track_duration
+            ):
+                skipped_count += 1
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                skipped_count += 1
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and existing_user_count + len(queued) >= settings.max_user_queue_items
+            ):
+                skipped_count += 1
+                break
+            queued.append(
+                QueuedTrack(
+                    metadata=TrackMetadata(
+                        track_id=it.url,
+                        title=it.title,
+                        artist=it.artist,
+                        webpage_url=it.url,
+                        provider=it.provider,
+                        duration=it.duration,
+                        thumbnail_url=it.thumbnail_url,
+                        needs_stream_refresh=True,
+                    ),
+                    requester_id=member.id,
+                    requester_name=member.display_name,
+                    request_channel_id=player.last_text_channel_id or 0,
+                )
             )
-            for it in items
-        ]
+        if not queued:
+            return web.json_response(
+                {"error": "No playlist tracks fit the server duration, source, or queue limits."},
+                status=400,
+            )
         await player.enqueue_and_play(queued, vc_channel)
         await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
-        return web.json_response({"ok": True, "queuedCount": len(queued)})
+        skipped_count = len(items) - len(queued)
+        return web.json_response(
+            {"ok": True, "queuedCount": len(queued), "skippedCount": skipped_count}
+        )
 
     async def playlists_delete(self, request: web.Request) -> web.Response:
         sess = self._require_session(request, mutation=True)
@@ -1484,6 +1575,17 @@ class ApiRouter:
 
         if not url and gid_raw.isdigit():
             gid = int(gid_raw)
+            try:
+                settings = await self.bot.settings_repo.get_settings(gid)
+                authorize_guild_member(self.bot, sess, gid, settings=settings)
+            except PermissionError as exc:
+                raise web.HTTPForbidden(
+                    text=json.dumps({"error": str(exc)}), content_type="application/json"
+                ) from exc
+            except LookupError as exc:
+                raise web.HTTPNotFound(
+                    text=json.dumps({"error": str(exc)}), content_type="application/json"
+                ) from exc
             player = self.bot.players.get(gid, bot_index=bidx)
             if player.current is not None:
                 m = player.current.metadata
@@ -1536,6 +1638,13 @@ class ApiRouter:
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
             ) from exc
 
+        is_dj = is_dj_or_admin(member, settings)
+        if settings.dj_only_queue and not is_dj:
+            return web.json_response(
+                {"error": "This server currently restricts queueing to DJs and admins."},
+                status=403,
+            )
+
         favs = await self.bot.favorites_repo.list_favorites(sess.user_id, limit=50)
         if not favs:
             return web.json_response({"error": "No favorite tracks saved."}, status=400)
@@ -1551,27 +1660,73 @@ class ApiRouter:
 
         from szeckbot.providers.models import TrackMetadata
 
-        queued = [
-            QueuedTrack(
-                metadata=TrackMetadata(
-                    track_id=f.url,
-                    title=f.title,
-                    artist=f.artist,
-                    webpage_url=f.url,
-                    provider=f.provider,
-                    duration=f.duration,
-                    thumbnail_url=f.thumbnail_url,
-                    needs_stream_refresh=True,
-                ),
-                requester_id=member.id,
-                requester_name=member.display_name,
-                request_channel_id=player.last_text_channel_id or 0,
+        queued: list[QueuedTrack] = []
+        skipped_count = 0
+        existing_user_count = player.queue.count_for_requester(member.id)
+        registry = getattr(self.bot, "provider_registry", None)
+        for f in favs:
+            if (
+                not is_dj
+                and registry is not None
+                and not registry.is_source_allowed(
+                    f.provider,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+            ):
+                skipped_count += 1
+                continue
+            try:
+                check_blocked_content(f"{f.title} {f.artist}", settings)
+            except ValueError:
+                skipped_count += 1
+                continue
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and f.duration
+                and f.duration > settings.max_track_duration
+            ):
+                skipped_count += 1
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                skipped_count += 1
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and existing_user_count + len(queued) >= settings.max_user_queue_items
+            ):
+                skipped_count += 1
+                break
+            queued.append(
+                QueuedTrack(
+                    metadata=TrackMetadata(
+                        track_id=f.url,
+                        title=f.title,
+                        artist=f.artist,
+                        webpage_url=f.url,
+                        provider=f.provider,
+                        duration=f.duration,
+                        thumbnail_url=f.thumbnail_url,
+                        needs_stream_refresh=True,
+                    ),
+                    requester_id=member.id,
+                    requester_name=member.display_name,
+                    request_channel_id=player.last_text_channel_id or 0,
+                )
             )
-            for f in favs
-        ]
+        if not queued:
+            return web.json_response(
+                {"error": "No favorite tracks fit the server duration, source, or queue limits."},
+                status=400,
+            )
         await player.enqueue_and_play(queued, vc_channel)
         await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
-        return web.json_response({"ok": True, "queuedCount": len(queued)})
+        skipped_count = len(favs) - len(queued)
+        return web.json_response(
+            {"ok": True, "queuedCount": len(queued), "skippedCount": skipped_count}
+        )
 
     async def filter_presets_list(self, request: web.Request) -> web.Response:
         sess = self._require_session(request)

@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bot,
+  CopyMinus,
   Disc3,
   GripVertical,
   Heart,
@@ -29,6 +30,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   ApiClientOptions,
@@ -91,13 +93,17 @@ export function LivePlayerConsole({
   const [scrubPos, setScrubPos] = useState<number | null>(null);
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
 
-  // Queue Drag-and-Drop
+  // Queue Drag-and-Drop + filter
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
   const [dragOverPos, setDragOverPos] = useState<number | null>(null);
+  const [queueFilter, setQueueFilter] = useState("");
+  const lastNonZeroVolumeRef = useRef<number>(80);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchSource, setSearchSource] = useState<"youtube" | "soundcloud" | "bandcamp">("youtube");
+  const [searchSource, setSearchSource] = useState<"youtube" | "soundcloud" | "bandcamp" | "radio">(
+    "youtube",
+  );
   const [searchResults, setSearchResults] = useState<TrackItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [directQuery, setDirectQuery] = useState("");
@@ -169,6 +175,67 @@ export function LivePlayerConsole({
     },
     [selectedGuildId, selectedBotIndex, apiOpts, onStateUpdated, onRequestRefresh, showNotice],
   );
+
+  useEffect(() => {
+    const vol = playerState?.volume;
+    if (typeof vol === "number" && vol > 0) {
+      lastNonZeroVolumeRef.current = vol;
+    }
+  }, [playerState?.volume]);
+
+  // Global keyboard shortcuts (Space play/pause, ArrowLeft/ArrowRight ±10s, M mute)
+  useEffect(() => {
+    if (!auth?.authenticated || !selectedGuildId || !playerState?.permissions.canControl) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      if (e.code === "Space" && (playerState.state === "playing" || playerState.state === "paused")) {
+        e.preventDefault();
+        void postAction(
+          `/guilds/${selectedGuildId}/player/${playerState.state === "playing" ? "pause" : "resume"}`,
+        );
+      } else if (
+        e.code === "ArrowLeft" &&
+        playerState.current &&
+        !playerState.current.isLive &&
+        playerState.current.duration
+      ) {
+        e.preventDefault();
+        void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+          seconds: Math.max(0, Math.floor(displayPosition - 10)),
+        });
+      } else if (
+        e.code === "ArrowRight" &&
+        playerState.current &&
+        !playerState.current.isLive &&
+        playerState.current.duration
+      ) {
+        e.preventDefault();
+        void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+          seconds: Math.min(playerState.current.duration, Math.floor(displayPosition + 10)),
+        });
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        const nextVol = playerState.volume === 0 ? lastNonZeroVolumeRef.current || 80 : 0;
+        void postAction(`/guilds/${selectedGuildId}/player/volume`, { volume: nextVol });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [auth?.authenticated, selectedGuildId, playerState, displayPosition, postAction]);
 
   // Load favorites on sign-in
   const loadLibrary = useCallback(async () => {
@@ -546,6 +613,20 @@ export function LivePlayerConsole({
   const isPlaying = playerState?.state === "playing";
   const isPaused = playerState?.state === "paused";
   const isActive = isPlaying || isPaused;
+  const activeBackend = (playerState?.activeBackend ?? playerState?.audioBackend ?? "ffmpeg").toUpperCase();
+  const totalQueueSeconds = (playerState?.queue ?? []).reduce(
+    (sum, item) => sum + (item.duration ?? 0),
+    0,
+  );
+  const normalizedQueueFilter = queueFilter.trim().toLowerCase();
+  const visibleQueue = normalizedQueueFilter
+    ? (playerState?.queue ?? []).filter(
+        (item) =>
+          item.title.toLowerCase().includes(normalizedQueueFilter) ||
+          item.artist.toLowerCase().includes(normalizedQueueFilter) ||
+          item.requesterName.toLowerCase().includes(normalizedQueueFilter),
+      )
+    : (playerState?.queue ?? []);
 
   return (
     <div className="space-y-5">
@@ -604,7 +685,8 @@ export function LivePlayerConsole({
           <div className="flex items-center justify-between gap-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
             <span>Orchestra Instance</span>
             <span className="font-mono text-[11px] text-slate-400">
-              {wsConnected ? "LIVE WS" : "POLLING"} · {playerState?.permissions.role.toUpperCase() ?? "LISTENER"}
+              {wsConnected ? "LIVE WS" : "POLLING"} · {activeBackend} ·{" "}
+              {playerState?.permissions.role.toUpperCase() ?? "LISTENER"}
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -637,13 +719,23 @@ export function LivePlayerConsole({
 
       {notice && (
         <div
-          className={`rounded-md border px-3.5 py-2.5 text-xs ${
+          role="status"
+          aria-live="polite"
+          className={`flex items-center justify-between gap-2 rounded-md border px-3.5 py-2.5 text-xs ${
             notice.kind === "ok"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
               : "border-rose-500/30 bg-rose-500/10 text-rose-300"
           }`}
         >
-          {notice.text}
+          <span>{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss notification"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded opacity-75 hover:opacity-100 hover:bg-white/10 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -735,6 +827,15 @@ export function LivePlayerConsole({
                   }
                 }}
                 onTouchEnd={() => {
+                  if (scrubPos != null && selectedGuildId) {
+                    const target = scrubPos;
+                    setScrubPos(null);
+                    void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+                      seconds: target,
+                    });
+                  }
+                }}
+                onKeyUp={() => {
                   if (scrubPos != null && selectedGuildId) {
                     const target = scrubPos;
                     setScrubPos(null);
@@ -972,6 +1073,11 @@ export function LivePlayerConsole({
                 <h3 className="text-sm font-semibold text-slate-100">
                   Up Next ({playerState?.queueLength ?? 0})
                 </h3>
+                {totalQueueSeconds > 0 && (
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    · {formatDuration(totalQueueSeconds)}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1012,6 +1118,18 @@ export function LivePlayerConsole({
                 </button>
                 <button
                   type="button"
+                  disabled={!canControl || (playerState?.queueLength ?? 0) < 2 || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/queue/dedupe`)
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <CopyMinus className="h-3.5 w-3.5" />
+                  Dedupe
+                </button>
+                <button
+                  type="button"
                   disabled={!canControl || !(playerState?.queueLength ?? 0) || actionBusy}
                   onClick={() =>
                     selectedGuildId &&
@@ -1025,13 +1143,41 @@ export function LivePlayerConsole({
               </div>
             </div>
 
+            {Boolean(playerState?.queue.length) && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={queueFilter}
+                  onChange={(e) => setQueueFilter(e.target.value)}
+                  placeholder="Filter queue by title, artist, or requester..."
+                  aria-label="Filter queue"
+                  className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                />
+                {queueFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueFilter("")}
+                    aria-label="Clear queue filter"
+                    className="absolute right-2 top-2 inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
+
             {!playerState?.queue.length ? (
               <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-6 text-center text-xs text-slate-500">
                 Queue is empty. Search or paste a track URL on the right to queue music.
               </div>
+            ) : visibleQueue.length === 0 ? (
+              <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-5 text-center text-xs text-slate-400">
+                No queued tracks match &ldquo;{queueFilter}&rdquo;.
+              </div>
             ) : (
               <ul className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-                {playerState.queue.map((item) => {
+                {visibleQueue.map((item) => {
                   const isDragged = dragFromPos === item.position;
                   const isTarget = dragOverPos === item.position && dragFromPos !== item.position;
                   const canRemove =
@@ -1040,7 +1186,7 @@ export function LivePlayerConsole({
                   return (
                     <li
                       key={`${item.trackId}-${item.position}`}
-                      draggable={canControl}
+                      draggable={canControl && !normalizedQueueFilter}
                       onDragStart={() => setDragFromPos(item.position)}
                       onDragOver={(e) => {
                         if (canControl) {
@@ -1225,7 +1371,7 @@ export function LivePlayerConsole({
                           value={searchSource}
                           onChange={(e) =>
                             setSearchSource(
-                              e.target.value as "youtube" | "soundcloud" | "bandcamp",
+                              e.target.value as "youtube" | "soundcloud" | "bandcamp" | "radio",
                             )
                           }
                           className="h-7 rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300"
@@ -1233,6 +1379,7 @@ export function LivePlayerConsole({
                           <option value="youtube">YouTube</option>
                           <option value="soundcloud">SoundCloud</option>
                           <option value="bandcamp">Bandcamp</option>
+                          <option value="radio">Radio</option>
                         </select>
                       </div>
                       <div className="flex gap-2">
@@ -1442,6 +1589,7 @@ export function LivePlayerConsole({
                                 <button
                                   type="button"
                                   disabled={actionBusy}
+                                  aria-label={`Delete playlist ${pl.name}`}
                                   onClick={() =>
                                     selectedGuildId &&
                                     void apiRequest(

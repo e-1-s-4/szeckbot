@@ -279,9 +279,34 @@ class DiscoveryCog(commands.Cog):
                 ephemeral=True,
             )
             return
-        if settings.dj_only_queue and not is_dj_or_admin(interaction.user, settings):
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed("DJ-Only Queue", "Only DJs can start radio streams right now."),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if not is_dj and len(player.queue) >= settings.max_queue_size:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Queue Full",
+                    f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
+                ),
+                ephemeral=True,
+            )
+            return
+        if (
+            not is_dj
+            and settings.max_user_queue_items > 0
+            and player.queue.count_for_requester(interaction.user.id)
+            >= settings.max_user_queue_items
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Queue Limit Reached",
+                    f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
+                ),
                 ephemeral=True,
             )
             return
@@ -316,7 +341,6 @@ class DiscoveryCog(commands.Cog):
             requester_name=interaction.user.display_name,
             request_channel_id=interaction.channel_id or 0,
         )
-        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         started, pos = await player.enqueue_and_play([queued], vc)
         status_note = "Now streaming live" if started else f"Queued at **#{pos[0] if pos else 1}**"
         await interaction.followup.send(
@@ -383,9 +407,19 @@ class DiscoveryCog(commands.Cog):
             model=self.bot.config.dj_llm_model,
         )
 
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        user_queued = player.queue.count_for_requester(interaction.user.id)
         chosen: list[QueuedTrack] = []
         seen_urls: set[str] = set()
         for q in plan.search_queries:
+            if not is_dj and len(player.queue) + len(chosen) >= settings.max_queue_size:
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(chosen) >= settings.max_user_queue_items
+            ):
+                break
             try:
                 hits = await self.bot.media_resolver.search_tracks(
                     q,
@@ -407,6 +441,10 @@ class DiscoveryCog(commands.Cog):
                     and meta.duration > settings.max_track_duration
                 ):
                     continue
+                try:
+                    check_blocked_content(f"{meta.title} {meta.webpage_url}", settings)
+                except ValueError:
+                    continue
                 seen_urls.add(meta.webpage_url)
                 chosen.append(
                     QueuedTrack(
@@ -423,16 +461,16 @@ class DiscoveryCog(commands.Cog):
         if not chosen:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Smart DJ Empty", "Could not find playable tracks matching that prompt."
+                    "Smart DJ Empty",
+                    "Could not find playable tracks matching that prompt within server queue limits.",
                 ),
                 ephemeral=True,
             )
             return
 
-        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        await player.enqueue_and_play(chosen, vc)
         if apply_filter and plan.suggested_filter in FILTER_PRESETS:
             await player.apply_filter(FILTER_PRESETS[plan.suggested_filter])
-        await player.enqueue_and_play(chosen, vc)
 
         lines = [f"• **{t.metadata.title}** — {t.metadata.artist}" for t in chosen]
         filter_note = (
@@ -666,13 +704,47 @@ class DiscoverRadioCog(
             if (not seed and player.current is not None)
             else self.bot.players.for_voice(interaction.guild.id, vc.id)
         )
+        user_queued = target_player.queue.count_for_requester(interaction.user.id)
+        allowed_tracks: list[QueuedTrack] = []
+        for qt in tracks_to_queue[:8]:
+            if not is_dj and len(target_player.queue) + len(allowed_tracks) >= settings.max_queue_size:
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(allowed_tracks) >= settings.max_user_queue_items
+            ):
+                break
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and qt.metadata.duration
+                and qt.metadata.duration > settings.max_track_duration
+            ):
+                continue
+            try:
+                check_blocked_content(f"{qt.metadata.title} {qt.metadata.webpage_url}", settings)
+            except ValueError:
+                continue
+            allowed_tracks.append(qt)
+
+        if not allowed_tracks:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Radio Limit Reached",
+                    "No radio tracks could be added within server queue limits.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         async with target_player.lock:
             target_player.autoplay = True
-        await target_player.enqueue_and_play(tracks_to_queue[:8], vc)
+        await target_player.enqueue_and_play(allowed_tracks, vc)
         await interaction.followup.send(
             embed=success_embed(
                 "Radio Station Started",
-                f"Queued **{len(tracks_to_queue[:8])}** tracks inspired by **{seed_track.title}** with Autoplay enabled.",
+                f"Queued **{len(allowed_tracks)}** tracks inspired by **{seed_track.title}** with Autoplay enabled.",
             )
         )
 

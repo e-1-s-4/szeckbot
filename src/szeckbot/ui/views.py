@@ -13,6 +13,7 @@ from szeckbot.audio.queue import QueuedTrack
 from szeckbot.audio.state import PlayerState
 from szeckbot.db.repositories import TrackInput
 from szeckbot.providers.models import LyricsResult, TrackMetadata
+from szeckbot.security.moderation import check_blocked_content
 from szeckbot.ui.embeds import (
     PRIMARY_COLOR,
     build_lyrics_embed,
@@ -58,6 +59,23 @@ class NowPlayingView(discord.ui.View):
         if interaction.guild is not None:
             return self.bot.players.for_interaction(interaction)
         return self.bot.players.get(guild_id)
+
+    async def _edit_panel_with_favorite(
+        self,
+        interaction: discord.Interaction,
+        player: GuildPlayer,
+        settings: object,
+        member_id: int,
+    ) -> None:
+        is_fav = False
+        if player.current is not None and getattr(self.bot, "favorites_repo", None) is not None:
+            is_fav = await self.bot.favorites_repo.is_favorite(
+                member_id, player.current.metadata.webpage_url
+            )
+        await interaction.response.edit_message(
+            embed=build_now_playing_embed(player, settings, is_favorited=is_fav),  # type: ignore[arg-type]
+            view=self,
+        )
 
     @discord.ui.button(
         label="Pause/Resume",
@@ -239,10 +257,7 @@ class NowPlayingView(discord.ui.View):
             )
             return
         new_mode = await player.set_loop_mode(player.loop_mode.next_mode())
-        await interaction.response.edit_message(
-            embed=build_now_playing_embed(player, settings),
-            view=self,
-        )
+        await self._edit_panel_with_favorite(interaction, player, settings, member.id)
         await interaction.followup.send(
             embed=info_embed("Loop Mode", f"Loop set to **{new_mode.value.title()}**."),
             ephemeral=True,
@@ -279,10 +294,7 @@ class NowPlayingView(discord.ui.View):
                 )
                 return
             player.queue.shuffle()
-        await interaction.response.edit_message(
-            embed=build_now_playing_embed(player, settings),
-            view=self,
-        )
+        await self._edit_panel_with_favorite(interaction, player, settings, member.id)
 
     @discord.ui.button(
         label="Vol -",
@@ -322,10 +334,7 @@ class NowPlayingView(discord.ui.View):
             )
             return
         await player.set_volume(player.volume + delta)
-        await interaction.response.edit_message(
-            embed=build_now_playing_embed(player, settings),
-            view=self,
-        )
+        await self._edit_panel_with_favorite(interaction, player, settings, member.id)
 
     @discord.ui.button(
         label="Queue",
@@ -428,12 +437,42 @@ class NowPlayingView(discord.ui.View):
                 ephemeral=True,
             )
             return
+        offset_seconds = 0.0
+        user_prefs_repo = getattr(self.bot, "user_prefs_repo", None)
+        if user_prefs_repo is not None:
+            with contextlib.suppress(Exception):
+                prefs = await user_prefs_repo.get_preferences(interaction.user.id)
+                offset_seconds = float(getattr(prefs, "preferred_lyrics_offset", 0.0) or 0.0)
+
+        candidates: list[LyricsResult] = [result]
+        if hasattr(self.bot.lyrics_client, "search_candidates"):
+            with contextlib.suppress(Exception):
+                found = await self.bot.lyrics_client.search_candidates(
+                    self.bot.http_session,
+                    query=meta.title,
+                    artist=meta.artist,
+                    duration=meta.duration,
+                    limit=5,
+                )
+                if found:
+                    # Keep the active primary match first for predictable cycling.
+                    candidates = [result] + [
+                        c
+                        for c in found
+                        if not (
+                            c.track_name == result.track_name
+                            and c.artist_name == result.artist_name
+                            and c.album_name == result.album_name
+                        )
+                    ]
+
         synced = bool(result.synced_lyrics)
         embed, total_pages = build_lyrics_embed(
             result,
             page=0,
             synced=synced,
             position_seconds=player.playback_position(),
+            offset_seconds=offset_seconds,
         )
         view = LyricsView(
             self.bot,
@@ -442,6 +481,8 @@ class NowPlayingView(discord.ui.View):
             result=result,
             total_pages=total_pages,
             synced=synced,
+            offset_seconds=offset_seconds,
+            candidates=candidates,
             bot_index=player.bot_index,
         )
         msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
@@ -457,10 +498,17 @@ class NowPlayingView(discord.ui.View):
         options=[
             discord.SelectOption(label="Off (Clean)", value="off"),
             discord.SelectOption(label="Bass Boost", value="bassboost"),
+            discord.SelectOption(label="Heavy Bass", value="bassboost_high"),
             discord.SelectOption(label="Vocal Boost", value="vocal_boost"),
             discord.SelectOption(label="Nightcore", value="nightcore"),
+            discord.SelectOption(label="Daycore", value="daycore"),
             discord.SelectOption(label="Vaporwave", value="vaporwave"),
+            discord.SelectOption(label="Chipmunk", value="chipmunk"),
             discord.SelectOption(label="8D Audio", value="8d"),
+            discord.SelectOption(label="Party Mode", value="party"),
+            discord.SelectOption(label="Tremolo", value="tremolo"),
+            discord.SelectOption(label="Vibrato", value="vibrato"),
+            discord.SelectOption(label="Concert Echo", value="echo"),
             discord.SelectOption(label="Stereo Wide", value="wide"),
             discord.SelectOption(label="Karaoke", value="karaoke"),
             discord.SelectOption(label="Treble Boost", value="treble"),
@@ -620,9 +668,38 @@ class SearchSelectView(discord.ui.View):
             interaction.user, settings
         )
 
+        if settings.dj_only_queue and not is_dj:
+            await interaction.edit_original_response(
+                embed=error_embed(
+                    "DJ Mode Active",
+                    "This server currently restricts queueing to DJs and admins.",
+                ),
+                view=None,
+            )
+            self.stop()
+            return
+
         queued: list[QueuedTrack] = []
         skipped_reason: list[str] = []
+        existing_user_count = player.queue.count_for_requester(interaction.user.id)
+        registry = getattr(self.bot, "provider_registry", None)
         for meta in chosen:
+            if (
+                not is_dj
+                and registry is not None
+                and not registry.is_source_allowed(
+                    meta.provider,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+            ):
+                skipped_reason.append(f"{meta.title} (source disabled)")
+                continue
+            try:
+                check_blocked_content(f"{meta.title} {meta.artist}", settings)
+            except ValueError:
+                skipped_reason.append(f"{meta.title} (blocked by server filter)")
+                continue
             if (
                 not is_dj
                 and settings.max_track_duration > 0
@@ -630,6 +707,16 @@ class SearchSelectView(discord.ui.View):
                 and meta.duration > settings.max_track_duration
             ):
                 skipped_reason.append(f"{meta.title} (exceeds max duration)")
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                skipped_reason.append(f"{meta.title} (queue full)")
+                continue
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and existing_user_count + len(queued) >= settings.max_user_queue_items
+            ):
+                skipped_reason.append(f"{meta.title} (user queue limit reached)")
                 continue
             queued.append(
                 QueuedTrack(
