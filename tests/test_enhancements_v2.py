@@ -95,6 +95,7 @@ async def test_send_alert_ssrf_and_cooldown(bot_config: BotConfig) -> None:
             return _Resp()
 
         with (
+            patch("szeckbot.bot.time.monotonic", return_value=10.0),
             patch(
                 "szeckbot.bot.validate_http_url_async",
                 new=AsyncMock(return_value="https://hooks.example.com/alerts"),

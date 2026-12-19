@@ -232,8 +232,8 @@ class Szeckbot(commands.AutoShardedBot):
             return False
         bucket = key or title
         now = time.monotonic()
-        last = self._alert_last_sent.get(bucket, 0.0)
-        if now - last < max(5.0, cooldown_seconds):
+        last = self._alert_last_sent.get(bucket)
+        if last is not None and now - last < max(5.0, cooldown_seconds):
             return False
         try:
             safe_url = await validate_http_url_async(raw_url)
