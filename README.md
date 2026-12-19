@@ -50,7 +50,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 
 ## Requirements
 
-- **Python:** `3.12` or `3.13` (`requires-python = ">=3.12,<3.14"`)
+- **Python:** `3.12`, `3.13`, or `3.14` (`requires-python = ">=3.12,<3.15"`)
 - **FFmpeg** and **libopus** (`libopus0`)
 - **Deno:** `>= 2.3.0` on `PATH` (required by `yt-dlp[default]` for YouTube JS solvers)
 - **Node.js `20+`** (required for the Next.js Companion Console & Discord Activity frontend)
