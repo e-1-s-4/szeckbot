@@ -475,6 +475,26 @@ def test_windows_end_to_end_find_library_none_loads_ucrt64_dll(
     assert diagnostics._LOADED_DISCORD_OPUS_LIB is discord_lib
 
 
+def test_utility_cog_loads_without_resource_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    import sys
+
+    from szeckbot.cogs import utility
+
+    monkeypatch.setitem(sys.modules, "resource", None)
+    monkeypatch.setattr(utility.sys, "platform", "win32")
+    monkeypatch.setattr(utility, "resource", None)
+    reloaded = importlib.reload(utility)
+    try:
+        assert reloaded.resource is None
+        rss = reloaded._get_peak_rss_mb()
+        assert rss is None or rss >= 0.0
+    finally:
+        monkeypatch.undo()
+        importlib.reload(utility)
+
+
+
 
 
 

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import ctypes
 import platform
-import resource
 import sys
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+try:
+    import resource
+except ImportError:
+    resource = None  # type: ignore[assignment]
 
 import discord
 import yt_dlp
@@ -22,6 +27,52 @@ from szeckbot.utils.formatting import format_duration
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+
+
+def _get_peak_rss_mb() -> float | None:
+    """Return process peak resident memory (MiB) across Linux, macOS, and Windows."""
+    if resource is not None:
+        raw_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return raw_rss / (1024.0 * 1024.0) if sys.platform == "darwin" else raw_rss / 1024.0
+
+    if sys.platform == "win32":
+        try:
+            from ctypes import wintypes
+
+            class _ProcessMemoryCounters(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            windll: Any = getattr(ctypes, "windll", None)
+            if windll is None:
+                return None
+            get_process = windll.kernel32.GetCurrentProcess
+            get_process.restype = wintypes.HANDLE
+            handle = get_process()
+            counters = _ProcessMemoryCounters()
+            counters.cb = ctypes.sizeof(_ProcessMemoryCounters)
+            get_mem_info = windll.psapi.GetProcessMemoryInfo
+            get_mem_info.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(_ProcessMemoryCounters),
+                wintypes.DWORD,
+            ]
+            get_mem_info.restype = wintypes.BOOL
+            if get_mem_info(handle, ctypes.byref(counters), counters.cb):
+                return counters.PeakWorkingSetSize / (1024.0 * 1024.0)
+        except Exception:
+            return None
+    return None
 
 
 class UtilityCog(commands.Cog):
@@ -162,8 +213,8 @@ class StatsCog(
     )
     async def runtime_stats_cmd(self, interaction: discord.Interaction) -> None:
         uptime_secs = int(max(0.0, time.monotonic() - self.bot.started_at))
-        raw_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        rss_mb = raw_rss / (1024.0 * 1024.0) if sys.platform == "darwin" else raw_rss / 1024.0
+        rss_mb = _get_peak_rss_mb()
+        rss_text = f"{rss_mb:.1f} MiB" if rss_mb is not None else "n/a"
         latency_ms = round(self.bot.latency * 1000)
         db_ms = await self.bot.db.measure_latency_ms()
         metrics = getattr(self.bot, "metrics", None)
@@ -184,7 +235,7 @@ class StatsCog(
             f"**Audio Backend:** `{self.bot.config.audio_backend}` (Lavalink: {ll_summary})\n"
             f"**FFmpeg Slots:** {active_ffmpeg_count()}/{get_ffmpeg_cap()}\n"
             f"**Queued Tracks:** {self.bot.players.total_queued_count()}\n"
-            f"**Peak Memory (RSS):** {rss_mb:.1f} MiB",
+            f"**Peak Memory (RSS):** {rss_text}",
         )
         if metrics is not None:
             embed.add_field(
