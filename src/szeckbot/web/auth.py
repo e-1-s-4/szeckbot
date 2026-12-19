@@ -11,6 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
+from weakref import WeakKeyDictionary
 
 import aiohttp
 import discord
@@ -310,6 +311,84 @@ async def exchange_discord_oauth_code(
     return user_id, username, avatar_url, claims
 
 
+_MEMBER_CACHE_TTL_SECONDS = 60.0
+_MEMBER_MISS_TTL_SECONDS = 15.0
+_FETCHED_MEMBER_CACHE: WeakKeyDictionary[Any, dict[int, tuple[float, discord.Member | None]]] = (
+    WeakKeyDictionary()
+)
+
+
+async def resolve_guild_member(guild: discord.Guild, user_id: int) -> discord.Member | None:
+    """Resolve a live guild member via cache first, then REST fetch_member fallback."""
+    member = guild.get_member(user_id)
+    if member is not None:
+        return member
+
+    now = time.monotonic()
+    guild_cache: dict[int, tuple[float, discord.Member | None]] | None = None
+    try:
+        guild_cache = _FETCHED_MEMBER_CACHE.get(guild)
+    except TypeError:
+        guild_cache = None
+
+    if guild_cache is not None:
+        cached = guild_cache.get(user_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
+    fetch_fn = getattr(guild, "fetch_member", None)
+    if not callable(fetch_fn):
+        return None
+
+    try:
+        fetched = await fetch_fn(user_id)
+    except discord.NotFound:
+        if guild_cache is None:
+            try:
+                guild_cache = {}
+                _FETCHED_MEMBER_CACHE[guild] = guild_cache
+            except TypeError:
+                guild_cache = None
+        if guild_cache is not None:
+            if len(guild_cache) >= 1024:
+                guild_cache.clear()
+            guild_cache[user_id] = (now + _MEMBER_MISS_TTL_SECONDS, None)
+        return None
+    except (discord.HTTPException, AttributeError):
+        return None
+
+    if not isinstance(fetched, discord.Member):
+        return None
+
+    if guild_cache is None:
+        try:
+            guild_cache = {}
+            _FETCHED_MEMBER_CACHE[guild] = guild_cache
+        except TypeError:
+            guild_cache = None
+    if guild_cache is not None:
+        if len(guild_cache) >= 1024:
+            guild_cache.clear()
+        guild_cache[user_id] = (now + _MEMBER_CACHE_TTL_SECONDS, fetched)
+    return fetched
+
+
+def _build_guild_auth_result(
+    guild: discord.Guild,
+    member: discord.Member,
+    *,
+    player: GuildPlayer | None = None,
+    settings: GuildSettings | None = None,
+) -> tuple[discord.Guild, discord.Member, str, bool]:
+    role = resolve_member_role(member, settings) if settings is not None else "listener"
+    can_ctrl = (
+        can_control_track(member, player, settings)
+        if player is not None and settings is not None
+        else role in {"dj", "admin"}
+    )
+    return guild, member, role, can_ctrl
+
+
 def authorize_guild_member(
     bot: Szeckbot,
     session: WebSession,
@@ -318,7 +397,7 @@ def authorize_guild_member(
     player: GuildPlayer | None = None,
     settings: GuildSettings | None = None,
 ) -> tuple[discord.Guild, discord.Member, str, bool]:
-    """Verify live guild membership and RBAC role with Discord parity."""
+    """Verify live guild membership (cache-only) and RBAC role with Discord parity."""
     if guild_id not in session.guilds:
         raise PermissionError("You do not belong to this Discord server.")
     if session.bound_guild_id is not None and session.bound_guild_id != guild_id:
@@ -332,10 +411,29 @@ def authorize_guild_member(
     if member is None:
         raise PermissionError("You must be a member of that Discord server.")
 
-    role = resolve_member_role(member, settings) if settings is not None else "listener"
-    can_ctrl = (
-        can_control_track(member, player, settings)
-        if player is not None and settings is not None
-        else role in {"dj", "admin"}
-    )
-    return guild, member, role, can_ctrl
+    return _build_guild_auth_result(guild, member, player=player, settings=settings)
+
+
+async def authorize_guild_member_async(
+    bot: Szeckbot,
+    session: WebSession,
+    guild_id: int,
+    *,
+    player: GuildPlayer | None = None,
+    settings: GuildSettings | None = None,
+) -> tuple[discord.Guild, discord.Member, str, bool]:
+    """Verify live guild membership (cache + REST fetch_member fallback) and RBAC role."""
+    if guild_id not in session.guilds:
+        raise PermissionError("You do not belong to this Discord server.")
+    if session.bound_guild_id is not None and session.bound_guild_id != guild_id:
+        raise PermissionError("This Activity session is scoped to a different Discord server.")
+
+    guild = bot.get_guild(guild_id)
+    if guild is None:
+        raise LookupError("Szeckbot is not present in that Discord server.")
+
+    member = await resolve_guild_member(guild, session.user_id)
+    if member is None:
+        raise PermissionError("You must be a member of that Discord server.")
+
+    return _build_guild_auth_result(guild, member, player=player, settings=settings)

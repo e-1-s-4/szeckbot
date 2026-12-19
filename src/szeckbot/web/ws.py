@@ -22,7 +22,7 @@ from szeckbot.web.auth import (
     SESSION_COOKIE_NAME,
     SessionManager,
     WebSession,
-    authorize_guild_member,
+    authorize_guild_member_async,
     resolve_member_role,
 )
 
@@ -313,7 +313,7 @@ class WebSocketHub:
         safe_bidx = max(0, min(9, int(bot_index)))
         try:
             settings = await self.bot.settings_repo.get_settings(guild_id)
-            _, member, _, _ = authorize_guild_member(
+            _, member, _, _ = await authorize_guild_member_async(
                 self.bot, sub.session, guild_id, settings=settings
             )
         except (PermissionError, LookupError) as exc:
@@ -334,7 +334,7 @@ class WebSocketHub:
             return
         try:
             settings = await self.bot.settings_repo.get_settings(sub.guild_id)
-            _, member, _, _ = authorize_guild_member(
+            _, member, _, _ = await authorize_guild_member_async(
                 self.bot, sub.session, sub.guild_id, settings=settings
             )
         except (PermissionError, LookupError) as exc:

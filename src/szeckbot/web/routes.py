@@ -47,9 +47,10 @@ from szeckbot.web.auth import (
     SESSION_COOKIE_NAME,
     SessionManager,
     WebSession,
-    authorize_guild_member,
+    authorize_guild_member_async,
     build_discord_authorize_url,
     exchange_discord_oauth_code,
+    resolve_guild_member,
     resolve_member_role,
 )
 from szeckbot.web.ws import (
@@ -465,7 +466,14 @@ class ApiRouter:
                 )
             candidate_gid = int(raw_gid)
             g = self.bot.get_guild(candidate_gid)
-            if g is None or g.get_member(uid) is None:
+            oauth_guild_ids = {claim.guild_id for claim in guilds}
+            member: discord.Member | None = None
+            if g is not None:
+                if candidate_gid in oauth_guild_ids:
+                    member = await resolve_guild_member(g, uid)
+                else:
+                    member = g.get_member(uid)
+            if g is None or member is None:
                 raise web.HTTPForbidden(
                     text=json.dumps(
                         {"error": "Bot or user is not a member of the requested guild."}
@@ -505,7 +513,7 @@ class ApiRouter:
             guild = self.bot.get_guild(gid)
             if guild is None:
                 continue
-            member = guild.get_member(sess.user_id)
+            member = await resolve_guild_member(guild, sess.user_id)
             if member is None:
                 continue
             settings = await self.bot.settings_repo.get_settings(gid)
@@ -533,7 +541,9 @@ class ApiRouter:
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            _, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -555,7 +565,9 @@ class ApiRouter:
         bidx = _bot_index_param(request)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            _, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -586,7 +598,7 @@ class ApiRouter:
         bidx = _bot_index_param(request)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            authorize_guild_member(self.bot, sess, gid, settings=settings)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -711,7 +723,7 @@ class ApiRouter:
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            authorize_guild_member(self.bot, sess, gid, settings=settings)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -750,7 +762,7 @@ class ApiRouter:
         bidx = _bot_index_param(request)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            authorize_guild_member(self.bot, sess, gid, settings=settings)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -836,7 +848,9 @@ class ApiRouter:
 
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            guild, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            guild, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -938,7 +952,7 @@ class ApiRouter:
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
             player = self.bot.players.get(gid, bot_index=bidx)
-            _, member, _, _ = authorize_guild_member(
+            _, member, _, _ = await authorize_guild_member_async(
                 self.bot, sess, gid, player=player, settings=settings
             )
         except PermissionError as exc:
@@ -994,7 +1008,7 @@ class ApiRouter:
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
             player = self.bot.players.get(gid, bot_index=bidx)
-            _, member, _, _ = authorize_guild_member(
+            _, member, _, _ = await authorize_guild_member_async(
                 self.bot, sess, gid, player=player, settings=settings
             )
         except PermissionError as exc:
@@ -1292,7 +1306,7 @@ class ApiRouter:
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
             player = self.bot.players.get(gid, bot_index=bidx)
-            _, member, _, _ = authorize_guild_member(
+            _, member, _, _ = await authorize_guild_member_async(
                 self.bot, sess, gid, player=player, settings=settings
             )
         except PermissionError as exc:
@@ -1329,7 +1343,7 @@ class ApiRouter:
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            authorize_guild_member(self.bot, sess, gid, settings=settings)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1363,7 +1377,7 @@ class ApiRouter:
         body = await _json_body(request)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            authorize_guild_member(self.bot, sess, gid, settings=settings)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1415,7 +1429,9 @@ class ApiRouter:
         bidx = _bot_index_param(request, body)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            guild, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            guild, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1524,7 +1540,7 @@ class ApiRouter:
         name = request.match_info["name"]
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            authorize_guild_member(self.bot, sess, gid, settings=settings)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1577,7 +1593,7 @@ class ApiRouter:
             gid = int(gid_raw)
             try:
                 settings = await self.bot.settings_repo.get_settings(gid)
-                authorize_guild_member(self.bot, sess, gid, settings=settings)
+                await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
             except PermissionError as exc:
                 raise web.HTTPForbidden(
                     text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1628,7 +1644,9 @@ class ApiRouter:
         bidx = _bot_index_param(request, body)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            guild, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            guild, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1817,7 +1835,9 @@ class ApiRouter:
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            _, member, role, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            _, member, role, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
@@ -1865,7 +1885,9 @@ class ApiRouter:
         body = await _json_body(request)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            _, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
         except PermissionError as exc:
             raise web.HTTPForbidden(
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
