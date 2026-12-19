@@ -201,3 +201,24 @@ def test_formatting_and_seek_parsers() -> None:
     assert parse_range_spec("3", 10) == (3, 3)
     with pytest.raises(ValueError):
         parse_seek_timestamp("1:99", 0.0, 200)
+
+
+def test_stderr_ring_buffer_and_pcm_peak() -> None:
+    import struct
+
+    from szeckbot.audio.ffmpeg import _StderrRingBuffer, _pcm_frame_peak
+
+    buf = _StderrRingBuffer(maxlen=4)
+    assert buf.write(b"") == 0
+    buf.write(b"line one\npartial ")
+    buf.write(b"line two\r\nline three\n")
+    buf.write(b"line four\nline five\n")
+    assert list(buf.lines) == ["partial line two", "line three", "line four", "line five"]
+    assert buf.summary() == "line three | line four | line five"
+
+    silent_frame = b"\x00\x00" * 100
+    assert _pcm_frame_peak(silent_frame) == 0
+    tone_frame = struct.pack("<4h", 0, -12345, 5000, -100)
+    assert _pcm_frame_peak(tone_frame) == 12345
+    assert _pcm_frame_peak(b"") == 0
+

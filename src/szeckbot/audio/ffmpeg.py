@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import sys
 import threading
+from array import array
 from collections import deque
 from typing import Any, cast
 
@@ -19,6 +21,68 @@ logger = logging.getLogger(__name__)
 _FFMPEG_CAP_LOCK = threading.Lock()
 _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
+_PCM_CHECK_FRAME_LIMIT = 50
+
+
+def _pcm_frame_peak(frame: bytes) -> int:
+    """Return peak absolute amplitude for s16le PCM bytes without using removed audioop."""
+    if not frame:
+        return 0
+    usable = len(frame) - (len(frame) % 2)
+    if usable <= 0:
+        return 0
+    samples = array("h")
+    samples.frombytes(frame[:usable])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return 0
+    hi = max(samples)
+    lo = min(samples)
+    return max(abs(hi), abs(lo))
+
+
+class _StderrRingBuffer:
+    """File-like byte sink passed to discord.FFmpegPCMAudio (which ignores subprocess.PIPE)."""
+
+    def __init__(self, maxlen: int = 12) -> None:
+        self._lock = threading.Lock()
+        self._partial = ""
+        self._lines: deque[str] = deque(maxlen=maxlen)
+
+    def write(self, data: bytes | str) -> int:
+        if not data:
+            return 0
+        text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else str(data)
+        with self._lock:
+            combined = self._partial + text
+            parts = combined.splitlines(keepends=True)
+            self._partial = ""
+            for part in parts:
+                if part.endswith(("\n", "\r")):
+                    line = part.strip()
+                    if line:
+                        self._lines.append(line[:300])
+                else:
+                    self._partial = part[-300:]
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def summary(self) -> str:
+        with self._lock:
+            items = list(self._lines)
+            partial = self._partial.strip()
+            if partial:
+                items.append(partial[:300])
+            if not items:
+                return ""
+            return " | ".join(items[-3:])
+
+    @property
+    def lines(self) -> deque[str]:
+        return self._lines
 
 
 def set_ffmpeg_cap(limit: int) -> None:
@@ -110,9 +174,13 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         options: str = "-vn",
         executable: str = "ffmpeg",
     ) -> None:
-        self._stderr_tail: deque[str] = deque(maxlen=12)
+        self._stderr_buffer = _StderrRingBuffer(maxlen=12)
+        self._stderr_tail = self._stderr_buffer.lines
         self._stderr_thread: threading.Thread | None = None
         self._slot_held = False
+        self._pcm_frames_read = 0
+        self._pcm_peak_seen = 0
+        self._pcm_check_done = False
         _acquire_ffmpeg_slot()
         self._slot_held = True
         resolved_executable = (
@@ -125,34 +193,46 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 executable=resolved_executable,
                 before_options=before_options or None,
                 options=options,
-                stderr=cast(Any, subprocess.PIPE),
+                stderr=cast(Any, self._stderr_buffer),
             )
         except Exception:
             if self._slot_held:
                 self._slot_held = False
                 _release_ffmpeg_slot()
             raise
-        proc: Any = getattr(self, "_process", None)
-        if proc is not None and getattr(proc, "stderr", None) is not None:
-            self._stderr_thread = threading.Thread(
-                target=self._drain_stderr,
-                args=(proc.stderr,),
-                name="szeckbot-ffmpeg-stderr",
-                daemon=True,
-            )
-            self._stderr_thread.start()
 
-    def _drain_stderr(self, pipe: Any) -> None:
-        try:
-            for raw_line in iter(pipe.readline, b""):
-                if isinstance(raw_line, bytes):
-                    text = raw_line.decode("utf-8", errors="replace").strip()
-                else:
-                    text = str(raw_line).strip()
-                if text:
-                    self._stderr_tail.append(text[:300])
-        except Exception:
-            return
+    def read(self) -> bytes:
+        frame = super().read()
+        if not self._pcm_check_done:
+            if not frame:
+                self._pcm_check_done = True
+                logger.warning(
+                    "FFmpeg stream returned EOF before non-silent audio (frames=%d, rc=%s, stderr=%s)",
+                    self._pcm_frames_read,
+                    self.returncode,
+                    self.stderr_summary or "none",
+                )
+            else:
+                self._pcm_frames_read += 1
+                peak = _pcm_frame_peak(frame)
+                if peak > self._pcm_peak_seen:
+                    self._pcm_peak_seen = peak
+                if peak > 0:
+                    self._pcm_check_done = True
+                    logger.info(
+                        "FFmpeg PCM audio flowing (frame=%d, peak=%d/32767, bytes=%d)",
+                        self._pcm_frames_read,
+                        peak,
+                        len(frame),
+                    )
+                elif self._pcm_frames_read >= _PCM_CHECK_FRAME_LIMIT:
+                    self._pcm_check_done = True
+                    logger.warning(
+                        "FFmpeg PCM output is silent after %d frames (stderr=%s)",
+                        self._pcm_frames_read,
+                        self.stderr_summary or "none",
+                    )
+        return frame
 
     @property
     def returncode(self) -> int | None:
@@ -163,9 +243,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
 
     @property
     def stderr_summary(self) -> str:
-        if not self._stderr_tail:
-            return ""
-        return " | ".join(list(self._stderr_tail)[-3:])
+        return self._stderr_buffer.summary()
 
     def terminate_process(self) -> None:
         try:
@@ -182,8 +260,9 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                         logger.debug("Wait after FFmpeg kill failed: %s", wait_exc)
                 except Exception as exc:
                     logger.debug("Error terminating FFmpeg process: %s", exc)
-            if self._stderr_thread is not None and self._stderr_thread.is_alive():
-                self._stderr_thread.join(timeout=0.3)
+            reader: Any = getattr(self, "_pipe_reader_thread", None)
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=0.3)
             self.cleanup()
         finally:
             if self._slot_held:

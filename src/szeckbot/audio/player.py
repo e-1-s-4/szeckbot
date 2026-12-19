@@ -778,6 +778,7 @@ class GuildPlayer:
                     start_seconds,
                     extra={"guild_id": self.guild_id},
                 )
+                self._log_voice_playback_diagnostics(vc)
             except Exception as exc:
                 metrics = self._metrics()
                 if metrics is not None:
@@ -932,6 +933,15 @@ class GuildPlayer:
                 )
                 await self._refresh_panel_soon(force=True)
                 return
+
+            if not ffmpeg_failed:
+                logger.info(
+                    "Track ended normally (rc=%s wall=%.2fs stderr=%s)",
+                    rc,
+                    wall_played,
+                    stderr_summary or "none",
+                    extra={"guild_id": self.guild_id},
+                )
 
             await self._advance_locked(reason="error" if ffmpeg_failed else "ended")
 
@@ -1194,6 +1204,63 @@ class GuildPlayer:
         me = getattr(guild, "me", None)
         voice = getattr(me, "voice", None) if me is not None else None
         return getattr(voice, "channel", None) is not None
+
+    def _log_voice_playback_diagnostics(self, vc: Any) -> None:
+        guild = self.bot.get_guild(self.guild_id)
+        orchestrator = getattr(self.bot, "orchestrator", None)
+        if orchestrator is not None and self.assigned_bot_index != 0:
+            worker_guild = orchestrator.get_guild(self.guild_id, self.assigned_bot_index)
+            if worker_guild is not None:
+                guild = worker_guild
+        me = getattr(guild, "me", None) if guild is not None else None
+        voice = getattr(me, "voice", None) if me is not None else None
+        channel = getattr(vc, "channel", None)
+        chan_type = getattr(getattr(channel, "type", None), "name", type(channel).__name__)
+        server_mute = bool(getattr(voice, "mute", False)) if voice is not None else None
+        self_mute = bool(getattr(voice, "self_mute", False)) if voice is not None else None
+        self_deaf = bool(getattr(voice, "self_deaf", False)) if voice is not None else None
+        suppress = bool(getattr(voice, "suppress", False)) if voice is not None else None
+        mode = getattr(vc, "mode", None)
+        conn = getattr(vc, "_connection", None)
+        dave_ver = getattr(conn, "dave_protocol_version", None)
+        dave_session = getattr(conn, "dave_session", None)
+        dave_ready = getattr(dave_session, "ready", None) if dave_session is not None else None
+        dave_can_encrypt = getattr(conn, "can_encrypt", None)
+        if callable(dave_can_encrypt):
+            dave_can_encrypt = dave_can_encrypt()
+        opus_loaded = bool(discord.opus.is_loaded()) if hasattr(discord, "opus") else None
+        logger.info(
+            "Voice state: channel=%s connected=%s mode=%s dave_ver=%s dave_ready=%s dave_encrypt=%s opus=%s mute=%s self_mute=%s self_deaf=%s suppress=%s",
+            chan_type,
+            getattr(vc, "is_connected", lambda: None)(),
+            mode,
+            dave_ver,
+            dave_ready,
+            dave_can_encrypt,
+            opus_loaded,
+            server_mute,
+            self_mute,
+            self_deaf,
+            suppress,
+            extra={"guild_id": self.guild_id},
+        )
+        if server_mute:
+            logger.warning(
+                "Bot is server-muted in Discord; listeners will not hear audio until unmuted.",
+                extra={"guild_id": self.guild_id},
+            )
+        if suppress:
+            logger.warning(
+                "Bot is suppressed in a Stage channel; promote it to Speaker so listeners can hear audio.",
+                extra={"guild_id": self.guild_id},
+            )
+        if dave_ver and dave_ver > 0 and not dave_can_encrypt:
+            logger.warning(
+                "DAVE E2EE is active (v%s) but session is not ready to encrypt yet (ready=%s); Discord may drop audio packets.",
+                dave_ver,
+                dave_ready,
+                extra={"guild_id": self.guild_id},
+            )
 
     async def handle_bot_disconnected(
         self, *, expected_voice_generation: int | None = None
