@@ -465,7 +465,9 @@ class ApiRouter:
             g = self.bot.get_guild(candidate_gid)
             if g is None or g.get_member(uid) is None:
                 raise web.HTTPForbidden(
-                    text=json.dumps({"error": "Bot or user is not a member of the requested guild."}),
+                    text=json.dumps(
+                        {"error": "Bot or user is not a member of the requested guild."}
+                    ),
                     content_type="application/json",
                 )
             bound_gid = candidate_gid
@@ -641,7 +643,10 @@ class ApiRouter:
                             status=502,
                         )
                     raw_ctype = (
-                        upstream.headers.get("Content-Type", "audio/mpeg").split(";")[0].strip().lower()
+                        upstream.headers.get("Content-Type", "audio/mpeg")
+                        .split(";")[0]
+                        .strip()
+                        .lower()
                     )
                     allowed_audio_types = {
                         "application/ogg",
@@ -671,7 +676,9 @@ class ApiRouter:
         except Exception as exc:
             logger.debug("Stream proxy error for guild %s: %s", gid, exc)
             if not prepared:
-                return web.json_response({"error": "Upstream audio stream unavailable."}, status=502)
+                return web.json_response(
+                    {"error": "Upstream audio stream unavailable."}, status=502
+                )
             return resp_stream
 
     async def guild_search(self, request: web.Request) -> web.Response:

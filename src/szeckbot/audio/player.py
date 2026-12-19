@@ -170,7 +170,9 @@ class GuildPlayer:
 
         if use_lavalink is None:
             decision = self._resolve_backend_decision()
-            want_lavalink = decision.target_backend == "lavalink" and self._lavalink_manager() is not None
+            want_lavalink = (
+                decision.target_backend == "lavalink" and self._lavalink_manager() is not None
+            )
         else:
             want_lavalink = bool(use_lavalink and self._lavalink_manager() is not None)
 
@@ -503,7 +505,11 @@ class GuildPlayer:
                 self._started_monotonic = None
                 self._generation += 1
                 vc = self._get_voice_client()
-                if self._active_backend == "ffmpeg" and vc is not None and (vc.is_playing() or vc.is_paused()):
+                if (
+                    self._active_backend == "ffmpeg"
+                    and vc is not None
+                    and (vc.is_playing() or vc.is_paused())
+                ):
                     vc.stop()
                 self._cleanup_active_source()
                 self._pending_filter_reapply = True
@@ -691,7 +697,9 @@ class GuildPlayer:
         if not started_via_lavalink:
             self._active_backend = "ffmpeg"
             try:
-                if isinstance(vc, LavalinkVoiceClient) and vc.channel is not None:
+                if isinstance(vc, LavalinkVoiceClient) and isinstance(
+                    vc.channel, (discord.VoiceChannel, discord.StageChannel)
+                ):
                     vc = await self.ensure_voice_connected(vc.channel, use_lavalink=False)
                 try:
                     ready_meta = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
@@ -713,7 +721,9 @@ class GuildPlayer:
                             track.metadata,
                             guild_id=self.guild_id,
                             enabled_sources_csv=str(getattr(settings, "enabled_sources", "") or ""),
-                            disabled_sources_csv=str(getattr(settings, "disabled_sources", "") or ""),
+                            disabled_sources_csv=str(
+                                getattr(settings, "disabled_sources", "") or ""
+                            ),
                         )
                     else:
                         raise
@@ -756,7 +766,11 @@ class GuildPlayer:
             )
 
             try:
-                source = ManagedFFmpegAudio(ready_meta.stream_url, **ffmpeg_opts)
+                source = ManagedFFmpegAudio(
+                    ready_meta.stream_url,
+                    before_options=ffmpeg_opts.get("before_options", ""),
+                    options=ffmpeg_opts.get("options", "-vn"),
+                )
                 transformer = discord.PCMVolumeTransformer(source, volume=self.volume / 100.0)
                 self._active_source = source
                 self._transformer = transformer
@@ -1233,7 +1247,7 @@ class GuildPlayer:
         voice = getattr(me, "voice", None) if me is not None else None
         return getattr(voice, "channel", None) is not None
 
-    async def _wait_for_dave_ready(self, vc: Any, *, timeout: float = 5.0) -> bool:
+    async def _wait_for_dave_ready(self, vc: Any, *, timeout: float = 5.0) -> bool:  # noqa: ASYNC109
         """Wait briefly for Discord DAVE E2EE MLS handshake to finish before sending Opus."""
         conn = getattr(vc, "_connection", None)
         if conn is None:
@@ -1242,7 +1256,7 @@ class GuildPlayer:
         if not dave_ver or dave_ver <= 0:
             return True
         can_encrypt_attr = getattr(conn, "can_encrypt", False)
-        if (can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr)):
+        if can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr):
             return True
         deadline = time.monotonic() + max(0.0, timeout)
         started = time.monotonic()
@@ -1253,7 +1267,7 @@ class GuildPlayer:
             if not dave_ver or dave_ver <= 0:
                 return True
             can_encrypt_attr = getattr(conn, "can_encrypt", False)
-            if (can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr)):
+            if can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr):
                 logger.info(
                     "DAVE E2EE ready after %.2fs (v%s)",
                     time.monotonic() - started,
@@ -1270,7 +1284,9 @@ class GuildPlayer:
         )
         return False
 
-    def _schedule_voice_diag_followup(self, vc: Any, generation: int, *, delay: float = 4.0) -> None:
+    def _schedule_voice_diag_followup(
+        self, vc: Any, generation: int, *, delay: float = 4.0
+    ) -> None:
         conn = getattr(vc, "_connection", None)
         if conn is None:
             return
@@ -1475,7 +1491,11 @@ class GuildPlayer:
                 start_seconds=0.0,
                 filter_profile=FILTER_PRESETS["off"],
             )
-            clip_source = ManagedFFmpegAudio(file_path, **opts)
+            clip_source = ManagedFFmpegAudio(
+                file_path,
+                before_options=opts.get("before_options", ""),
+                options=opts.get("options", "-vn"),
+            )
             clip_tx = discord.PCMVolumeTransformer(clip_source, volume=self.volume / 100.0)
             self._active_source = clip_source
             self._transformer = clip_tx

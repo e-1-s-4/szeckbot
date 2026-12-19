@@ -99,10 +99,9 @@ class MediaResolver:
                 tracks=tracks[:max_playlist_items],
                 truncated=truncated,
             )
-        if load_type == "track" and tracks:
-            return tracks[0]
-        if load_type == "search" and tracks:
-            return tracks[0]
+        if load_type in {"track", "search"} and tracks:
+            first = tracks[0]
+            return first if isinstance(first, TrackMetadata) else None
         return None
 
     def _assert_source_allowed(

@@ -418,7 +418,9 @@ async def test_media_resolver_falls_back_to_soundcloud_on_bot_check(
         needs_stream_refresh=False,
     )
 
-    async def fake_search(query: str, *, limit: int = 5, source: str = "youtube") -> list[TrackMetadata]:
+    async def fake_search(
+        query: str, *, limit: int = 5, source: str = "youtube"
+    ) -> list[TrackMetadata]:
         if source == "soundcloud":
             return [sc_track]
         return [yt_track]
@@ -441,4 +443,3 @@ async def test_media_resolver_falls_back_to_soundcloud_on_bot_check(
     assert isinstance(result, TrackMetadata)
     assert result.provider == "soundcloud"
     assert result.stream_url == sc_track.stream_url
-

@@ -524,9 +524,7 @@ async def test_wait_for_dave_ready_before_play(
     class FakeConn:
         def __init__(self) -> None:
             self.dave_protocol_version = 1
-            self.dave_session = type(
-                "DS", (), {"ready": False, "epoch": 1, "status": "pending"}
-            )()
+            self.dave_session = type("DS", (), {"ready": False, "epoch": 1, "status": "pending"})()
 
         @property
         def can_encrypt(self) -> bool:
@@ -554,5 +552,3 @@ async def test_wait_for_dave_ready_before_play(
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()
-
-

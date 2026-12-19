@@ -50,10 +50,18 @@ except ModuleNotFoundError:
     sys.modules.setdefault("szeckbot", pkg_root)
     sys.modules.setdefault("szeckbot.audio", pkg_audio)
     sys.modules.setdefault("szeckbot.providers", pkg_providers)
-    _models_mod = _load_module("szeckbot.providers.models", SRC_DIR / "szeckbot" / "providers" / "models.py")
-    _filters_mod = _load_module("szeckbot.audio.filters", SRC_DIR / "szeckbot" / "audio" / "filters.py")
-    _backend_mod = _load_module("szeckbot.audio.backend", SRC_DIR / "szeckbot" / "audio" / "backend.py")
-    _lavalink_mod = _load_module("szeckbot.audio.lavalink", SRC_DIR / "szeckbot" / "audio" / "lavalink.py")
+    _models_mod = _load_module(
+        "szeckbot.providers.models", SRC_DIR / "szeckbot" / "providers" / "models.py"
+    )
+    _filters_mod = _load_module(
+        "szeckbot.audio.filters", SRC_DIR / "szeckbot" / "audio" / "filters.py"
+    )
+    _backend_mod = _load_module(
+        "szeckbot.audio.backend", SRC_DIR / "szeckbot" / "audio" / "backend.py"
+    )
+    _lavalink_mod = _load_module(
+        "szeckbot.audio.lavalink", SRC_DIR / "szeckbot" / "audio" / "lavalink.py"
+    )
     FFmpegAudioBackend = _backend_mod.FFmpegAudioBackend
     build_lavalink_voice_state_payload = _backend_mod.build_lavalink_voice_state_payload
     map_filter_to_lavalink = _backend_mod.map_filter_to_lavalink
@@ -226,7 +234,9 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertTrue(backend.health_snapshot().healthy)
 
     def test_eq_bands_clamped_for_lavalink(self) -> None:
-        profile = FilterProfile(key="off", eq_bands=(12.0, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0))
+        profile = FilterProfile(
+            key="off", eq_bands=(12.0, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0)
+        )
         decision = map_filter_to_lavalink(profile)
         self.assertEqual(decision.target_backend, "lavalink")
         assert decision.lavalink_filters is not None
@@ -260,7 +270,10 @@ class TestAudioBackendContracts(unittest.TestCase):
         pl = parse_lavalink_load_response(
             {
                 "loadType": "playlist",
-                "data": {"info": {"name": "Chill Mix", "selectedTrack": 0}, "tracks": [sample_track]},
+                "data": {
+                    "info": {"name": "Chill Mix", "selectedTrack": 0},
+                    "tracks": [sample_track],
+                },
             }
         )
         self.assertEqual(pl.playlist_name, "Chill Mix")

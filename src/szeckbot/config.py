@@ -180,6 +180,7 @@ class BotConfig:
             audio_backend_raw if audio_backend_raw in {"ffmpeg", "lavalink", "auto"} else "ffmpeg"
         )
         raw_nodes = os.getenv("SZECKBOT_LAVALINK_NODES", "").strip()
+        lavalink_nodes: tuple[str, ...]
         if raw_nodes.startswith("["):
             lavalink_nodes = (raw_nodes,)
         else:
@@ -197,12 +198,16 @@ class BotConfig:
             minimum=1,
             maximum=10,
         )
-        lavalink_search_prefix = os.getenv("SZECKBOT_LAVALINK_SEARCH_PREFIX", "ytsearch:").strip() or "ytsearch:"
+        lavalink_search_prefix = (
+            os.getenv("SZECKBOT_LAVALINK_SEARCH_PREFIX", "ytsearch:").strip() or "ytsearch:"
+        )
         if not lavalink_search_prefix.endswith(":"):
             lavalink_search_prefix += ":"
         alert_webhook_url = os.getenv("SZECKBOT_ALERT_WEBHOOK_URL", "").strip()
         ytdlp_cookies_file = os.getenv("SZECKBOT_YTDLP_COOKIES_FILE", "").strip()
-        ytdlp_cookies_from_browser = os.getenv("SZECKBOT_YTDLP_COOKIES_FROM_BROWSER", "").strip().lower()
+        ytdlp_cookies_from_browser = (
+            os.getenv("SZECKBOT_YTDLP_COOKIES_FROM_BROWSER", "").strip().lower()
+        )
         default_search_raw = os.getenv("SZECKBOT_DEFAULT_SEARCH_SOURCE", "youtube").strip().lower()
         default_search_source = (
             default_search_raw if default_search_raw in {"youtube", "soundcloud"} else "youtube"

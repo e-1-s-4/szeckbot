@@ -211,7 +211,9 @@ class SafeIPResolver(aiohttp.abc.AbstractResolver):
         hostname = host.strip().lower().rstrip(".")
         if not hostname:
             raise SSRFError("URL must contain a valid hostname.")
-        if hostname in _BLOCKED_HOSTNAMES or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES):
+        if hostname in _BLOCKED_HOSTNAMES or any(
+            hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES
+        ):
             raise SSRFError(f"Blocked internal or local hostname: {hostname!r}")
         if self._allowed_hosts is not None and not _host_matches_allowlist(
             hostname, self._allowed_hosts

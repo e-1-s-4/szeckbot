@@ -268,9 +268,7 @@ def _format_opus_load_error(path: str, exc: OSError) -> str:
     winerror = getattr(exc, "winerror", None)
     msg = str(exc).strip()
     if winerror == 193:
-        return (
-            f"{path}: {msg} (architecture mismatch; ensure 64-bit Python uses a 64-bit Opus DLL)"
-        )
+        return f"{path}: {msg} (architecture mismatch; ensure 64-bit Python uses a 64-bit Opus DLL)"
     if winerror == 126 or "dependencies" in msg.lower():
         return (
             f"{path}: {msg} (a dependent DLL required by this Opus build may be missing; "
@@ -379,39 +377,41 @@ def ensure_opus_loaded() -> tuple[bool, str]:
         )
 
     # Linux, macOS, and MSYS2/Cygwin POSIX Python support
-    candidates: list[str] = []
+    posix_candidates: list[str] = []
     if sys.platform in {"msys", "cygwin"}:
         for msys_dir in ("/ucrt64/bin", "/mingw64/bin", "/clang64/bin", "/usr/bin"):
             for dll_name in WINDOWS_OPUS_DLL_NAMES:
                 msys_path = f"{msys_dir}/{dll_name}"
                 if os.path.isfile(msys_path):
-                    candidates.append(msys_path)
+                    posix_candidates.append(msys_path)
     found = ctypes.util.find_library("opus")
     if found:
-        candidates.append(found)
+        posix_candidates.append(found)
     if sys.platform.startswith("linux"):
-        candidates.extend(["libopus.so.0", "libopus.so"])
+        posix_candidates.extend(["libopus.so.0", "libopus.so"])
     elif sys.platform == "darwin":
-        candidates.extend(["libopus.0.dylib", "libopus.dylib", "/opt/homebrew/lib/libopus.dylib"])
+        posix_candidates.extend(
+            ["libopus.0.dylib", "libopus.dylib", "/opt/homebrew/lib/libopus.dylib"]
+        )
 
-    for candidate in candidates:
+    for candidate in posix_candidates:
         try:
             discord.opus.load_opus(candidate)
             if discord.opus.is_loaded():
                 discord_lib = getattr(discord.opus, "_lib", None)
-                version: str | None = None
+                posix_version: str | None = None
                 if discord_lib is not None and callable(
                     getattr(discord_lib, "opus_get_version_string", None)
                 ):
                     try:
-                        version = _get_opus_version_string(discord_lib)
+                        posix_version = _get_opus_version_string(discord_lib)
                     except Exception:
-                        version = None
+                        posix_version = None
                 _LOADED_DISCORD_OPUS_LIB = discord_lib
                 _LOADED_OPUS_PATH = candidate
-                _LOADED_OPUS_VERSION = version
-                if version:
-                    return True, f"Loaded {candidate} ({version})"
+                _LOADED_OPUS_VERSION = posix_version
+                if posix_version:
+                    return True, f"Loaded {candidate} ({posix_version})"
                 return True, f"Loaded {candidate}"
         except OSError:
             continue

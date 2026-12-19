@@ -471,7 +471,9 @@ class AudioBackend(Protocol):
 
     async def stop(self, guild_id: int, *, bot_index: int = 0) -> None: ...
 
-    async def seek(self, guild_id: int, position_seconds: float, *, bot_index: int = 0) -> float: ...
+    async def seek(
+        self, guild_id: int, position_seconds: float, *, bot_index: int = 0
+    ) -> float: ...
 
     async def set_volume(self, guild_id: int, volume: int, *, bot_index: int = 0) -> int: ...
 
@@ -497,8 +499,16 @@ class FFmpegAudioBackend:
     def route_filter(self, profile: FilterProfile) -> FilterRoutingDecision:
         return FilterRoutingDecision(target_backend="ffmpeg", lavalink_filters=None)
 
-    def health_snapshot(self, *, healthy: bool = True, detail: str = "FFmpeg ready") -> BackendHealth:
-        return BackendHealth(backend="ffmpeg", healthy=healthy, detail=detail, node_count=1, healthy_nodes=1 if healthy else 0)
+    def health_snapshot(
+        self, *, healthy: bool = True, detail: str = "FFmpeg ready"
+    ) -> BackendHealth:
+        return BackendHealth(
+            backend="ffmpeg",
+            healthy=healthy,
+            detail=detail,
+            node_count=1,
+            healthy_nodes=1 if healthy else 0,
+        )
 
     def stats_snapshot(self, *, active_players: int = 0) -> BackendStats:
         return BackendStats(

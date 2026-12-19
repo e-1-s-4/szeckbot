@@ -148,8 +148,15 @@ def test_ensure_opus_loaded_windows_retains_dll_dir_handle_and_verifies_symbol(
     monkeypatch.setitem(sys.modules, "discord", fake_discord)
     monkeypatch.setitem(sys.modules, "discord.opus", fake_opus)
     monkeypatch.setattr(diagnostics.sys, "platform", "win32")
-    monkeypatch.setattr(diagnostics.os, "add_dll_directory", lambda d: (added_dirs.append(d), handle_cookie)[1], raising=False)
-    monkeypatch.setattr(diagnostics.ctypes, "CDLL", lambda p: (loaded_cdll_paths.append(p), fake_lib)[1])
+    monkeypatch.setattr(
+        diagnostics.os,
+        "add_dll_directory",
+        lambda d: (added_dirs.append(d), handle_cookie)[1],
+        raising=False,
+    )
+    monkeypatch.setattr(
+        diagnostics.ctypes, "CDLL", lambda p: (loaded_cdll_paths.append(p), fake_lib)[1]
+    )
     monkeypatch.setattr(diagnostics, "find_windows_opus_candidates", lambda: [dll_path])
     monkeypatch.setattr(diagnostics, "_DLL_DIRECTORY_HANDLES", {})
     monkeypatch.setattr(diagnostics, "_LOADED_OPUS_HANDLE", None)
@@ -164,7 +171,7 @@ def test_ensure_opus_loaded_windows_retains_dll_dir_handle_and_verifies_symbol(
     assert loaded_cdll_paths == [dll_path]
     assert discord_load_paths == [dll_path]
     assert diagnostics._LOADED_OPUS_HANDLE is fake_lib
-    assert diagnostics._LOADED_OPUS_PATH == dll_path
+    assert dll_path == diagnostics._LOADED_OPUS_PATH
 
 
 def test_ensure_opus_loaded_windows_reports_missing_dependency_and_arch_mismatch(
@@ -492,9 +499,3 @@ def test_utility_cog_loads_without_resource_module(monkeypatch: pytest.MonkeyPat
     finally:
         monkeypatch.undo()
         importlib.reload(utility)
-
-
-
-
-
-

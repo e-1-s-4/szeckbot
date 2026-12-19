@@ -136,7 +136,9 @@ class OptionalDependencyRegressionTests(unittest.TestCase):
             )
         )
 
-    @unittest.skipUnless(_has_module("discord") and _has_module("aiohttp"), "discord/aiohttp missing")
+    @unittest.skipUnless(
+        _has_module("discord") and _has_module("aiohttp"), "discord/aiohttp missing"
+    )
     def test_oauth_url_uses_consent_prompt(self) -> None:
         from szeckbot.web.auth import build_discord_authorize_url
 
@@ -148,7 +150,9 @@ class OptionalDependencyRegressionTests(unittest.TestCase):
         self.assertIn("prompt=consent", url)
         self.assertNotIn("prompt=none", url)
 
-    @unittest.skipUnless(_has_module("aiohttp") and _has_module("discord"), "discord/aiohttp missing")
+    @unittest.skipUnless(
+        _has_module("aiohttp") and _has_module("discord"), "discord/aiohttp missing"
+    )
     def test_routes_safe_numeric_helpers(self) -> None:
         from aiohttp import web
 

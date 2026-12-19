@@ -178,7 +178,8 @@ class Szeckbot(commands.AutoShardedBot):
             had_error = reason in {"loadfailed", "load_failed"}
             self.schedule_track_end(guild_id, player._generation, had_error)
         elif event_type == "TrackExceptionEvent":
-            exc_info = payload.get("exception") if isinstance(payload.get("exception"), dict) else {}
+            raw_exc = payload.get("exception")
+            exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
             logger.warning(
                 "Lavalink TrackExceptionEvent in guild %s: %s",
                 guild_id,

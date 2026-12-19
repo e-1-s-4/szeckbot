@@ -343,7 +343,9 @@ class QueueCog(
             )
         )
 
-    @app_commands.command(name="reverse", description="Reverse the order of upcoming tracks in the queue")
+    @app_commands.command(
+        name="reverse", description="Reverse the order of upcoming tracks in the queue"
+    )
     async def reverse_cmd(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction)
         if (

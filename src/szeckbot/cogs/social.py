@@ -716,7 +716,9 @@ class SoundboardCog(
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
-                embed=error_embed("Channel Restricted", "Commands are not allowed in this channel."),
+                embed=error_embed(
+                    "Channel Restricted", "Commands are not allowed in this channel."
+                ),
                 ephemeral=True,
             )
             return

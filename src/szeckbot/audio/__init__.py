@@ -1,5 +1,7 @@
 """Multi-guild audio playback engine for Szeckbot."""
 
+from typing import Any
+
 from szeckbot.audio.backend import (
     FFMPEG_ONLY_PRESETS,
     AudioBackend,
@@ -56,7 +58,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     if name in {"LavalinkLoadResult", "LavalinkManager", "LavalinkNode", "LavalinkVoiceClient"}:
         from szeckbot.audio import lavalink as _ll
 

@@ -81,9 +81,7 @@ class FilterProfile:
             base_rate = 1.25
         elif self.key == "vaporwave":
             base_rate = 0.80
-        elif self.key == "slowed_reverb":
-            base_rate = 0.85
-        elif self.key == "daycore":
+        elif self.key in {"slowed_reverb", "daycore"}:
             base_rate = 0.85
         elif self.key == "chipmunk":
             base_rate = 1.40

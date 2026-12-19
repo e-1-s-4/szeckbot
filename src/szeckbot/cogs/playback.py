@@ -738,10 +738,7 @@ class PlaybackCog(commands.Cog):
                 ephemeral=True,
             )
 
-    @app_commands.command(
-        name="restart", description="Restart the current track from the beginning"
-    )
-    async def restart_cmd(self, interaction: discord.Interaction) -> None:
+    async def _run_restart(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -769,10 +766,16 @@ class PlaybackCog(commands.Cog):
             )
 
     @app_commands.command(
+        name="restart", description="Restart the current track from the beginning"
+    )
+    async def restart_cmd(self, interaction: discord.Interaction) -> None:
+        await self._run_restart(interaction)
+
+    @app_commands.command(
         name="replay", description="Replay the current track from the very beginning"
     )
     async def replay_cmd(self, interaction: discord.Interaction) -> None:
-        await self.restart_cmd.callback(self, interaction)
+        await self._run_restart(interaction)
 
     @app_commands.command(
         name="join", description="Summon Szeckbot into your current voice channel"
@@ -848,7 +851,9 @@ class PlaybackCog(commands.Cog):
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "Only a DJ or requester can skip to a position."),
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can skip to a position."
+                ),
                 ephemeral=True,
             )
             return

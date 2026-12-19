@@ -206,7 +206,7 @@ def test_formatting_and_seek_parsers() -> None:
 def test_stderr_ring_buffer_and_pcm_peak() -> None:
     import struct
 
-    from szeckbot.audio.ffmpeg import _StderrRingBuffer, _pcm_frame_peak
+    from szeckbot.audio.ffmpeg import _pcm_frame_peak, _StderrRingBuffer
 
     buf = _StderrRingBuffer(maxlen=4)
     assert buf.write(b"") == 0

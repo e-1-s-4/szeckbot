@@ -340,7 +340,9 @@ class StatsCog(
 
 
 class LavalinkCog(
-    commands.GroupCog, name="lavalink", description="Inspect Lavalink v4.2+ node pool status and health"
+    commands.GroupCog,
+    name="lavalink",
+    description="Inspect Lavalink v4.2+ node pool status and health",
 ):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
