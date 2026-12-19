@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 import threading
 from collections import deque
@@ -75,7 +76,7 @@ def build_ffmpeg_options(
             if clean_k and clean_v and clean_k.lower() in {"user-agent", "referer", "origin"}:
                 safe_pairs.append(f"{clean_k}: {clean_v}")
         if safe_pairs:
-            header_blob = "\\r\\n".join(safe_pairs) + "\\r\\n"
+            header_blob = "\r\n".join(safe_pairs) + "\r\n"
             before_parts.append(f'-headers "{header_blob}"')
 
     if start_seconds > 0.1:
@@ -114,10 +115,14 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         self._slot_held = False
         _acquire_ffmpeg_slot()
         self._slot_held = True
+        resolved_executable = (
+            shutil.which("ffmpeg") or executable if executable == "ffmpeg" else executable
+        )
+        self._executable = resolved_executable
         try:
             super().__init__(
                 source,
-                executable=executable,
+                executable=resolved_executable,
                 before_options=before_options or None,
                 options=options,
                 stderr=cast(Any, subprocess.PIPE),

@@ -172,6 +172,15 @@ def test_ffmpeg_options_and_extended_filtergraph() -> None:
     assert "-probesize" not in opts_http["before_options"]
     assert "-b:a" not in opts_http["options"]
     assert "-af " in opts_http["options"]
+    import shlex
+
+    parsed_before = shlex.split(opts_http["before_options"])
+    hdr_idx = parsed_before.index("-headers")
+    hdr_val = parsed_before[hdr_idx + 1]
+    assert "\\r\\n" not in hdr_val
+    assert "\r\n" in hdr_val
+    assert hdr_val.endswith("\r\n")
+    assert "Referer: https://example.com/\r\n" in hdr_val
 
     opts_local = build_ffmpeg_options("/tmp/local.wav")
     assert "-reconnect" not in opts_local["before_options"]

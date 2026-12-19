@@ -226,6 +226,8 @@ class GuildPlayer:
                             f"Cannot play voice audio without libopus: {opus_detail}"
                         )
                         break
+                    if not want_lavalink:
+                        await asyncio.sleep(0.15)
                     return vc
             except Exception as exc:
                 last_exc = exc
@@ -763,6 +765,16 @@ class GuildPlayer:
                         )
 
                 vc.play(transformer, after=after_playing)
+                logger.info(
+                    "Started playback: '%s' (provider=%s, backend=%s, volume=%d%%, filter=%s, start=%.1fs)",
+                    ready_meta.title,
+                    ready_meta.provider,
+                    self._active_backend,
+                    self.volume,
+                    self.filter_profile.key,
+                    start_seconds,
+                    extra={"guild_id": self.guild_id},
+                )
             except Exception as exc:
                 metrics = self._metrics()
                 if metrics is not None:
