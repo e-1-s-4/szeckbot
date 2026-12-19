@@ -397,3 +397,113 @@ async def test_error_autoskip_autoplay_mode_and_multi_guild_isolation(
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()
+
+
+async def test_stale_disconnect_during_connect_retry_does_not_kill_playback(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+    monkeypatch.setattr("szeckbot.diagnostics.ensure_opus_loaded", lambda: (True, "ok"))
+
+    resolver = FakeResolver()
+    bot = FakeBot(bot_config, db_manager, resolver)
+    guild = FakeGuild(42)
+    bot.guilds[42] = guild
+    player = bot.players.get(42)
+
+    attempt_count = 0
+    stale_disconnect_task: asyncio.Task[None] | None = None
+
+    class RetryingVoiceChannel(FakeVoiceChannel):
+        async def connect(self, **kwargs: Any) -> FakeVoiceClient:
+            nonlocal attempt_count, stale_disconnect_task
+            attempt_count += 1
+            if attempt_count == 1:
+                # Discord dispatches on_voice_state_update(after.channel=None)
+                # when the first handshake times out while player.lock is held.
+                stale_disconnect_task = asyncio.create_task(player.handle_bot_disconnected())
+                await asyncio.sleep(0)
+                raise TimeoutError("Timed out connecting to voice")
+            vc = FakeVoiceClient(self)
+            self.guild.voice_client = vc
+            return vc
+
+    vc_chan = RetryingVoiceChannel(guild)
+    tracks = [_make_queued(i) for i in range(1, 5)]
+    started, positions = await player.enqueue_and_play(tracks, vc_chan)  # type: ignore[arg-type]
+
+    assert started is True
+    assert positions == [1, 2, 3]
+    assert stale_disconnect_task is not None
+    await stale_disconnect_task
+
+    assert player.state == PlayerState.PLAYING
+    assert player.current is not None and player.current.metadata.title == "Track 1"
+    assert len(player.queue) == 3
+    assert len(sources) == 1
+    assert sources[0].terminated is False
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
+async def test_stale_disconnect_ignored_when_bot_still_in_voice_channel(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    bot = FakeBot(bot_config, db_manager, FakeResolver())
+    guild = FakeGuild(43)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    guild.me = type("Me", (), {"voice": type("V", (), {"channel": vc_chan})()})()  # type: ignore[attr-defined]
+    bot.guilds[43] = guild
+
+    player = bot.players.get(43)
+    await player.enqueue_and_play([_make_queued(1), _make_queued(2)], vc_chan)  # type: ignore[arg-type]
+
+    await player.handle_bot_disconnected()
+
+    assert player.state == PlayerState.PLAYING
+    assert player.current is not None and player.current.metadata.title == "Track 1"
+    assert len(player.queue) == 1
+    assert sources[0].terminated is False
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
+async def test_real_disconnect_stops_playback_and_clears_queue(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    bot = FakeBot(bot_config, db_manager, FakeResolver())
+    guild = FakeGuild(44)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    guild.me = type("Me", (), {"voice": None})()  # type: ignore[attr-defined]
+    bot.guilds[44] = guild
+
+    player = bot.players.get(44)
+    await player.enqueue_and_play([_make_queued(1), _make_queued(2)], vc_chan)  # type: ignore[arg-type]
+
+    # Simulate moderator kick: bot has no voice state on guild.me
+    await player.handle_bot_disconnected()
+
+    assert player.state == PlayerState.IDLE
+    assert player.current is None
+    assert len(player.queue) == 0
+    assert sources[0].terminated is True
+
+    await bot.drain_tasks()
+

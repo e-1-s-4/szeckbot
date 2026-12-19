@@ -64,6 +64,7 @@ class GuildPlayer:
         self._track_wall_started: float | None = None
         self._pending_filter_reapply: bool = False
         self._active_backend: str = "ffmpeg"
+        self._voice_generation: int = 0
 
         self._pre_resolve_task: asyncio.Task[None] | None = None
         self._inactivity_task: asyncio.Task[None] | None = None
@@ -200,6 +201,7 @@ class GuildPlayer:
 
         for attempt in range(3):
             try:
+                self._voice_generation += 1
                 existing_vc = self.get_voice_client() or getattr(guild, "voice_client", None)
                 if existing_vc is not None:
                     with contextlib.suppress(Exception):
@@ -219,6 +221,7 @@ class GuildPlayer:
                     timeout=25.0,
                 )
                 if getattr(vc, "is_connected", lambda: False)():
+                    self._voice_generation += 1
                     if not want_lavalink and not opus_ok and isinstance(vc, discord.VoiceClient):
                         with contextlib.suppress(Exception):
                             await vc.disconnect(force=True)
@@ -1175,9 +1178,45 @@ class GuildPlayer:
             elif listeners and self.state == PlayerState.PLAYING:
                 self._cancel_inactivity_task()
 
-    async def handle_bot_disconnected(self) -> None:
+    @property
+    def voice_generation(self) -> int:
+        return self._voice_generation
+
+    def _is_bot_in_voice_channel(self) -> bool:
+        guild = self.bot.get_guild(self.guild_id)
+        orchestrator = getattr(self.bot, "orchestrator", None)
+        if orchestrator is not None and self.assigned_bot_index != 0:
+            worker_guild = orchestrator.get_guild(self.guild_id, self.assigned_bot_index)
+            if worker_guild is not None:
+                guild = worker_guild
+        if guild is None:
+            return False
+        me = getattr(guild, "me", None)
+        voice = getattr(me, "voice", None) if me is not None else None
+        return getattr(voice, "channel", None) is not None
+
+    async def handle_bot_disconnected(
+        self, *, expected_voice_generation: int | None = None
+    ) -> None:
         """Handle unexpected or intentional bot voice disconnection cleanly."""
+        if expected_voice_generation is None:
+            expected_voice_generation = self._voice_generation
         async with self.lock:
+            if expected_voice_generation != self._voice_generation:
+                logger.info(
+                    "Ignoring stale voice disconnect event (gen %s != %s)",
+                    expected_voice_generation,
+                    self._voice_generation,
+                    extra={"guild_id": self.guild_id, "event": "voice_disconnect_stale"},
+                )
+                return
+            vc = self._get_voice_client()
+            if vc is not None and vc.is_connected() and self._is_bot_in_voice_channel():
+                logger.info(
+                    "Ignoring stale voice disconnect event; bot is connected to voice",
+                    extra={"guild_id": self.guild_id, "event": "voice_disconnect_stale"},
+                )
+                return
             was_intentional = self.intentional_disconnect
             self.intentional_disconnect = False
             self._stop_playback_locked()
