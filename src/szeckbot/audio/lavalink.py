@@ -7,7 +7,7 @@ import json
 import logging
 import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
@@ -282,6 +282,7 @@ class LavalinkNode:
         self._closed: bool = False
         self._ready_event = asyncio.Event()
         self._ws_task: asyncio.Task[None] | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._ws: Any = None
 
     def __repr__(self) -> str:
@@ -348,9 +349,31 @@ class LavalinkNode:
                 await self._ws_task
             except asyncio.CancelledError:
                 pass
+        if self._bg_tasks:
+            pending = [t for t in self._bg_tasks if not t.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._bg_tasks.clear()
         if self._owned_session is not None and not self._owned_session.closed:
             await self._owned_session.close()
             self._owned_session = None
+
+    def _spawn_task(self, coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[Any]:
+        task: asyncio.Task[Any] = asyncio.create_task(coro, name=name)
+        self._bg_tasks.add(task)
+
+        def _cleanup(done: asyncio.Task[Any]) -> None:
+            self._bg_tasks.discard(done)
+            if done.cancelled():
+                return
+            exc = done.exception()
+            if exc is not None:
+                log.debug("Lavalink background task %s failed: %s", name, exc)
+
+        task.add_done_callback(_cleanup)
+        return task
 
     async def _ws_loop(self) -> None:
         if aiohttp is None:
@@ -429,8 +452,14 @@ class LavalinkNode:
             )
             if self.session_id:
                 if self.resume_timeout > 0:
-                    asyncio.create_task(self.configure_session(resuming=True, timeout=self.resume_timeout))
-                asyncio.create_task(self._refresh_node_metadata())
+                    self._spawn_task(
+                        self.configure_session(resuming=True, timeout=self.resume_timeout),
+                        name=f"lavalink-resume-{self.spec.name}",
+                    )
+                self._spawn_task(
+                    self._refresh_node_metadata(),
+                    name=f"lavalink-meta-{self.spec.name}",
+                )
         elif op == "stats":
             self.stats = LavalinkNodeStats.from_payload(payload)
         elif op == "playerUpdate":

@@ -6,12 +6,33 @@ function botApiBaseUrl(): string {
   return (process.env.SZECKBOT_API_INTERNAL_URL || "http://127.0.0.1:8765").replace(/\/$/, "");
 }
 
+const PROXY_TIMEOUT_MS = 15_000;
+const MAX_PROXY_BODY_BYTES = 1 * 1024 * 1024;
+
 function buildTargetUrl(pathSegments: string[], search: string): string | null {
   if (!pathSegments.length) {
     return null;
   }
   for (const seg of pathSegments) {
-    if (!seg || seg === "." || seg === ".." || seg.includes("/") || seg.includes("\\")) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (
+      !seg ||
+      seg === "." ||
+      seg === ".." ||
+      seg.includes("/") ||
+      seg.includes("\\") ||
+      seg.includes("\0") ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      decoded.includes("\0")
+    ) {
       return null;
     }
   }
@@ -46,7 +67,16 @@ async function proxyRequest(
 
   const method = req.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  if (hasBody) {
+    const clHeader = req.headers.get("content-length");
+    if (clHeader && Number(clHeader) > MAX_PROXY_BODY_BYTES) {
+      return NextResponse.json({ error: "Request body too large." }, { status: 413 });
+    }
+  }
   const bodyBuffer = hasBody ? await req.arrayBuffer() : undefined;
+  if (bodyBuffer && bodyBuffer.byteLength > MAX_PROXY_BODY_BYTES) {
+    return NextResponse.json({ error: "Request body too large." }, { status: 413 });
+  }
 
   let upstream: Response;
   try {
@@ -56,8 +86,18 @@ async function proxyRequest(
       body: bodyBuffer && bodyBuffer.byteLength > 0 ? bodyBuffer : undefined,
       redirect: "manual",
       cache: "no-store",
+      signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
     });
-  } catch {
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      return NextResponse.json(
+        {
+          error: "bot_api_timeout",
+          message: "Python bot API did not respond in time.",
+        },
+        { status: 504 },
+      );
+    }
     return NextResponse.json(
       {
         error: "bot_api_unreachable",
@@ -80,6 +120,7 @@ async function proxyRequest(
       responseHeaders.set(key, val);
     }
   }
+  responseHeaders.set("x-content-type-options", "nosniff");
 
   const getSetCookie = (
     upstream.headers as Headers & { getSetCookie?: () => string[] }

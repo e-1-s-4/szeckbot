@@ -182,9 +182,28 @@ class GuildPlayer:
             if voice_client.channel == target_channel:
                 return voice_client
             if not is_ll_vc and (voice_client.is_playing() or voice_client.is_paused()):
+                resume_track = self.current
+                resume_pos = self.playback_position()
+                was_paused = self.state == PlayerState.PAUSED
                 self._generation += 1
                 voice_client.stop()
                 self._cleanup_active_source()
+                await voice_client.move_to(target_channel)
+                await asyncio.sleep(0.3)
+                if resume_track is not None:
+                    settings = await self.sync_defaults()
+                    started = await self._start_track_locked(
+                        resume_track,
+                        start_seconds=max(0.0, resume_pos),
+                        settings=settings,
+                        record_history=False,
+                    )
+                    if started and was_paused:
+                        voice_client.pause()
+                        self.transition(PlayerState.PAUSED)
+                else:
+                    self.transition(PlayerState.IDLE)
+                return voice_client
             await voice_client.move_to(target_channel)
             await asyncio.sleep(0.3)
             return voice_client
@@ -718,7 +737,7 @@ class GuildPlayer:
                     f"Skipped **{track.metadata.title}**: {exc}",
                 )
                 if self._consecutive_failures < 3:
-                    await self._advance_locked(reason="error")
+                    await self._advance_locked(reason="error", record_previous=False)
                 else:
                     self._consecutive_failures = 0
                     self.current = None
@@ -802,7 +821,7 @@ class GuildPlayer:
                 self._consecutive_failures += 1
                 self.transition(PlayerState.IDLE)
                 if self._consecutive_failures < 3:
-                    await self._advance_locked(reason="error")
+                    await self._advance_locked(reason="error", record_previous=False)
                 else:
                     self._consecutive_failures = 0
                     self.current = None
@@ -953,14 +972,15 @@ class GuildPlayer:
 
             await self._advance_locked(reason="error" if ffmpeg_failed else "ended")
 
-    async def _advance_locked(self, *, reason: str) -> None:
+    async def _advance_locked(self, *, reason: str, record_previous: bool = True) -> None:
         settings = await self.sync_defaults()
         loop_for_pop = (
             LoopMode.OFF
             if reason in {"skip", "error"} and self.loop_mode == LoopMode.TRACK
             else self.loop_mode
         )
-        next_track = self.queue.pop_next(self.current, loop_for_pop)
+        previous_for_pop = self.current if record_previous else None
+        next_track = self.queue.pop_next(previous_for_pop, loop_for_pop)
 
         if next_track is None and self.autoplay and self.current is not None and reason != "error":
             try:

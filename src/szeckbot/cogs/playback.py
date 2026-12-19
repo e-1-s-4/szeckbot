@@ -784,7 +784,8 @@ class PlaybackCog(commands.Cog):
         player = self.bot.players.for_interaction(interaction)
         await interaction.response.defer(ephemeral=True)
         try:
-            await player.ensure_voice_connected(vc_chan)
+            async with player.lock:
+                await player.ensure_voice_connected(vc_chan)
             await interaction.followup.send(
                 embed=success_embed(
                     "Connected",

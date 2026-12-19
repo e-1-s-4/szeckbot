@@ -61,7 +61,23 @@ export const BUILTIN_PRESETS: FilterConfig[] = [
     mono: false,
     reverb: 0,
     echo: false,
-    eqBands: [8, 6, 3, 0, 0, 0, 0, 0, 0, 0],
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "bassboost_high",
+    label: "Heavy Bass",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
   },
   {
     key: "vocal_boost",
@@ -112,6 +128,38 @@ export const BUILTIN_PRESETS: FilterConfig[] = [
     eqBands: [...ZERO_EQ],
   },
   {
+    key: "daycore",
+    label: "Daycore",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "chipmunk",
+    label: "Chipmunk",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
     key: "8d",
     label: "8D Spatial",
     speed: 1.0,
@@ -125,6 +173,86 @@ export const BUILTIN_PRESETS: FilterConfig[] = [
     mono: false,
     reverb: 0,
     echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "tremolo",
+    label: "Tremolo",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "vibrato",
+    label: "Vibrato",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "party",
+    label: "Party Mode",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "mono",
+    label: "Mono Mode",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: true,
+    reverb: 0,
+    echo: false,
+    eqBands: [...ZERO_EQ],
+  },
+  {
+    key: "echo",
+    label: "Concert Echo",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: true,
     eqBands: [...ZERO_EQ],
   },
   {
@@ -337,9 +465,20 @@ export const BUILTIN_PRESETS: FilterConfig[] = [
   },
 ];
 
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function clamp(value: number, min: number, max: number, fallback: number): number {
+  return Math.max(min, Math.min(max, finiteOr(value, fallback)));
+}
+
 function atempoChain(factor: number): string[] {
   const stages: string[] = [];
-  let remaining = factor;
+  let remaining = finiteOr(factor, 1.0);
+  if (remaining <= 0) {
+    return stages;
+  }
   while (remaining > 2.0) {
     stages.push("atempo=2.0");
     remaining /= 2.0;
@@ -354,6 +493,45 @@ function atempoChain(factor: number): string[] {
   return stages;
 }
 
+function eqBandsEqual(a: number[], b: number[]): boolean {
+  for (let i = 0; i < EQ_BANDS.length; i++) {
+    if (Math.abs(finiteOr(a[i] ?? 0, 0) - finiteOr(b[i] ?? 0, 0)) > 0.1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesBuiltinPreset(cfg: FilterConfig): FilterConfig | null {
+  const preset = BUILTIN_PRESETS.find((p) => p.key === cfg.key);
+  if (!preset) {
+    return null;
+  }
+  const speed = finiteOr(cfg.speed, 1.0);
+  const pitch = finiteOr(cfg.pitch, 1.0);
+  const bass = finiteOr(cfg.bass, 0.0);
+  const treble = finiteOr(cfg.treble, 0.0);
+  const stereoWidth = finiteOr(cfg.stereoWidth, 1.0);
+  const reverb = finiteOr(cfg.reverb, 0.0);
+  if (
+    Math.abs(speed - preset.speed) > 0.01 ||
+    Math.abs(pitch - preset.pitch) > 0.01 ||
+    Math.abs(bass - preset.bass) > 0.1 ||
+    Math.abs(treble - preset.treble) > 0.1 ||
+    Boolean(cfg.loudnorm) !== preset.loudnorm ||
+    Boolean(cfg.vocalBoost) !== preset.vocalBoost ||
+    Boolean(cfg.compressor) !== preset.compressor ||
+    Math.abs(stereoWidth - preset.stereoWidth) > 0.05 ||
+    Boolean(cfg.mono) !== preset.mono ||
+    Math.abs(reverb - preset.reverb) > 0.02 ||
+    Boolean(cfg.echo) !== preset.echo ||
+    !eqBandsEqual(cfg.eqBands, preset.eqBands)
+  ) {
+    return null;
+  }
+  return preset;
+}
+
 export function buildPreviewFiltergraph(cfg: FilterConfig): string {
   const filters: string[] = [];
 
@@ -363,9 +541,24 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
       "equalizer=f=60:width_type=h:width=50:g=9",
       "equalizer=f=120:width_type=h:width=80:g=5",
     ],
+    bassboost_high: [
+      "equalizer=f=50:width_type=h:width=45:g=13",
+      "equalizer=f=100:width_type=h:width=70:g=9",
+      "equalizer=f=200:width_type=h:width=100:g=4",
+    ],
     nightcore: ["asetrate=48000*1.25", "aresample=48000"],
     vaporwave: ["asetrate=48000*0.80", "aresample=48000"],
+    daycore: ["asetrate=48000*0.85", "aresample=48000"],
+    chipmunk: ["asetrate=48000*1.40", "aresample=48000"],
     "8d": ["apulsator=hz=0.125"],
+    tremolo: ["tremolo=f=4.0:d=0.6"],
+    vibrato: ["vibrato=f=6.0:d=0.5"],
+    party: [
+      "equalizer=f=60:width_type=h:width=50:g=6",
+      "equalizer=f=120:width_type=h:width=80:g=4",
+      "equalizer=f=8000:width_type=h:width=2500:g=4",
+      "vibrato=f=4.0:d=0.15",
+    ],
     karaoke: ["stereotools=mlev=0.03"],
     treble: [
       "equalizer=f=8000:width_type=h:width=2000:g=7",
@@ -380,22 +573,29 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
     filters.push(...presetMap[cfg.key]);
   }
 
-  if (Math.abs(cfg.pitch - 1.0) > 0.01) {
-    filters.push(`asetrate=48000*${cfg.pitch.toFixed(4)}`, "aresample=48000");
-    filters.push(...atempoChain(cfg.speed / cfg.pitch));
-  } else if (Math.abs(cfg.speed - 1.0) > 0.01) {
-    filters.push(...atempoChain(cfg.speed));
+  const speed = clamp(cfg.speed, 0.5, 4.0, 1.0);
+  const pitch = clamp(cfg.pitch, 0.5, 2.0, 1.0);
+  const bass = clamp(cfg.bass, -12.0, 15.0, 0.0);
+  const treble = clamp(cfg.treble, -12.0, 15.0, 0.0);
+  const stereoWidth = clamp(cfg.stereoWidth, 0.0, 2.5, 1.0);
+  const reverb = clamp(cfg.reverb, 0.0, 1.0, 0.0);
+
+  if (Math.abs(pitch - 1.0) > 0.01) {
+    filters.push(`asetrate=48000*${pitch.toFixed(4)}`, "aresample=48000");
+    filters.push(...atempoChain(speed / pitch));
+  } else if (Math.abs(speed - 1.0) > 0.01) {
+    filters.push(...atempoChain(speed));
   }
 
-  if (Math.abs(cfg.bass) > 0.1) {
-    filters.push(`equalizer=f=75:width_type=h:width=60:g=${cfg.bass.toFixed(1)}`);
+  if (Math.abs(bass) > 0.1) {
+    filters.push(`equalizer=f=75:width_type=h:width=60:g=${bass.toFixed(1)}`);
   }
-  if (Math.abs(cfg.treble) > 0.1) {
-    filters.push(`equalizer=f=8000:width_type=h:width=2500:g=${cfg.treble.toFixed(1)}`);
+  if (Math.abs(treble) > 0.1) {
+    filters.push(`equalizer=f=8000:width_type=h:width=2500:g=${treble.toFixed(1)}`);
   }
 
   EQ_BANDS.forEach((band, idx) => {
-    const gain = cfg.eqBands[idx] ?? 0;
+    const gain = clamp(cfg.eqBands[idx] ?? 0, -12.0, 12.0, 0.0);
     if (Math.abs(gain) > 0.1) {
       const width = Math.max(24, Math.floor(band.freq * 0.7));
       filters.push(`equalizer=f=${band.freq}:width_type=h:width=${width}:g=${gain.toFixed(1)}`);
@@ -411,14 +611,14 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
 
   if (cfg.mono) {
     filters.push("pan=mono|c0=0.5*c0+0.5*c1");
-  } else if (Math.abs(cfg.stereoWidth - 1.0) > 0.05) {
-    filters.push(`extrastereo=m=${cfg.stereoWidth.toFixed(2)}`);
+  } else if (Math.abs(stereoWidth - 1.0) > 0.05) {
+    filters.push(`extrastereo=m=${stereoWidth.toFixed(2)}`);
   }
 
   if (cfg.echo) {
     filters.push("aecho=0.8:0.75:260:0.35");
-  } else if (cfg.reverb > 0.02) {
-    const decay = (0.15 + cfg.reverb * 0.45).toFixed(2);
+  } else if (reverb > 0.02) {
+    const decay = (0.15 + reverb * 0.45).toFixed(2);
     filters.push(`aecho=0.8:0.88:45|90:${decay}|${(Number(decay) * 0.7).toFixed(2)}`);
   }
 
@@ -433,39 +633,50 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
 }
 
 export function buildDiscordFilterCommand(cfg: FilterConfig): string {
-  const hasEq = cfg.eqBands.some((v) => Math.abs(v) > 0.1);
-  if (
-    cfg.key !== "custom" &&
-    cfg.key !== "eq" &&
-    !hasEq &&
-    Math.abs(cfg.speed - 1.0) <= 0.01 &&
-    Math.abs(cfg.pitch - 1.0) <= 0.01 &&
-    Math.abs(cfg.bass) <= 0.1 &&
-    Math.abs(cfg.treble) <= 0.1
-  ) {
-    return `/filter preset name:${cfg.key}`;
+  const matchedPreset = matchesBuiltinPreset(cfg);
+  if (matchedPreset) {
+    return `/filter preset name:${matchedPreset.key}`;
   }
 
-  if (hasEq && Math.abs(cfg.speed - 1.0) <= 0.01 && Math.abs(cfg.pitch - 1.0) <= 0.01) {
+  const speed = clamp(cfg.speed, 0.5, 4.0, 1.0);
+  const pitch = clamp(cfg.pitch, 0.5, 2.0, 1.0);
+  const bass = clamp(cfg.bass, -12.0, 15.0, 0.0);
+  const treble = clamp(cfg.treble, -12.0, 15.0, 0.0);
+  const stereoWidth = clamp(cfg.stereoWidth, 0.0, 2.5, 1.0);
+  const reverb = clamp(cfg.reverb, 0.0, 1.0, 0.0);
+  const hasEq = cfg.eqBands.some((v) => Math.abs(finiteOr(v, 0)) > 0.1);
+  const hasCustomModifiers =
+    Math.abs(speed - 1.0) > 0.01 ||
+    Math.abs(pitch - 1.0) > 0.01 ||
+    Math.abs(bass) > 0.1 ||
+    Math.abs(treble) > 0.1 ||
+    cfg.loudnorm ||
+    cfg.vocalBoost ||
+    cfg.compressor ||
+    Math.abs(stereoWidth - 1.0) > 0.05 ||
+    cfg.mono ||
+    reverb > 0.02 ||
+    cfg.echo;
+
+  if (hasEq && !hasCustomModifiers) {
     const parts = EQ_BANDS.map((b, i) => {
-      const val = cfg.eqBands[i] ?? 0;
+      const val = clamp(cfg.eqBands[i] ?? 0, -12.0, 12.0, 0.0);
       return Math.abs(val) > 0.1 ? `${b.key}:${val}` : null;
     }).filter(Boolean);
     return `/filter eq ${parts.join(" ")}`.trim();
   }
 
   const args: string[] = [];
-  if (Math.abs(cfg.speed - 1.0) > 0.01) args.push(`speed:${cfg.speed.toFixed(2)}`);
-  if (Math.abs(cfg.pitch - 1.0) > 0.01) args.push(`pitch:${cfg.pitch.toFixed(2)}`);
-  if (Math.abs(cfg.bass) > 0.1) args.push(`bass:${cfg.bass.toFixed(1)}`);
-  if (Math.abs(cfg.treble) > 0.1) args.push(`treble:${cfg.treble.toFixed(1)}`);
+  if (Math.abs(speed - 1.0) > 0.01) args.push(`speed:${speed.toFixed(2)}`);
+  if (Math.abs(pitch - 1.0) > 0.01) args.push(`pitch:${pitch.toFixed(2)}`);
+  if (Math.abs(bass) > 0.1) args.push(`bass:${bass.toFixed(1)}`);
+  if (Math.abs(treble) > 0.1) args.push(`treble:${treble.toFixed(1)}`);
   if (cfg.loudnorm) args.push("loudnorm:True");
   if (cfg.vocalBoost) args.push("vocal_boost:True");
   if (cfg.compressor) args.push("compressor:True");
-  if (Math.abs(cfg.stereoWidth - 1.0) > 0.05)
-    args.push(`stereo_width:${cfg.stereoWidth.toFixed(2)}`);
+  if (Math.abs(stereoWidth - 1.0) > 0.05) args.push(`stereo_width:${stereoWidth.toFixed(2)}`);
   if (cfg.mono) args.push("mono:True");
-  if (cfg.reverb > 0.02) args.push(`reverb:${cfg.reverb.toFixed(2)}`);
+  if (reverb > 0.02) args.push(`reverb:${reverb.toFixed(2)}`);
   if (cfg.echo) args.push("echo:True");
   return args.length > 0 ? `/filter custom ${args.join(" ")}` : "/filter preset name:off";
 }

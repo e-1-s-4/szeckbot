@@ -6,7 +6,7 @@ import {
   buildDiscordFilterCommand,
   buildPreviewFiltergraph,
   type FilterConfig,
-} from "./filter-engine";
+} from "./filter-engine.ts";
 
 test("off preset builds clean passthrough and off slash command", () => {
   const off = BUILTIN_PRESETS.find((p) => p.key === "off");
@@ -64,3 +64,85 @@ test("extreme speed chains atempo stages within FFmpeg 0.5-2.0 range", () => {
   assert.match(cmd, /speed:2\.50/);
   assert.match(cmd, /loudnorm:True/);
 });
+
+test("bassboost preset does not double-boost via eqBands and emits preset command", () => {
+  const bb = BUILTIN_PRESETS.find((p) => p.key === "bassboost");
+  assert.ok(bb);
+  assert.deepEqual(bb.eqBands, ZERO_EQ);
+  const graph = buildPreviewFiltergraph(bb);
+  assert.equal(
+    graph,
+    "equalizer=f=60:width_type=h:width=50:g=9,equalizer=f=120:width_type=h:width=80:g=5",
+  );
+  assert.equal(buildDiscordFilterCommand(bb), "/filter preset name:bassboost");
+});
+
+test("electronic preset preserves compressor and emits /filter preset name:electronic", () => {
+  const elec = BUILTIN_PRESETS.find((p) => p.key === "electronic");
+  assert.ok(elec);
+  assert.equal(elec.compressor, true);
+  assert.equal(buildDiscordFilterCommand(elec), "/filter preset name:electronic");
+  assert.match(buildPreviewFiltergraph(elec), /acompressor=/);
+  // Toggling an extra flag must no longer emit the unmodified preset command.
+  const modified = { ...elec, echo: true };
+  assert.equal(buildDiscordFilterCommand(modified).startsWith("/filter custom "), true);
+  assert.match(buildDiscordFilterCommand(modified), /compressor:True/);
+  assert.match(buildDiscordFilterCommand(modified), /echo:True/);
+});
+
+test("all Python audio filter presets exist in BUILTIN_PRESETS", () => {
+  const keys = new Set(BUILTIN_PRESETS.map((p) => p.key));
+  for (const required of [
+    "off",
+    "bassboost",
+    "bassboost_high",
+    "nightcore",
+    "vaporwave",
+    "daycore",
+    "chipmunk",
+    "8d",
+    "tremolo",
+    "vibrato",
+    "party",
+    "karaoke",
+    "treble",
+    "soft",
+    "slowed_reverb",
+    "loudnorm",
+    "vocal_boost",
+    "compressor",
+    "wide",
+    "mono",
+    "echo",
+    "lofi",
+    "electronic",
+    "pop",
+    "rock",
+    "jazz",
+    "classical",
+  ]) {
+    assert.ok(keys.has(required), `Missing preset: ${required}`);
+  }
+});
+
+test("non-finite numeric values are sanitized cleanly", () => {
+  const bad: FilterConfig = {
+    key: "custom",
+    label: "Bad",
+    speed: Number.NaN,
+    pitch: Number.POSITIVE_INFINITY,
+    bass: Number.NaN,
+    treble: Number.NEGATIVE_INFINITY,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: Number.NaN,
+    mono: false,
+    reverb: Number.NaN,
+    echo: false,
+    eqBands: [Number.NaN, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  };
+  assert.match(buildPreviewFiltergraph(bad), /clean passthrough/);
+  assert.equal(buildDiscordFilterCommand(bad), "/filter preset name:off");
+});
+

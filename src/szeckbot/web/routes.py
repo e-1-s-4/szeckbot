@@ -452,13 +452,23 @@ class ApiRouter:
                 content_type="application/json",
             ) from exc
 
-        # Optional guild hint ONLY used after verifying user membership AND Discord member presence.
+        # Optional guild hint ONLY accepted after verifying bot presence and user membership.
         raw_gid = str(body.get("guildId") or body.get("guild_id") or "").strip()
-        bound_gid = int(raw_gid) if raw_gid.isdigit() else None
-        if bound_gid is not None:
-            g = self.bot.get_guild(bound_gid)
+        bound_gid: int | None = None
+        if raw_gid:
+            if not raw_gid.isdigit():
+                raise web.HTTPBadRequest(
+                    text=json.dumps({"error": "Invalid guildId format."}),
+                    content_type="application/json",
+                )
+            candidate_gid = int(raw_gid)
+            g = self.bot.get_guild(candidate_gid)
             if g is None or g.get_member(uid) is None:
-                bound_gid = None
+                raise web.HTTPForbidden(
+                    text=json.dumps({"error": "Bot or user is not a member of the requested guild."}),
+                    content_type="application/json",
+                )
+            bound_gid = candidate_gid
 
         sess, signed = self.sessions.create_session(
             user_id=uid,
@@ -630,8 +640,22 @@ class ApiRouter:
                             {"error": f"Upstream stream returned HTTP {upstream.status}."},
                             status=502,
                         )
-                    ctype = upstream.headers.get("Content-Type", "audio/mpeg")
-                    resp_stream.content_type = ctype.split(";")[0].strip() or "audio/mpeg"
+                    raw_ctype = (
+                        upstream.headers.get("Content-Type", "audio/mpeg").split(";")[0].strip().lower()
+                    )
+                    allowed_audio_types = {
+                        "application/ogg",
+                        "application/vnd.apple.mpegurl",
+                        "application/x-mpegurl",
+                        "audio/mpegurl",
+                    }
+                    safe_ctype = (
+                        raw_ctype
+                        if raw_ctype.startswith("audio/") or raw_ctype in allowed_audio_types
+                        else "audio/mpeg"
+                    )
+                    resp_stream.content_type = safe_ctype
+                    resp_stream.headers["X-Content-Type-Options"] = "nosniff"
                     resp_stream.headers["Cache-Control"] = "no-store"
                     await resp_stream.prepare(request)
                     prepared = True
@@ -1466,6 +1490,11 @@ class ApiRouter:
         if not url or not title:
             raise web.HTTPBadRequest(
                 text=json.dumps({"error": "No track specified to favorite."}),
+                content_type="application/json",
+            )
+        if not url.lower().startswith(("http://", "https://")):
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Favorite track URL must use http:// or https://."}),
                 content_type="application/json",
             )
         added = await self.bot.favorites_repo.add_favorite(

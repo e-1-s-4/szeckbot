@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { COMMAND_CATALOG } from "./commands-catalog";
+import { COMMAND_CATALOG } from "./commands-catalog.ts";
 
 test("command catalog includes core, discovery, social, moderation, and orchestra commands", () => {
   assert.ok(COMMAND_CATALOG.length >= 25);

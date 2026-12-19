@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import shutil
 import subprocess
@@ -274,8 +275,9 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 except Exception as exc:
                     logger.debug("Error terminating FFmpeg process: %s", exc)
             reader: Any = getattr(self, "_pipe_reader_thread", None)
-            if reader is not None and reader.is_alive():
-                reader.join(timeout=0.3)
+            if reader is not None and reader.is_alive() and reader is not threading.current_thread():
+                with contextlib.suppress(RuntimeError):
+                    reader.join(timeout=0.3)
             self.cleanup()
         finally:
             if self._slot_held:

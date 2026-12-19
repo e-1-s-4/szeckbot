@@ -1,8 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { NextRequest, NextResponse } from "next/server";
+
+const execFileAsync = promisify(execFile);
 
 export const dynamic = "force-dynamic";
 
@@ -34,21 +37,20 @@ interface SqliteSummary {
   }>;
 }
 
-function probeBinary(cmd: string, args: string[], name: string): BinaryProbe {
+async function probeBinary(cmd: string, args: string[], name: string): Promise<BinaryProbe> {
   try {
-    const out = execFileSync(cmd, args, {
+    const { stdout } = await execFileAsync(cmd, args, {
       encoding: "utf-8",
       timeout: 1500,
-      stdio: ["ignore", "pipe", "ignore"],
     });
-    const firstLine = out.split(/\r?\n/).find((l) => l.trim().length > 0) ?? null;
+    const firstLine = stdout.split(/\r?\n/).find((l) => l.trim().length > 0) ?? null;
     return { name, available: true, version: firstLine ? firstLine.trim().slice(0, 90) : null };
   } catch {
     return { name, available: false, version: null };
   }
 }
 
-function inspectSqlite(dbPath: string): SqliteSummary {
+async function inspectSqlite(dbPath: string): Promise<SqliteSummary> {
   const empty: SqliteSummary = {
     exists: false,
     path: dbPath,
@@ -67,8 +69,8 @@ function inspectSqlite(dbPath: string): SqliteSummary {
   }
 
   const pyScript = `
-import json, sqlite3, sys
-db_path = sys.argv[1]
+import json, os, sqlite3, sys, urllib.parse
+db_path = urllib.parse.quote(os.path.abspath(sys.argv[1]), safe="/:")
 conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
 conn.row_factory = sqlite3.Row
 cur = conn.cursor()
@@ -93,15 +95,15 @@ print(json.dumps({
     "recentTracks": rows("SELECT title, artist, provider, played_at FROM play_history ORDER BY id DESC LIMIT 6"),
     "topTracks": rows("SELECT title, artist, COUNT(*) AS plays FROM play_history GROUP BY track_key ORDER BY plays DESC LIMIT 5"),
 }))
+conn.close()
 `;
 
   try {
-    const raw = execFileSync("python3", ["-c", pyScript, dbPath], {
+    const { stdout } = await execFileAsync("python3", ["-c", pyScript, dbPath], {
       encoding: "utf-8",
       timeout: 2000,
-      stdio: ["ignore", "pipe", "ignore"],
     });
-    const parsed = JSON.parse(raw) as Omit<SqliteSummary, "exists" | "path">;
+    const parsed = JSON.parse(stdout) as Omit<SqliteSummary, "exists" | "path">;
     return {
       exists: true,
       path: dbPath,
@@ -217,14 +219,15 @@ export async function GET(req: NextRequest) {
   const dbPath = path.resolve(cwd, process.env.SZECKBOT_DB_PATH || "data/szeckbot.db");
   const venvPython = path.join(cwd, ".venv/bin/python");
   const venvYtdlp = path.join(cwd, ".venv/bin/yt-dlp");
-  const binaries = [
-    probeBinary(fs.existsSync(venvPython) ? venvPython : "python3", ["--version"], "Python"),
-    probeBinary("ffmpeg", ["-version"], "FFmpeg"),
-    probeBinary("deno", ["--version"], "Deno"),
-    probeBinary(fs.existsSync(venvYtdlp) ? venvYtdlp : "yt-dlp", ["--version"], "yt-dlp"),
-  ];
-
-  const database = inspectSqlite(dbPath);
+  const [binaries, database] = await Promise.all([
+    Promise.all([
+      probeBinary(fs.existsSync(venvPython) ? venvPython : "python3", ["--version"], "Python"),
+      probeBinary("ffmpeg", ["-version"], "FFmpeg"),
+      probeBinary("deno", ["--version"], "Deno"),
+      probeBinary(fs.existsSync(venvYtdlp) ? venvYtdlp : "yt-dlp", ["--version"], "yt-dlp"),
+    ]),
+    inspectSqlite(dbPath),
+  ]);
 
   return NextResponse.json({
     appVersion: "2.0.0",

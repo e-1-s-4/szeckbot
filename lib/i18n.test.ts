@@ -6,7 +6,7 @@ import {
   UI_TRANSLATIONS,
   getUiDictionary,
   resolveUiLocale,
-} from "./i18n";
+} from "./i18n.ts";
 
 test("resolveUiLocale normalizes supported locale variants", () => {
   assert.equal(resolveUiLocale("en-US"), "en");

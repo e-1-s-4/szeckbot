@@ -143,6 +143,19 @@ async def test_activity_code_exchange_and_bound_guild_isolation(bot_config: BotC
         # Cross-guild access is blocked with 403
         blocked = await client.get("/api/guilds/2222/state", headers=headers)
         assert blocked.status == 403
+
+        # Malformed or unauthorized explicit guildId hints must be rejected, not unscoped
+        with patch("szeckbot.web.routes.exchange_discord_oauth_code", fake_exchange):
+            bad_resp = await client.post(
+                "/api/auth/activity",
+                json={"code": "discord-sdk-code", "guildId": "not-a-number"},
+            )
+            assert bad_resp.status == 400
+            unauth_resp = await client.post(
+                "/api/auth/activity",
+                json={"code": "discord-sdk-code", "guildId": "9999"},
+            )
+            assert unauth_resp.status == 403
     finally:
         await client.close()
         await bot.db.close()

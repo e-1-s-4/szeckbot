@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 # Strict legal/policy allowlist for synced browser <audio> playback inside the Activity.
 BROWSER_PLAYABLE_PROVIDERS = frozenset({"radio", "direct", "attachment"})
+MAX_TOTAL_SUBSCRIBERS = 500
+MAX_SUBS_PER_USER = 10
+_WS_SEND_TIMEOUT_SECONDS = 3.0
 
 
 def is_browser_playable(meta: TrackMetadata) -> bool:
@@ -232,6 +235,11 @@ class WebSocketHub:
 
         sub = _Subscriber(ws=ws, session=session)
         async with self._lock:
+            user_count = sum(1 for s in self._subscribers if s.session.user_id == session.user_id)
+            if len(self._subscribers) >= MAX_TOTAL_SUBSCRIBERS or user_count >= MAX_SUBS_PER_USER:
+                await ws.send_json({"type": "error", "error": "too_many_connections"})
+                await ws.close(code=4429, message=b"Too many connections")
+                return ws
             self._subscribers.append(sub)
 
         try:
@@ -339,7 +347,10 @@ class WebSocketHub:
             self.bot, sub.guild_id, bot_index=sub.bot_index, member=member
         )
         with contextlib.suppress(Exception):
-            await sub.ws.send_json({"type": "state_update", "data": state})
+            await asyncio.wait_for(
+                sub.ws.send_json({"type": "state_update", "data": state}),
+                timeout=_WS_SEND_TIMEOUT_SECONDS,
+            )
 
     async def broadcast_state(self, guild_id: int, *, bot_index: int = 0) -> None:
         async with self._lock:
@@ -348,8 +359,17 @@ class WebSocketHub:
                 for s in self._subscribers
                 if s.guild_id == guild_id and s.bot_index == bot_index and not s.ws.closed
             ]
-        for sub in targets:
-            await self._push_state_to_sub(sub)
+        if targets:
+            await asyncio.gather(
+                *(self._push_state_to_sub(sub) for sub in targets),
+                return_exceptions=True,
+            )
+
+    async def _send_event_to_sub(self, sub: _Subscriber, event: dict[str, Any]) -> None:
+        if sub.ws.closed:
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(sub.ws.send_json(event), timeout=_WS_SEND_TIMEOUT_SECONDS)
 
     async def broadcast_guild_event(
         self, guild_id: int, event: dict[str, Any], *, bot_index: int | None = None
@@ -362,9 +382,11 @@ class WebSocketHub:
                 and (bot_index is None or s.bot_index == bot_index)
                 and not s.ws.closed
             ]
-        for sub in targets:
-            with contextlib.suppress(Exception):
-                await sub.ws.send_json(event)
+        if targets:
+            await asyncio.gather(
+                *(self._send_event_to_sub(sub, event) for sub in targets),
+                return_exceptions=True,
+            )
 
     async def close_all(self) -> None:
         async with self._lock:
