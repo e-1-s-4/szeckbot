@@ -61,12 +61,28 @@ interface FloatingBurst {
 
 interface QuizStatePayload {
   active: boolean;
-  question?: string;
+  question?: string | null;
+  prompt?: string | null;
   hint?: string;
   round?: number;
   totalRounds?: number;
-  scores?: Array<{ name: string; score: number }>;
+  options?: string[];
+  scores?: Record<string, number> | Array<{ name: string; score: number }>;
   lastWinner?: string | null;
+}
+
+function normalizeQuizScores(
+  raw?: Record<string, number> | Array<{ name: string; score: number }>,
+): Array<{ name: string; score: number }> {
+  if (!raw) {
+    return [];
+  }
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+  return Object.entries(raw)
+    .map(([name, score]) => ({ name, score: Number(score) || 0 }))
+    .sort((a, b) => b.score - a.score);
 }
 
 const REACTION_EMOJIS = ["🔥", "🎵", "👏", "💜"] as const;
@@ -85,6 +101,7 @@ export function ActivityApp() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchSource, setSearchSource] = useState<"youtube" | "soundcloud" | "bandcamp" | "radio">("youtube");
   const [searchResults, setSearchResults] = useState<TrackItem[]>([]);
   const [searching, setSearching] = useState(false);
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
@@ -110,7 +127,6 @@ export function ActivityApp() {
   const [bursts, setBursts] = useState<FloatingBurst[]>([]);
   const burstSeqRef = useRef(0);
   const [quiz, setQuiz] = useState<QuizStatePayload>({ active: false });
-  const [quizGuess, setQuizGuess] = useState("");
 
   // Visualizer canvas
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -135,6 +151,22 @@ export function ActivityApp() {
     };
     setDisplayPosition(pos);
   }, []);
+
+  const fetchPlayerState = useCallback(async () => {
+    if (!boot || boot.mode === "unconfigured" || !selectedGuildId) {
+      return;
+    }
+    try {
+      const st = await apiRequest<PlayerStatePayload>(
+        `/guilds/${selectedGuildId}/state?bot_index=${selectedBotIndex}`,
+        { method: "GET" },
+        apiOpts,
+      );
+      applyPlayerState(st);
+    } catch {
+      // keep last known state on transient failure
+    }
+  }, [boot, selectedGuildId, selectedBotIndex, apiOpts, applyPlayerState]);
 
   const dict = useMemo(() => getUiDictionary(locale), [locale]);
 
@@ -272,17 +304,27 @@ export function ActivityApp() {
         try {
           const msg = JSON.parse(String(evt.data)) as {
             type?: string;
+            data?: PlayerStatePayload;
             state?: PlayerStatePayload;
             emoji?: string;
             user?: string;
+            username?: string;
             quiz?: QuizStatePayload;
+            round?: number;
+            totalRounds?: number;
+            prompt?: string;
+            question?: string;
+            options?: string[];
+            scores?: Record<string, number> | Array<{ name: string; score: number }>;
+            lastWinner?: string | null;
           };
-          if (msg.type === "state_update" && msg.state) {
+          const nextState = msg.data ?? msg.state;
+          if (msg.type === "state_update" && nextState) {
             if (
-              msg.state.guildId === selectedGuildId &&
-              msg.state.botIndex === selectedBotIndex
+              nextState.guildId === selectedGuildId &&
+              nextState.botIndex === selectedBotIndex
             ) {
-              applyPlayerState(msg.state);
+              applyPlayerState(nextState);
             }
           } else if (msg.type === "reaction" && msg.emoji) {
             burstSeqRef.current += 1;
@@ -290,13 +332,33 @@ export function ActivityApp() {
             const leftPct = 15 + ((id * 29) % 70);
             setBursts((prev) => [
               ...prev.slice(-10),
-              { id, emoji: msg.emoji as string, user: msg.user || "Listener", leftPct },
+              {
+                id,
+                emoji: msg.emoji as string,
+                user: msg.username || msg.user || "Listener",
+                leftPct,
+              },
             ]);
             window.setTimeout(() => {
               setBursts((prev) => prev.filter((b) => b.id !== id));
             }, 2200);
-          } else if (msg.type === "quiz_update" && msg.quiz) {
-            setQuiz(msg.quiz);
+          } else if (msg.type === "quiz_update") {
+            if (msg.quiz) {
+              setQuiz({
+                ...msg.quiz,
+                question: msg.quiz.question ?? msg.quiz.prompt ?? null,
+              });
+            } else {
+              setQuiz({
+                active: Boolean(msg.prompt || msg.question),
+                round: msg.round,
+                totalRounds: msg.totalRounds,
+                question: msg.question ?? msg.prompt ?? null,
+                options: msg.options ?? [],
+                scores: msg.scores,
+                lastWinner: msg.lastWinner ?? null,
+              });
+            }
           }
         } catch {
           // ignore malformed messages
@@ -320,16 +382,22 @@ export function ActivityApp() {
     };
 
     connect();
+    const pollTimer = window.setInterval(() => {
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        void fetchPlayerState();
+      }
+    }, 12000);
     return () => {
       cancelled = true;
       setWsConnected(false);
       if (timer !== null) {
         window.clearTimeout(timer);
       }
+      window.clearInterval(pollTimer);
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [boot, selectedGuildId, selectedBotIndex, applyPlayerState]);
+  }, [boot, selectedGuildId, selectedBotIndex, applyPlayerState, fetchPlayerState]);
 
   // Fetch lyrics on track change when Lyrics tab is open
   const currentTrackUrl = playerState?.current?.webpageUrl ?? "";
@@ -416,7 +484,7 @@ export function ActivityApp() {
     } else {
       el.pause();
     }
-    if (!currentIsLive && Number.isFinite(el.currentTime)) {
+    if (!currentIsLive && el.readyState >= 1 && Number.isFinite(el.currentTime)) {
       const drift = Math.abs(el.currentTime - displayPosition);
       if (drift > 1.8) {
         el.currentTime = displayPosition;
@@ -540,7 +608,7 @@ export function ActivityApp() {
     setNotice(null);
     try {
       const res = await apiRequest<{ results: TrackItem[] }>(
-        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=youtube`,
+        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=${searchSource}`,
         { method: "GET" },
         apiOpts,
       );
@@ -830,7 +898,17 @@ export function ActivityApp() {
                   {listenAlongEnabled ? dict.activity.muteBrowser : dict.activity.listenBrowser}
                 </button>
                 {streamSrc && (
-                  <audio ref={audioRef} src={streamSrc} controls className="w-full mt-2 h-8" />
+                  <audio
+                    ref={audioRef}
+                    src={streamSrc}
+                    controls
+                    onLoadedMetadata={(e) => {
+                      if (!currentIsLive && Number.isFinite(displayPosition)) {
+                        e.currentTarget.currentTime = displayPosition;
+                      }
+                    }}
+                    className="w-full mt-2 h-8"
+                  />
                 )}
               </>
             ) : (
@@ -884,13 +962,28 @@ export function ActivityApp() {
         <div className="p-4 space-y-4">
           {activeTab === "queue" && (
             <div className="space-y-4">
-              <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2">
+              <form onSubmit={(e) => void handleSearch(e)} className="flex flex-wrap gap-2">
+                <select
+                  aria-label="Search provider"
+                  value={searchSource}
+                  onChange={(e) =>
+                    setSearchSource(
+                      e.target.value as "youtube" | "soundcloud" | "bandcamp" | "radio",
+                    )
+                  }
+                  className="h-10 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 focus:border-indigo-400 focus:outline-none cursor-pointer"
+                >
+                  <option value="youtube">YouTube</option>
+                  <option value="soundcloud">SoundCloud</option>
+                  <option value="bandcamp">Bandcamp</option>
+                  <option value="radio">Radio</option>
+                </select>
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={dict.activity.searchPlaceholder}
-                  className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                  className="h-10 min-w-[160px] flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
                 />
                 <button
                   type="submit"
@@ -1089,11 +1182,31 @@ export function ActivityApp() {
           {activeTab === "trivia" && (
             <div className="space-y-3">
               {!quiz.active ? (
-                <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-6 text-center space-y-2">
+                <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-6 text-center space-y-3">
                   <Sparkles className="h-6 w-6 text-indigo-400 mx-auto" />
                   <div className="text-xs font-semibold text-slate-200">
                     {dict.activity.triviaStage}
                   </div>
+                  {quiz.lastWinner && (
+                    <p className="text-xs text-emerald-300">
+                      Last game winner: <span className="font-semibold">{quiz.lastWinner}</span>
+                    </p>
+                  )}
+                  {normalizeQuizScores(quiz.scores).length > 0 && (
+                    <ul className="mx-auto max-w-xs space-y-1 text-left text-xs">
+                      {normalizeQuizScores(quiz.scores).slice(0, 5).map((entry, idx) => (
+                        <li
+                          key={`${entry.name}-${idx}`}
+                          className="flex items-center justify-between rounded border border-white/5 bg-[#121722] px-3 py-1.5"
+                        >
+                          <span className="text-slate-200">
+                            #{idx + 1} {entry.name}
+                          </span>
+                          <span className="font-mono text-indigo-300">{entry.score} pts</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   <p className="text-xs text-slate-400">
                     Run <code className="font-mono text-indigo-300">/quiz</code> in Discord text
                     chat to launch a live round synced directly into this Activity panel.
@@ -1101,41 +1214,48 @@ export function ActivityApp() {
                 </div>
               ) : (
                 <div className="space-y-3 rounded-md border border-white/10 bg-[#0D111A] p-4">
-                  <div className="text-xs font-semibold text-indigo-300">
-                    Round {quiz.round}/{quiz.totalRounds}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-indigo-300">
+                      Round {quiz.round}/{quiz.totalRounds}
+                    </span>
+                    {quiz.lastWinner && (
+                      <span className="text-emerald-300">Previous fastest: {quiz.lastWinner}</span>
+                    )}
                   </div>
-                  <div className="text-sm font-medium text-slate-100">{quiz.question}</div>
+                  <div className="text-sm font-medium text-slate-100">
+                    {quiz.question || quiz.prompt}
+                  </div>
                   {quiz.hint && <div className="text-xs text-slate-400">Hint: {quiz.hint}</div>}
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (wsRef.current?.readyState === WebSocket.OPEN && quizGuess.trim()) {
-                        wsRef.current.send(
-                          JSON.stringify({
-                            type: "quiz_guess",
-                            guildId: selectedGuildId,
-                            guess: quizGuess.trim(),
-                          }),
-                        );
-                        setQuizGuess("");
-                      }
-                    }}
-                    className="flex gap-2"
-                  >
-                    <input
-                      type="text"
-                      value={quizGuess}
-                      onChange={(e) => setQuizGuess(e.target.value)}
-                      placeholder="Guess song title or artist..."
-                      className="h-9 flex-1 rounded border border-white/10 bg-[#121722] px-3 text-xs text-slate-100"
-                    />
-                    <button
-                      type="submit"
-                      className="h-9 rounded bg-indigo-500 px-3 text-xs font-semibold text-white"
-                    >
-                      Submit
-                    </button>
-                  </form>
+                  {quiz.options && quiz.options.length > 0 && (
+                    <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {quiz.options.map((opt, idx) => (
+                        <li
+                          key={`${idx}-${opt}`}
+                          className="rounded border border-white/10 bg-[#121722] px-3 py-2 text-xs text-slate-200"
+                        >
+                          <span className="mr-2 font-mono text-indigo-400">
+                            {["A", "B", "C", "D"][idx] ?? idx + 1}.
+                          </span>
+                          {opt}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {normalizeQuizScores(quiz.scores).length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300">
+                      {normalizeQuizScores(quiz.scores).slice(0, 5).map((entry) => (
+                        <span
+                          key={entry.name}
+                          className="rounded border border-white/10 bg-[#121722] px-2 py-1"
+                        >
+                          {entry.name}: <span className="font-mono text-indigo-300">{entry.score}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-400">
+                    Submit your answer using the A / B / C / D buttons in Discord chat.
+                  </p>
                 </div>
               )}
             </div>
@@ -1174,7 +1294,7 @@ export function ActivityApp() {
                     {dict.activity.quickFilters}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {BUILTIN_PRESETS.slice(0, 6).map((p) => (
+                    {BUILTIN_PRESETS.map((p) => (
                       <button
                         key={p.key}
                         type="button"

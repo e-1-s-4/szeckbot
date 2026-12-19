@@ -236,10 +236,9 @@ class WebSocketHub:
             # Optional initial guild/bot subscription from query string.
             raw_gid = request.query.get("guild_id")
             if raw_gid and raw_gid.isdigit():
-                sub.guild_id = int(raw_gid)
                 raw_bidx = request.query.get("bot_index", "0")
-                sub.bot_index = int(raw_bidx) if raw_bidx.isdigit() else 0
-                await self._push_state_to_sub(sub)
+                bidx = int(raw_bidx) if raw_bidx.isdigit() else 0
+                await self._try_subscribe(sub, int(raw_gid), bidx)
 
             async for msg in ws:
                 if msg.type != aiohttp.WSMsgType.TEXT:
@@ -266,10 +265,15 @@ class WebSocketHub:
                         bidx = int(bidx_raw)
                     else:
                         bidx = 0
-                    sub.guild_id = gid
-                    sub.bot_index = max(0, bidx)
-                    await self._push_state_to_sub(sub)
+                    await self._try_subscribe(sub, gid, bidx)
                 elif mtype == "reaction" and sub.guild_id is not None:
+                    allowed, _ = self.sessions.rate_limiter.check(
+                        f"ws_react:{sub.session.user_id}:{sub.guild_id}",
+                        limit=6,
+                        window_seconds=5.0,
+                    )
+                    if not allowed:
+                        continue
                     emoji = str(payload.get("emoji") or "").strip()[:8]
                     if emoji:
                         await self.broadcast_guild_event(
@@ -280,6 +284,7 @@ class WebSocketHub:
                                 "botIndex": sub.bot_index,
                                 "userId": str(sub.session.user_id),
                                 "username": sub.session.username,
+                                "user": sub.session.username,
                                 "emoji": emoji,
                             },
                             bot_index=sub.bot_index,
@@ -292,6 +297,28 @@ class WebSocketHub:
                     self._subscribers.remove(sub)
         return ws
 
+    async def _try_subscribe(self, sub: _Subscriber, guild_id: int, bot_index: int) -> None:
+        if sub.ws.closed:
+            return
+        safe_bidx = max(0, min(9, int(bot_index)))
+        try:
+            settings = await self.bot.settings_repo.get_settings(guild_id)
+            _, member, _, _ = authorize_guild_member(
+                self.bot, sub.session, guild_id, settings=settings
+            )
+        except (PermissionError, LookupError) as exc:
+            with contextlib.suppress(Exception):
+                await sub.ws.send_json({"type": "error", "error": str(exc)})
+            return
+
+        sub.guild_id = guild_id
+        sub.bot_index = safe_bidx
+        state = await serialize_player_state(
+            self.bot, sub.guild_id, bot_index=sub.bot_index, member=member
+        )
+        with contextlib.suppress(Exception):
+            await sub.ws.send_json({"type": "state_update", "data": state})
+
     async def _push_state_to_sub(self, sub: _Subscriber) -> None:
         if sub.guild_id is None or sub.ws.closed:
             return
@@ -301,6 +328,7 @@ class WebSocketHub:
                 self.bot, sub.session, sub.guild_id, settings=settings
             )
         except (PermissionError, LookupError) as exc:
+            sub.guild_id = None
             with contextlib.suppress(Exception):
                 await sub.ws.send_json({"type": "error", "error": str(exc)})
             return

@@ -220,7 +220,7 @@ def build_discord_authorize_url(
         "redirect_uri": redirect_uri,
         "scope": "identify guilds",
         "state": state,
-        "prompt": "none",
+        "prompt": "consent",
     }
     return f"https://discord.com/oauth2/authorize?{urlencode(params)}"
 

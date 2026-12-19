@@ -84,7 +84,7 @@ class QueueCog(
     ) -> list[app_commands.Choice[str]]:
         if interaction.guild is None:
             return []
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         needle = current.strip().lower()
         choices: list[app_commands.Choice[str]] = []
         for idx, track in enumerate(player.queue.items, start=1):
@@ -101,7 +101,7 @@ class QueueCog(
     ) -> list[app_commands.Choice[int]]:
         if interaction.guild is None:
             return []
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         needle = current.strip().lower()
         choices: list[app_commands.Choice[int]] = []
         for idx, track in enumerate(player.queue.items, start=1):
@@ -138,11 +138,15 @@ class QueueCog(
     ) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         embed, safe_page, total_pages = build_queue_embed(player, settings, page=page)
         view = QueuePaginationView(
-            self.bot, interaction.guild.id, page=safe_page, total_pages=total_pages
+            self.bot,
+            interaction.guild.id,
+            page=safe_page,
+            total_pages=total_pages,
+            bot_index=player.bot_index,
         )
         await interaction.response.send_message(embed=embed, view=view)
 
@@ -159,7 +163,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         is_dj = is_dj_or_admin(interaction.user, settings)
 
@@ -186,7 +190,7 @@ class QueueCog(
                     return
 
             removed = player.queue.remove_range(start, end)
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         if len(removed) == 1:
             msg = f"Removed **{removed[0].metadata.title}** from position #{start}."
         else:
@@ -203,7 +207,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -222,7 +226,7 @@ class QueueCog(
                     ephemeral=True,
                 )
                 return
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
                 "Track Moved",
@@ -240,7 +244,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -259,7 +263,7 @@ class QueueCog(
                     ephemeral=True,
                 )
                 return
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
                 "Tracks Swapped",
@@ -279,7 +283,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
@@ -312,7 +316,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
@@ -332,11 +336,45 @@ class QueueCog(
                 )
                 return
             player.queue.shuffle()
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
                 "Queue Shuffled", f"Shuffled **{len(player.queue)}** queued tracks."
             )
+        )
+
+    @app_commands.command(name="reverse", description="Reverse the order of upcoming tracks in the queue")
+    async def reverse_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "DJ permissions required to reverse the queue."
+                ),
+                ephemeral=True,
+            )
+            return
+        async with player.lock:
+            if len(player.queue) < 2:
+                await interaction.response.send_message(
+                    embed=error_embed("Nothing to Reverse", "Need at least 2 upcoming tracks."),
+                    ephemeral=True,
+                )
+                return
+            count = player.queue.reverse()
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
+        await interaction.response.send_message(
+            embed=success_embed("Queue Reversed", f"Reversed **{count}** queued tracks.")
         )
 
     @app_commands.command(name="clear", description="Remove all upcoming tracks from the queue")
@@ -348,7 +386,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
@@ -362,7 +400,7 @@ class QueueCog(
             return
         async with player.lock:
             cleared = player.queue.clear()
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await log_audit_event(
             self.bot,
             interaction.guild.id,
@@ -379,10 +417,10 @@ class QueueCog(
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             removed = player.queue.dedupe()
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=info_embed("Queue Deduplicated", f"Removed **{removed}** duplicate track(s).")
         )
@@ -395,10 +433,10 @@ class QueueCog(
         if vc is None or interaction.guild is None:
             return
         present_ids = {m.id for m in vc.members if not m.bot}
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             removed = player.queue.leave_cleanup(present_ids)
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=info_embed(
                 "Leave Cleanup",
@@ -418,7 +456,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
@@ -441,7 +479,7 @@ class QueueCog(
                 )
                 return
             player.queue.smart_shuffle(recent_urls=recent_urls)
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
                 "Smart Shuffle Applied",
@@ -455,7 +493,7 @@ class QueueCog(
     async def search_queue_cmd(self, interaction: discord.Interaction, query: str) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         matches = player.queue.search(query)
         if not matches:
             await interaction.response.send_message(
@@ -487,7 +525,7 @@ class QueueCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if member.id != interaction.user.id and not is_dj_or_admin(interaction.user, settings):
             await interaction.response.send_message(
@@ -500,7 +538,7 @@ class QueueCog(
             return
         async with player.lock:
             removed = player.queue.remove_by_requester(member.id)
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         if member.id != interaction.user.id:
             await log_audit_event(
                 self.bot,
@@ -523,7 +561,7 @@ class QueueCog(
     async def snapshot_save_cmd(self, interaction: discord.Interaction, name: str) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             exported = player.queue.export_tracks(current=player.current)
         if not exported:
@@ -580,8 +618,16 @@ class QueueCog(
             )
             return
 
-        player = self.bot.players.get(interaction.guild.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
@@ -592,9 +638,25 @@ class QueueCog(
             )
             return
 
+        await interaction.response.defer()
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        user_queued = player.queue.count_for_requester(interaction.user.id)
+        registry = getattr(self.bot, "provider_registry", None)
         queued: list[QueuedTrack] = []
+        skipped = 0
         for item in raw_tracks:
             if not isinstance(item, dict) or not item.get("url"):
+                skipped += 1
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                skipped += 1
+                continue
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(queued) >= settings.max_user_queue_items
+            ):
+                skipped += 1
                 continue
             dur = item.get("duration")
             if (
@@ -603,17 +665,32 @@ class QueueCog(
                 and isinstance(dur, int)
                 and dur > settings.max_track_duration
             ):
+                skipped += 1
                 continue
-            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
-                break
+            provider_name = str(item.get("provider") or "youtube")
+            if registry is not None and not registry.is_source_allowed(
+                provider_name,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            ):
+                skipped += 1
+                continue
+            title = str(item.get("title") or "Unknown Title")[:200]
+            raw_url = str(item["url"])
+            try:
+                check_blocked_content(f"{title} {raw_url}", settings)
+                safe_url = await validate_http_url_async(raw_url)
+            except (ValueError, SSRFError):
+                skipped += 1
+                continue
             queued.append(
                 QueuedTrack(
                     metadata=TrackMetadata(
-                        track_id=str(item["url"]),
-                        title=str(item.get("title") or "Unknown Title"),
-                        artist=str(item.get("artist") or "Unknown"),
-                        webpage_url=str(item["url"]),
-                        provider=str(item.get("provider") or "youtube"),
+                        track_id=safe_url,
+                        title=title,
+                        artist=str(item.get("artist") or "Unknown")[:120],
+                        webpage_url=safe_url,
+                        provider=provider_name,
                         duration=int(dur) if isinstance(dur, int) else None,
                         thumbnail_url=(
                             str(item["thumbnail_url"]) if item.get("thumbnail_url") else None
@@ -626,17 +703,20 @@ class QueueCog(
                 )
             )
         if not queued:
-            await interaction.response.send_message(
-                embed=error_embed("Cannot Load", "No tracks in snapshot could be queued."),
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Cannot Load",
+                    "No tracks in snapshot passed server URL, moderation, and queue checks.",
+                ),
                 ephemeral=True,
             )
             return
-        await interaction.response.defer()
         await player.enqueue_and_play(queued, vc)
+        note = f" *({skipped} skipped by limits/filters.)*" if skipped else ""
         await interaction.followup.send(
             embed=success_embed(
                 "Snapshot Loaded",
-                f"Queued **{len(queued)}** track(s) from snapshot **{snap.name}**.",
+                f"Queued **{len(queued)}** track(s) from snapshot **{snap.name}**.{note}",
             )
         )
 
@@ -646,7 +726,7 @@ class QueueCog(
     async def export_cmd(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             exported = player.queue.export_tracks(current=player.current)
         if not exported:
@@ -728,7 +808,7 @@ class QueueCog(
             )
             return
 
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         user_queued = player.queue.count_for_requester(interaction.user.id)
         registry = getattr(self.bot, "provider_registry", None)
         queued: list[QueuedTrack] = []
@@ -754,10 +834,10 @@ class QueueCog(
             ):
                 skipped += 1
                 continue
-            if registry is not None and not registry.is_allowed(
+            if registry is not None and not registry.is_source_allowed(
                 item["provider"],
-                settings.enabled_sources,
-                settings.disabled_sources,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
             ):
                 skipped += 1
                 continue

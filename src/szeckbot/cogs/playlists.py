@@ -13,7 +13,9 @@ from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
 from szeckbot.db.repositories import TrackInput
+from szeckbot.i18n import translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
+from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.utils.formatting import format_duration
 from szeckbot.utils.permissions import ensure_same_voice, is_dj_or_admin
@@ -232,8 +234,25 @@ class PlaylistCog(
                 ephemeral=True,
             )
             return
-        await interaction.response.defer()
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(query, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
         try:
             resolved = await self.bot.media_resolver.resolve_query(
                 query,
@@ -376,8 +395,17 @@ class PlaylistCog(
         if shuffle:
             random.shuffle(items)
 
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
@@ -389,6 +417,7 @@ class PlaylistCog(
             )
             return
 
+        registry = getattr(self.bot, "provider_registry", None)
         user_queued = player.queue.count_for_requester(interaction.user.id)
         queued: list[QueuedTrack] = []
         skipped_duration = 0
@@ -409,6 +438,16 @@ class PlaylistCog(
                 and user_queued + len(queued) >= settings.max_user_queue_items
             ):
                 break
+            if registry is not None and not registry.is_source_allowed(
+                item.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            ):
+                continue
+            try:
+                check_blocked_content(f"{item.title} {item.url}", settings)
+            except ValueError:
+                continue
             queued.append(
                 QueuedTrack(
                     metadata=TrackMetadata(
@@ -467,7 +506,7 @@ class PlaylistCog(
     ) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             tracks: list[QueuedTrack] = []
             if player.current is not None:
@@ -530,8 +569,25 @@ class PlaylistCog(
     ) -> None:
         if interaction.guild is None:
             return
-        await interaction.response.defer()
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(url, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
         try:
             resolved = await self.bot.media_resolver.resolve_query(
                 url,
@@ -711,7 +767,7 @@ class FavoritesCog(
         if interaction.guild is None:
             return
         if query is None:
-            player = self.bot.players.get(interaction.guild.id)
+            player = self.bot.players.for_interaction(interaction)
             if player.current is None:
                 await interaction.response.send_message(
                     embed=error_embed(
@@ -742,8 +798,25 @@ class FavoritesCog(
             )
             return
 
-        await interaction.response.defer(ephemeral=True)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(query, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
         try:
             resolved = await self.bot.media_resolver.resolve_query(
                 query,
@@ -837,8 +910,17 @@ class FavoritesCog(
             return
         if shuffle:
             random.shuffle(favs)
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
@@ -850,6 +932,7 @@ class FavoritesCog(
             )
             return
 
+        registry = getattr(self.bot, "provider_registry", None)
         user_queued = player.queue.count_for_requester(interaction.user.id)
         queued: list[QueuedTrack] = []
         for f in favs:
@@ -868,6 +951,16 @@ class FavoritesCog(
                 and user_queued + len(queued) >= settings.max_user_queue_items
             ):
                 break
+            if registry is not None and not registry.is_source_allowed(
+                f.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            ):
+                continue
+            try:
+                check_blocked_content(f"{f.title} {f.url}", settings)
+            except ValueError:
+                continue
             queued.append(
                 QueuedTrack(
                     metadata=TrackMetadata(

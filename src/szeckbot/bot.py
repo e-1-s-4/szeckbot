@@ -407,6 +407,10 @@ class Szeckbot(commands.AutoShardedBot):
             with contextlib.suppress(Exception):
                 await self.web_server.ws_hub.broadcast_state(guild_id, bot_index=bot_index)
 
+        # Only the primary bot instance owns the guild's single pinned Now-Playing embed.
+        if bot_index != 0:
+            return
+
         settings = await self.settings_repo.get_settings(guild_id)
         if not settings.now_playing_channel_id or not settings.now_playing_message_id:
             return

@@ -23,7 +23,7 @@ from szeckbot.providers.models import (
     TrackNotFoundError,
     TrackUnavailableError,
 )
-from szeckbot.providers.resilience import BreakerRegistry
+from szeckbot.providers.resilience import BreakerRegistry, CircuitOpenError
 from szeckbot.security.ssrf import (
     sanitize_input_text,
     validate_http_url_async,
@@ -288,7 +288,7 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
         stream_expires_at=expires_at,
         is_live=is_live,
         chapters=_parse_chapters(info),
-        needs_stream_refresh=True,
+        needs_stream_refresh=not bool(stream_url),
         http_headers=headers,
     )
 
@@ -396,6 +396,10 @@ class YtDlpProvider:
         if self._metrics is not None:
             self._metrics.cache_misses += 1
 
+        if norm_source == "bandcamp":
+            raise TrackUnavailableError(
+                "Bandcamp does not support keyword search here; paste a direct Bandcamp track or album URL instead."
+            )
         prefix = "scsearch" if norm_source == "soundcloud" else "ytsearch"
         search_expr = f"{prefix}{bounded_limit}:{clean}"
         opts = self._base_options(flat=True, playlist_end=bounded_limit)
@@ -535,10 +539,15 @@ class YtDlpProvider:
                     validated_url, opts, provider_key=track.provider or "ytdlp"
                 )
                 break
+            except (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError):
+                raise
             except Exception as exc:
                 last_exc = exc
                 classified = _classify_ytdlp_error(exc)
-                if isinstance(classified, AgeRestrictedError):
+                if isinstance(
+                    classified,
+                    (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError),
+                ):
                     raise classified from exc
                 continue
 

@@ -162,6 +162,11 @@ class GuildQueue:
     def shuffle(self) -> None:
         random.shuffle(self._items)
 
+    def reverse(self) -> int:
+        """Reverse the upcoming queue order in place and return the item count."""
+        self._items.reverse()
+        return len(self._items)
+
     def smart_shuffle(self, *, recent_urls: set[str] | None = None) -> None:
         """Shuffle while spacing out identical artists and pushing recently played tracks later."""
         if len(self._items) < 2:

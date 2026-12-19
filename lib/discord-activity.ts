@@ -63,7 +63,6 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
         client_id: clientId,
         response_type: "code",
         state: "",
-        prompt: "none",
         scope: ["identify", "guilds"],
       });
 

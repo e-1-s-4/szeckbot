@@ -53,6 +53,11 @@ class NowPlayingView(discord.ui.View):
             return None
         return interaction.user, interaction.guild.id
 
+    def _get_player(self, interaction: discord.Interaction, guild_id: int):
+        if interaction.guild is not None:
+            return self.bot.players.for_interaction(interaction)
+        return self.bot.players.get(guild_id)
+
     @discord.ui.button(
         label="Pause/Resume",
         style=discord.ButtonStyle.primary,
@@ -66,7 +71,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -123,7 +128,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -152,7 +157,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if player.current is None:
             await interaction.response.send_message(
@@ -196,7 +201,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -222,7 +227,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -255,7 +260,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not is_dj_or_admin(member, settings) and not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -305,7 +310,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -332,10 +337,16 @@ class NowPlayingView(discord.ui.View):
     ) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self._get_player(interaction, interaction.guild.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         embed, _, total = build_queue_embed(player, settings, page=1)
-        view = QueuePaginationView(self.bot, interaction.guild.id, page=1, total_pages=total)
+        view = QueuePaginationView(
+            self.bot,
+            interaction.guild.id,
+            page=1,
+            total_pages=total,
+            bot_index=player.bot_index,
+        )
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     @discord.ui.button(
@@ -349,7 +360,7 @@ class NowPlayingView(discord.ui.View):
     ) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self._get_player(interaction, interaction.guild.id)
         if player.current is None:
             await interaction.response.send_message(
                 embed=error_embed("Idle", "No track is currently playing."),
@@ -393,7 +404,7 @@ class NowPlayingView(discord.ui.View):
     ) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self._get_player(interaction, interaction.guild.id)
         if player.current is None:
             await interaction.response.send_message(
                 embed=error_embed("Idle", "No track is currently playing."),
@@ -430,6 +441,7 @@ class NowPlayingView(discord.ui.View):
             result=result,
             total_pages=total_pages,
             synced=synced,
+            bot_index=player.bot_index,
         )
         msg = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
         if synced:
@@ -456,6 +468,10 @@ class NowPlayingView(discord.ui.View):
             discord.SelectOption(label="Electronic Punch", value="electronic"),
             discord.SelectOption(label="Slowed + Reverb", value="slowed_reverb"),
             discord.SelectOption(label="Loudness Norm (EBU R128)", value="loudnorm"),
+            discord.SelectOption(label="Pop", value="pop"),
+            discord.SelectOption(label="Rock", value="rock"),
+            discord.SelectOption(label="Jazz", value="jazz"),
+            discord.SelectOption(label="Classical", value="classical"),
         ],
     )
     async def filter_select(
@@ -465,7 +481,7 @@ class NowPlayingView(discord.ui.View):
         if guarded is None:
             return
         member, guild_id = guarded
-        player = self.bot.players.get(guild_id)
+        player = self._get_player(interaction, guild_id)
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
@@ -484,12 +500,21 @@ class NowPlayingView(discord.ui.View):
 class QueuePaginationView(discord.ui.View):
     """Interactive pagination view for /queue view."""
 
-    def __init__(self, bot: Szeckbot, guild_id: int, *, page: int, total_pages: int) -> None:
+    def __init__(
+        self,
+        bot: Szeckbot,
+        guild_id: int,
+        *,
+        page: int,
+        total_pages: int,
+        bot_index: int = 0,
+    ) -> None:
         super().__init__(timeout=180)
         self.bot = bot
         self.guild_id = guild_id
         self.page = page
         self.total_pages = total_pages
+        self.bot_index = bot_index
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
@@ -515,7 +540,7 @@ class QueuePaginationView(discord.ui.View):
         await self._render(interaction, self.page + 1)
 
     async def _render(self, interaction: discord.Interaction, target_page: int) -> None:
-        player = self.bot.players.get(self.guild_id)
+        player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
         settings = await self.bot.settings_repo.get_settings(self.guild_id)
         embed, safe_page, total_pages = build_queue_embed(player, settings, page=target_page)
         self.page = safe_page
@@ -535,6 +560,7 @@ class SearchSelectView(discord.ui.View):
         user_id: int,
         guild_id: int,
         channel_id: int,
+        bot_index: int = 0,
     ) -> None:
         super().__init__(timeout=90)
         self.bot = bot
@@ -542,6 +568,7 @@ class SearchSelectView(discord.ui.View):
         self.user_id = user_id
         self.guild_id = guild_id
         self.channel_id = channel_id
+        self.bot_index = bot_index
         self.message: discord.Message | None = None
 
         options: list[discord.SelectOption] = []
@@ -586,7 +613,7 @@ class SearchSelectView(discord.ui.View):
             )
             return
 
-        player = self.bot.players.get(self.guild_id)
+        player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
         settings = await self.bot.settings_repo.get_settings(self.guild_id)
         is_dj = isinstance(interaction.user, discord.Member) and is_dj_or_admin(
             interaction.user, settings
@@ -673,11 +700,13 @@ class LyricsView(discord.ui.View):
         synced: bool,
         offset_seconds: float = 0.0,
         candidates: list[LyricsResult] | None = None,
+        bot_index: int = 0,
     ) -> None:
         super().__init__(timeout=240)
         self.bot = bot
         self.guild_id = guild_id
         self.track_id = track_id
+        self.bot_index = bot_index
         self.candidates: list[LyricsResult] = candidates if candidates else [result]
         self.candidate_idx = 0
         self.result = result
@@ -711,7 +740,7 @@ class LyricsView(discord.ui.View):
                     await asyncio.sleep(3.5)
                     if not self.synced or self.is_finished() or self.guild_id is None:
                         return
-                    player = self.bot.players.get(self.guild_id)
+                    player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
                     if (
                         player.current is None
                         or (self.track_id and player.current.metadata.track_id != self.track_id)
@@ -735,7 +764,7 @@ class LyricsView(discord.ui.View):
     async def _render_synced_update(self, interaction: discord.Interaction) -> None:
         pos = 0.0
         if self.guild_id is not None:
-            pos = self.bot.players.get(self.guild_id).playback_position()
+            pos = self.bot.players.get(self.guild_id, bot_index=self.bot_index).playback_position()
         embed, self.total_pages = build_lyrics_embed(
             self.result,
             page=self.page,
@@ -864,7 +893,7 @@ class HelpView(discord.ui.View):
             "`/queue remove <index|start-end>` — Remove a track or range (e.g. `2-5`)\n"
             "`/queue move <from> <to>` / `/queue swap <a> <b>` — Reorder queued tracks\n"
             "`/queue jump <index>` — Jump directly to a queued track\n"
-            "`/queue shuffle` / `/queue smartshuffle` — Random or artist-spaced shuffle\n"
+            "`/queue shuffle` / `/queue smartshuffle` / `/queue reverse` — Random, artist-spaced, or reversed order\n"
             "`/queue dedupe` / `/queue leavecleanup` / `/queue clear` — Clean queue\n"
             "`/queue snapshot-save|snapshot-load` — Save or restore queue snapshots\n"
             "`/queue export` / `/queue import <file>` — Export or import JSON queues",

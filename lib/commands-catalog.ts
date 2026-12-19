@@ -104,10 +104,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Reorder queued tracks or jump immediately to any upcoming item.",
   },
   {
-    command: "/queue shuffle / smartshuffle",
+    command: "/queue shuffle / smartshuffle / reverse",
     category: "Queue",
     permission: "DJ / Manage Server",
-    description: "Standard Fisher-Yates shuffle or artist-spaced, history-aware smart shuffle.",
+    description: "Standard Fisher-Yates shuffle, artist-spaced smart shuffle, or reverse the upcoming queue order.",
   },
   {
     command: "/queue dedupe / leavecleanup / clear",

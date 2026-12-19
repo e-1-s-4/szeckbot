@@ -8,7 +8,12 @@ from urllib.parse import urlparse
 import aiohttp
 
 from szeckbot.providers.models import TrackMetadata, TrackUnavailableError
-from szeckbot.security.ssrf import SSRFError, sanitize_input_text, validate_http_url_async
+from szeckbot.security.ssrf import (
+    SSRFError,
+    _verify_response_peer_ip,
+    sanitize_input_text,
+    validate_http_url_async,
+)
 
 SUPPORTED_AUDIO_EXTENSIONS = frozenset(
     {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".webm", ".weba"}
@@ -110,6 +115,7 @@ class DirectStreamProvider:
                 async with session.head(
                     current, headers=headers, timeout=timeout, allow_redirects=False
                 ) as resp:
+                    _verify_response_peer_ip(resp)
                     if resp.status in {301, 302, 303, 307, 308}:
                         location = resp.headers.get("Location")
                         if not location:

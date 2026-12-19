@@ -156,17 +156,22 @@ def map_filter_to_lavalink(
 
     filters: dict[str, Any] = {}
     eq_bands = normalize_eq_bands(profile.eq_bands)
-    eq_entries: list[dict[str, float | int]] = []
+    eq_map: dict[int, float] = {}
+
+    def _add_eq(band: int, gain: float) -> None:
+        eq_map[band] = eq_map.get(band, 0.0) + gain
+
     for idx, (_freq, gain) in enumerate(zip(EQ_BAND_FREQUENCIES, eq_bands, strict=True)):
         if abs(gain) > 0.1:
             # Lavalink equalizer accepts gain in [-0.25, +1.0] (~ -12..+12 dB mapped linearly)
-            normalized_gain = round(max(-0.25, min(1.0, gain / 12.0)), 4)
-            eq_entries.append({"band": idx, "gain": normalized_gain})
+            _add_eq(idx, gain / 12.0)
 
     if profile.key == "bassboost":
-        eq_entries.extend([{"band": 0, "gain": 0.25}, {"band": 1, "gain": 0.20}])
+        _add_eq(0, 0.25)
+        _add_eq(1, 0.20)
     elif profile.key == "treble":
-        eq_entries.extend([{"band": 8, "gain": 0.22}, {"band": 9, "gain": 0.18}])
+        _add_eq(8, 0.22)
+        _add_eq(9, 0.18)
     elif profile.key == "soft":
         filters["lowPass"] = {"smoothing": 16.0}
     elif profile.key == "nightcore":
@@ -190,12 +195,18 @@ def map_filter_to_lavalink(
         filters["timescale"] = ts
 
     if abs(profile.bass) > 0.1:
-        eq_entries.append({"band": 0, "gain": round(max(-0.25, min(1.0, profile.bass / 12.0)), 4)})
+        _add_eq(0, profile.bass / 12.0)
     if abs(profile.treble) > 0.1:
-        eq_entries.append({"band": 8, "gain": round(max(-0.25, min(1.0, profile.treble / 12.0)), 4)})
+        _add_eq(8, profile.treble / 12.0)
 
-    if eq_entries:
-        filters["equalizer"] = eq_entries
+    if eq_map:
+        eq_entries: list[dict[str, float | int]] = [
+            {"band": band, "gain": round(max(-0.25, min(1.0, gain)), 4)}
+            for band, gain in sorted(eq_map.items())
+            if abs(gain) > 0.001
+        ]
+        if eq_entries:
+            filters["equalizer"] = eq_entries
 
     return FilterRoutingDecision(
         target_backend="lavalink",

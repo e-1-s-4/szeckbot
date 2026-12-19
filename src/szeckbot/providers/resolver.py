@@ -128,10 +128,16 @@ class MediaResolver:
                         enabled_sources_csv=enabled_sources_csv,
                         disabled_sources_csv=disabled_sources_csv,
                     )
+                    sc_allowed = self._registry.is_source_allowed(
+                        "soundcloud",
+                        enabled_sources_csv=enabled_sources_csv,
+                        disabled_sources_csv=disabled_sources_csv,
+                    )
                     best = await self._ytdlp.search_best_match(
                         title=meta.title,
                         artist=meta.artist,
                         target_duration=meta.duration,
+                        fallback_to_soundcloud=sc_allowed,
                     )
                     return await self._ytdlp.resolve_stream(best)
 
@@ -172,7 +178,14 @@ class MediaResolver:
                 enabled_sources_csv=enabled_sources_csv,
                 disabled_sources_csv=disabled_sources_csv,
             )
-            best = await self._ytdlp.search_best_match(title=clean)
+            sc_allowed = self._registry.is_source_allowed(
+                "soundcloud",
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
+            best = await self._ytdlp.search_best_match(
+                title=clean, fallback_to_soundcloud=sc_allowed
+            )
             return await self._ytdlp.resolve_stream(best)
         finally:
             if token is not None:
@@ -192,6 +205,12 @@ class MediaResolver:
         )
         sem = asyncio.Semaphore(3)
 
+        sc_allowed = self._registry.is_source_allowed(
+            "soundcloud",
+            enabled_sources_csv=enabled_sources_csv,
+            disabled_sources_csv=disabled_sources_csv,
+        )
+
         async def _match_one(
             item_title: str, item_artist: str, item_dur: int | None
         ) -> TrackMetadata | None:
@@ -201,6 +220,7 @@ class MediaResolver:
                         title=item_title,
                         artist=item_artist,
                         target_duration=item_dur,
+                        fallback_to_soundcloud=sc_allowed,
                     )
                 except Exception:
                     return None

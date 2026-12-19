@@ -19,6 +19,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from szeckbot.security.moderation import is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.ui.wrapped import render_wrapped_card
 from szeckbot.utils.formatting import format_duration
@@ -475,8 +476,14 @@ class SocialCog(commands.Cog):
             if not isinstance(channel, discord.abc.Messageable):
                 return
 
+            prev_winner_id: int | None = None
             for r_idx, q in enumerate(questions, start=1):
                 view = QuizRoundView(q, game)
+                scores_map = {
+                    game.names.get(uid, str(uid)): pts
+                    for uid, pts in sorted(game.scores.items(), key=lambda kv: kv[1], reverse=True)
+                }
+                last_winner_name = game.names.get(prev_winner_id) if prev_winner_id else None
                 if hasattr(self.bot, "web_server"):
                     with contextlib.suppress(Exception):
                         await self.bot.web_server.ws_hub.broadcast_guild_event(
@@ -487,6 +494,16 @@ class SocialCog(commands.Cog):
                                 "totalRounds": len(questions),
                                 "prompt": q.prompt,
                                 "options": q.options,
+                                "quiz": {
+                                    "active": True,
+                                    "round": r_idx,
+                                    "totalRounds": len(questions),
+                                    "question": q.prompt,
+                                    "prompt": q.prompt,
+                                    "options": q.options,
+                                    "scores": scores_map,
+                                    "lastWinner": last_winner_name,
+                                },
                             },
                         )
                 msg = await channel.send(
@@ -497,6 +514,7 @@ class SocialCog(commands.Cog):
                 for child in view.children:
                     if isinstance(child, discord.ui.Button):
                         child.disabled = True
+                prev_winner_id = view.first_winner_id
                 winner_note = (
                     f"Fastest: <@{view.first_winner_id}>"
                     if view.first_winner_id
@@ -512,6 +530,26 @@ class SocialCog(commands.Cog):
                     )
 
             standings = sorted(game.scores.items(), key=lambda kv: kv[1], reverse=True)
+            final_scores = {game.names.get(uid, str(uid)): pts for uid, pts in standings}
+            top_winner_name = game.names.get(standings[0][0]) if standings else None
+            if hasattr(self.bot, "web_server"):
+                with contextlib.suppress(Exception):
+                    await self.bot.web_server.ws_hub.broadcast_guild_event(
+                        interaction.guild.id,
+                        {
+                            "type": "quiz_update",
+                            "quiz": {
+                                "active": False,
+                                "round": len(questions),
+                                "totalRounds": len(questions),
+                                "question": None,
+                                "prompt": None,
+                                "options": [],
+                                "scores": final_scores,
+                                "lastWinner": top_winner_name,
+                            },
+                        },
+                    )
             if standings:
                 top_uid = standings[0][0]
                 for uid, pts in standings:
@@ -676,9 +714,22 @@ class SoundboardCog(
         if vc is None or interaction.guild is None:
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Channel Restricted", "Commands are not allowed in this channel."),
+                ephemeral=True,
+            )
+            return
         if not settings.soundboard_enabled:
             await interaction.response.send_message(
                 embed=error_embed("Soundboard Disabled", "Soundboard is disabled in this server."),
+                ephemeral=True,
+            )
+            return
+        cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "soundboard")
+        if not cd.allowed:
+            await interaction.response.send_message(
+                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
                 ephemeral=True,
             )
             return

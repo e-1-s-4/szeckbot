@@ -196,6 +196,70 @@ def _verify_response_peer_ip(resp: Any) -> None:
             raise SSRFError(f"Connected peer IP {peer_ip} is disallowed.")
 
 
+class SafeIPResolver(aiohttp.abc.AbstractResolver):
+    """aiohttp resolver that filters out private/reserved IPs before sockets connect."""
+
+    def __init__(self, *, allowed_hosts: set[str] | None = None) -> None:
+        self._allowed_hosts = allowed_hosts
+
+    async def resolve(
+        self,
+        host: str,
+        port: int = 0,
+        family: socket.AddressFamily = socket.AF_UNSPEC,
+    ) -> list[aiohttp.abc.ResolveResult]:
+        hostname = host.strip().lower().rstrip(".")
+        if not hostname:
+            raise SSRFError("URL must contain a valid hostname.")
+        if hostname in _BLOCKED_HOSTNAMES or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES):
+            raise SSRFError(f"Blocked internal or local hostname: {hostname!r}")
+        if self._allowed_hosts is not None and not _host_matches_allowlist(
+            hostname, self._allowed_hosts
+        ):
+            raise SSRFError(f"Host {hostname!r} is not in the allowed host list.")
+
+        try:
+            addr = ipaddress.ip_address(hostname.split("%", 1)[0])
+        except ValueError:
+            loop = asyncio.get_running_loop()
+            infos = await loop.getaddrinfo(hostname, port, family=family, type=socket.SOCK_STREAM)
+            results: list[aiohttp.abc.ResolveResult] = []
+            for fam, _typ, proto, _canon, sockaddr in infos:
+                ip_str = str(sockaddr[0])
+                if is_disallowed_ip(ip_str):
+                    raise SSRFError(f"Hostname {hostname!r} resolved to disallowed IP {ip_str}.")
+                results.append(
+                    {
+                        "hostname": host,
+                        "host": ip_str,
+                        "port": port,
+                        "family": fam,
+                        "proto": proto,
+                        "flags": socket.AI_NUMERICHOST,
+                    }
+                )
+            if not results:
+                raise SSRFError(f"Hostname {hostname!r} resolved to no addresses.")
+            return results
+
+        if is_disallowed_ip(str(addr)):
+            raise SSRFError(f"Blocked private or non-routable IP address: {hostname}")
+        fam = socket.AF_INET6 if isinstance(addr, ipaddress.IPv6Address) else socket.AF_INET
+        return [
+            {
+                "hostname": host,
+                "host": str(addr),
+                "port": port,
+                "family": fam,
+                "proto": socket.IPPROTO_TCP,
+                "flags": socket.AI_NUMERICHOST,
+            }
+        ]
+
+    async def close(self) -> None:
+        return None
+
+
 async def safe_fetch_bytes(
     session: aiohttp.ClientSession,
     url: str,

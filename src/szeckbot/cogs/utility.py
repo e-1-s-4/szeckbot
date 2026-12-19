@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 import resource
+import sys
 import time
 from typing import TYPE_CHECKING
 
@@ -155,8 +156,8 @@ class StatsCog(
     )
     async def runtime_stats_cmd(self, interaction: discord.Interaction) -> None:
         uptime_secs = int(max(0.0, time.monotonic() - self.bot.started_at))
-        rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        rss_mb = rss_kb / 1024.0
+        raw_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        rss_mb = raw_rss / (1024.0 * 1024.0) if sys.platform == "darwin" else raw_rss / 1024.0
         latency_ms = round(self.bot.latency * 1000)
         db_ms = await self.bot.db.measure_latency_ms()
         metrics = getattr(self.bot, "metrics", None)

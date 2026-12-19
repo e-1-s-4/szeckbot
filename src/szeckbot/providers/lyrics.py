@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections import OrderedDict
@@ -11,7 +12,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from szeckbot.providers.models import LyricLine, LyricsResult
-from szeckbot.security.ssrf import safe_fetch_json, sanitize_input_text
+from szeckbot.security.ssrf import SSRFError, safe_fetch_json, sanitize_input_text
 
 logger = logging.getLogger(__name__)
 
@@ -99,19 +100,25 @@ class LrclibClient:
             return cached
 
         result: LyricsResult | None = None
+        had_transient_error = False
         if clean_artist and duration:
-            result = await self._fetch_exact(
+            result, exact_err = await self._fetch_exact(
                 session,
                 track_name=clean_title,
                 artist_name=clean_artist,
                 duration=duration,
             )
+            had_transient_error = had_transient_error or exact_err
 
         if result is None:
             search_query = f"{clean_artist} {clean_title}".strip() if clean_artist else clean_title
-            result = await self._fetch_search(session, q=search_query, target_duration=duration)
+            result, search_err = await self._fetch_search(
+                session, q=search_query, target_duration=duration
+            )
+            had_transient_error = had_transient_error or search_err
 
-        self._set_cached(cache_key, result)
+        if result is not None or not had_transient_error:
+            self._set_cached(cache_key, result)
         return result
 
     async def search_candidates(
@@ -152,13 +159,23 @@ class LrclibClient:
         headers = {"User-Agent": self._user_agent, "Accept": "application/json"}
         delays = (0.5, 1.2)
         for attempt in range(len(delays) + 1):
-            status, data = await safe_fetch_json(
-                session,
-                url,
-                headers=headers,
-                timeout_seconds=8.0,
-                allowed_hosts=_LRCLIB_HOSTS,
-            )
+            try:
+                status, data = await safe_fetch_json(
+                    session,
+                    url,
+                    headers=headers,
+                    timeout_seconds=8.0,
+                    allowed_hosts=_LRCLIB_HOSTS,
+                )
+            except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+                logger.debug("LRCLIB transient fetch error (attempt %d): %s", attempt + 1, exc)
+                if attempt < len(delays):
+                    await asyncio.sleep(delays[attempt])
+                    continue
+                return 503, None
+            except SSRFError as exc:
+                logger.debug("LRCLIB SSRF guard rejected request: %s", exc)
+                return 502, None
             if status in {429, 503} and attempt < len(delays):
                 await asyncio.sleep(delays[attempt])
                 continue
@@ -172,7 +189,7 @@ class LrclibClient:
         track_name: str,
         artist_name: str,
         duration: int,
-    ) -> LyricsResult | None:
+    ) -> tuple[LyricsResult | None, bool]:
         params = urlencode(
             {
                 "track_name": track_name,
@@ -183,9 +200,11 @@ class LrclibClient:
         status, data = await self._request_json_with_backoff(
             session, f"https://lrclib.net/api/get?{params}"
         )
+        if status in {429, 500, 502, 503, 504}:
+            return None, True
         if status != 200 or not isinstance(data, dict):
-            return None
-        return self._payload_to_result(data)
+            return None, False
+        return self._payload_to_result(data), False
 
     async def _fetch_search(
         self,
@@ -193,13 +212,15 @@ class LrclibClient:
         *,
         q: str,
         target_duration: int | None,
-    ) -> LyricsResult | None:
+    ) -> tuple[LyricsResult | None, bool]:
         params = urlencode({"q": q})
         status, data = await self._request_json_with_backoff(
             session, f"https://lrclib.net/api/search?{params}"
         )
+        if status in {429, 500, 502, 503, 504}:
+            return None, True
         if status != 200 or not isinstance(data, list) or not data:
-            return None
+            return None, False
 
         best: dict[str, object] | None = None
         best_score = -10_000.0
@@ -218,7 +239,7 @@ class LrclibClient:
                 best_score = score
                 best = item
 
-        return self._payload_to_result(best) if best else None
+        return (self._payload_to_result(best) if best else None), False
 
     def _payload_to_result(self, payload: dict[str, object]) -> LyricsResult | None:
         plain = payload.get("plainLyrics")

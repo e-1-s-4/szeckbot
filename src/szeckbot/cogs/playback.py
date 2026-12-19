@@ -93,7 +93,7 @@ class PlaybackCog(commands.Cog):
     ) -> list[app_commands.Choice[str]]:
         if interaction.guild is None:
             return []
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         if player.current is None or not player.current.metadata.chapters:
             return []
         needle = current.strip().lower()
@@ -123,7 +123,7 @@ class PlaybackCog(commands.Cog):
         attachment: discord.Attachment | None,
         play_next: bool = False,
     ) -> discord.Embed:
-        player = self.bot.players.get(guild.id)
+        player = self.bot.players.for_voice(guild.id, voice_channel.id)
         settings = await self.bot.settings_repo.get_settings(guild.id)
         prefs = await self.bot.user_prefs_repo.get_preferences(member.id)
         loc = resolve_locale(prefs.locale, settings.locale)
@@ -345,7 +345,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -376,7 +376,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -407,7 +407,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if player.current is None:
             await interaction.response.send_message(
@@ -454,7 +454,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_dj_or_admin(interaction.user, settings):
             await interaction.response.send_message(
@@ -491,7 +491,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -522,7 +522,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -558,7 +558,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -595,7 +595,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -629,7 +629,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -661,7 +661,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -674,7 +674,7 @@ class PlaybackCog(commands.Cog):
         async with player.lock:
             player.autoplay = (not player.autoplay) if enabled is None else enabled
             state = player.autoplay
-        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
                 "Autoplay Radio",
@@ -695,7 +695,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if player.current is None:
             await interaction.response.send_message(
@@ -751,7 +751,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -777,10 +777,12 @@ class PlaybackCog(commands.Cog):
         if interaction.guild is None:
             return
         await interaction.response.defer()
+        player = self.bot.players.for_interaction(interaction)
         await self.bot.send_now_playing_panel(
             interaction.guild.id,
             interaction.channel,  # type: ignore[arg-type]
             interaction=interaction,
+            bot_index=player.bot_index,
         )
 
     @app_commands.command(
@@ -789,7 +791,7 @@ class PlaybackCog(commands.Cog):
     async def session_cmd(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         await interaction.response.send_message(embed=build_session_embed(player, settings))
 
@@ -799,7 +801,7 @@ class PlaybackCog(commands.Cog):
     async def chapters_cmd(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         if player.current is None:
             await interaction.response.send_message(
                 embed=error_embed("Nothing Playing", "No track is currently playing."),
@@ -847,7 +849,7 @@ class PlaybackCog(commands.Cog):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(

@@ -5,7 +5,9 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import math
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urljoin
 
 import aiohttp
 import discord
@@ -86,6 +88,47 @@ def _parse_int_param(raw: str, name: str) -> int:
     return int(raw)
 
 
+def _safe_float(value: Any, name: str, *, default: float | None = None) -> float:
+    if value is None and default is not None:
+        return default
+    if isinstance(value, bool):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": f"Invalid {name}."}),
+            content_type="application/json",
+        )
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": f"Invalid {name}."}),
+            content_type="application/json",
+        ) from exc
+    if not math.isfinite(parsed):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": f"{name} must be a finite number."}),
+            content_type="application/json",
+        )
+    return parsed
+
+
+def _safe_int(value: Any, name: str, *, default: int | None = None) -> int:
+    if value is None and default is not None:
+        return default
+    if isinstance(value, bool):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": f"Invalid {name}."}),
+            content_type="application/json",
+        )
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": f"Invalid {name}."}),
+            content_type="application/json",
+        ) from exc
+    return parsed
+
+
 def _bot_index_param(request: web.Request, body: dict[str, Any] | None = None) -> int:
     raw: Any = request.query.get("bot_index")
     if raw is None and body is not None:
@@ -154,6 +197,7 @@ class ApiRouter:
 
         app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
         app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
+        app.router.add_post("/api/guilds/{guild_id}/queue/reverse", self.queue_reverse)
         app.router.add_post("/api/guilds/{guild_id}/queue/clear", self.queue_clear)
         app.router.add_delete("/api/guilds/{guild_id}/queue/{pos}", self.queue_remove)
 
@@ -493,6 +537,7 @@ class ApiRouter:
                     text=json.dumps({"error": "Authentication required."}),
                     content_type="application/json",
                 )
+            self._check_limit(f"r:{sess.user_id}:{_client_ip(request)}", limit=90, window=15.0)
         else:
             sess = self._require_session(request)
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
@@ -528,33 +573,53 @@ class ApiRouter:
 
         stream_url = meta.stream_url or meta.webpage_url
         try:
-            validated_url = await validate_http_url_async(stream_url)
+            current_url = await validate_http_url_async(stream_url)
         except SSRFError as exc:
             return web.json_response({"error": str(exc)}, status=403)
 
         resp_stream = web.StreamResponse(status=200)
+        prepared = False
         try:
-            async with self.bot.http_session.get(
-                validated_url,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=20.0),
-            ) as upstream:
-                _verify_response_peer_ip(upstream)
-                if upstream.status >= 400:
-                    return web.json_response(
-                        {"error": f"Upstream stream returned HTTP {upstream.status}."},
-                        status=502,
-                    )
-                ctype = upstream.headers.get("Content-Type", "audio/mpeg")
-                resp_stream.content_type = ctype.split(";")[0].strip() or "audio/mpeg"
-                resp_stream.headers["Cache-Control"] = "no-store"
-                await resp_stream.prepare(request)
-                async for chunk in upstream.content.iter_chunked(16384):
-                    await resp_stream.write(chunk)
-                await resp_stream.write_eof()
-                return resp_stream
+            timeout = aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=20.0)
+            for _ in range(4):
+                async with self.bot.http_session.get(
+                    current_url,
+                    allow_redirects=False,
+                    timeout=timeout,
+                ) as upstream:
+                    _verify_response_peer_ip(upstream)
+                    if upstream.status in {301, 302, 303, 307, 308}:
+                        location = upstream.headers.get("Location")
+                        if not location:
+                            return web.json_response(
+                                {"error": "Upstream redirect missing Location header."},
+                                status=502,
+                            )
+                        current_url = await validate_http_url_async(urljoin(current_url, location))
+                        continue
+                    if upstream.status >= 400:
+                        return web.json_response(
+                            {"error": f"Upstream stream returned HTTP {upstream.status}."},
+                            status=502,
+                        )
+                    ctype = upstream.headers.get("Content-Type", "audio/mpeg")
+                    resp_stream.content_type = ctype.split(";")[0].strip() or "audio/mpeg"
+                    resp_stream.headers["Cache-Control"] = "no-store"
+                    await resp_stream.prepare(request)
+                    prepared = True
+                    async for chunk in upstream.content.iter_chunked(16384):
+                        await resp_stream.write(chunk)
+                    await resp_stream.write_eof()
+                    return resp_stream
+            return web.json_response({"error": "Too many upstream redirects."}, status=502)
+        except SSRFError as exc:
+            if not prepared:
+                return web.json_response({"error": str(exc)}, status=403)
+            return resp_stream
         except Exception as exc:
             logger.debug("Stream proxy error for guild %s: %s", gid, exc)
+            if not prepared:
+                return web.json_response({"error": "Upstream audio stream unavailable."}, status=502)
             return resp_stream
 
     async def guild_search(self, request: web.Request) -> web.Response:
@@ -731,6 +796,7 @@ class ApiRouter:
 
         metas = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
         queued: list[QueuedTrack] = []
+        existing_user_count = player.queue.count_for_requester(member.id)
         for meta in metas:
             if (
                 not is_dj
@@ -740,6 +806,12 @@ class ApiRouter:
             ):
                 continue
             if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and existing_user_count + len(queued) >= settings.max_user_queue_items
+            ):
                 break
             queued.append(
                 QueuedTrack(
@@ -919,16 +991,22 @@ class ApiRouter:
 
     async def player_seek(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
-        try:
-            pos = float(body.get("position", 0.0))
-        except (TypeError, ValueError) as exc:
+        if "position" in body:
+            raw_pos = body.get("position")
+        elif "seconds" in body:
+            raw_pos = body.get("seconds")
+        else:
             raise web.HTTPBadRequest(
-                text=json.dumps({"error": "Invalid seek position."}),
+                text=json.dumps({"error": "Missing seek position."}),
                 content_type="application/json",
-            ) from exc
+            )
+        pos = _safe_float(raw_pos, "seek position")
         if player.current is None:
             return web.json_response({"error": "Nothing is playing."}, status=400)
-        await player.seek(max(0.0, pos))
+        try:
+            await player.seek(max(0.0, pos))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
@@ -993,14 +1071,14 @@ class ApiRouter:
             profile = FILTER_PRESETS[preset_key]
         else:
             s, p, b, t = clamp_filter_values(
-                speed=float(body.get("speed", 1.0)),
-                pitch=float(body.get("pitch", 1.0)),
-                bass=float(body.get("bass", 0.0)),
-                treble=float(body.get("treble", 0.0)),
+                speed=_safe_float(body.get("speed"), "speed", default=1.0),
+                pitch=_safe_float(body.get("pitch"), "pitch", default=1.0),
+                bass=_safe_float(body.get("bass"), "bass", default=0.0),
+                treble=_safe_float(body.get("treble"), "treble", default=0.0),
             )
             sw, rev = clamp_extended_values(
-                stereo_width=float(body.get("stereoWidth", 1.0)),
-                reverb=float(body.get("reverb", 0.0)),
+                stereo_width=_safe_float(body.get("stereoWidth"), "stereoWidth", default=1.0),
+                reverb=_safe_float(body.get("reverb"), "reverb", default=0.0),
             )
             eq_raw = body.get("eqBands")
             eq = normalize_eq_bands(eq_raw if isinstance(eq_raw, list) else None)
@@ -1072,6 +1150,19 @@ class ApiRouter:
         return web.json_response(
             {
                 "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_reverse(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        async with player.lock:
+            count = player.queue.reverse()
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "count": count,
                 "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
             }
         )
@@ -1455,14 +1546,14 @@ class ApiRouter:
         body = await _json_body(request)
         name = str(body.get("name") or "").strip()[:50]
         s, p, b, t = clamp_filter_values(
-            speed=float(body.get("speed", 1.0)),
-            pitch=float(body.get("pitch", 1.0)),
-            bass=float(body.get("bass", 0.0)),
-            treble=float(body.get("treble", 0.0)),
+            speed=_safe_float(body.get("speed"), "speed", default=1.0),
+            pitch=_safe_float(body.get("pitch"), "pitch", default=1.0),
+            bass=_safe_float(body.get("bass"), "bass", default=0.0),
+            treble=_safe_float(body.get("treble"), "treble", default=0.0),
         )
         sw, rev = clamp_extended_values(
-            stereo_width=float(body.get("stereoWidth", 1.0)),
-            reverb=float(body.get("reverb", 0.0)),
+            stereo_width=_safe_float(body.get("stereoWidth"), "stereoWidth", default=1.0),
+            reverb=_safe_float(body.get("reverb"), "reverb", default=0.0),
         )
         eq = normalize_eq_bands(
             body.get("eqBands") if isinstance(body.get("eqBands"), list) else None
@@ -1573,15 +1664,25 @@ class ApiRouter:
 
         updates: dict[str, Any] = {}
         if "defaultVolume" in body:
-            updates["default_volume"] = max(0, min(200, int(body["defaultVolume"])))
+            updates["default_volume"] = max(
+                0, min(200, _safe_int(body["defaultVolume"], "defaultVolume"))
+            )
         if "maxQueueSize" in body:
-            updates["max_queue_size"] = max(1, min(1000, int(body["maxQueueSize"])))
+            updates["max_queue_size"] = max(
+                1, min(1000, _safe_int(body["maxQueueSize"], "maxQueueSize"))
+            )
         if "maxUserQueueItems" in body:
-            updates["max_user_queue_items"] = max(0, min(200, int(body["maxUserQueueItems"])))
+            updates["max_user_queue_items"] = max(
+                0, min(200, _safe_int(body["maxUserQueueItems"], "maxUserQueueItems"))
+            )
         if "inactivityTimeout" in body:
-            updates["inactivity_timeout"] = max(30, min(3600, int(body["inactivityTimeout"])))
+            updates["inactivity_timeout"] = max(
+                30, min(3600, _safe_int(body["inactivityTimeout"], "inactivityTimeout"))
+            )
         if "voteSkipRatio" in body:
-            updates["vote_skip_ratio"] = max(0.1, min(1.0, float(body["voteSkipRatio"])))
+            updates["vote_skip_ratio"] = max(
+                0.1, min(1.0, _safe_float(body["voteSkipRatio"], "voteSkipRatio"))
+            )
         if "autoplayDefault" in body:
             updates["autoplay_default"] = bool(body["autoplayDefault"])
         if "autoplayMode" in body and str(body["autoplayMode"]) in {
@@ -1591,7 +1692,9 @@ class ApiRouter:
         }:
             updates["autoplay_mode"] = str(body["autoplayMode"])
         if "crossfadeSeconds" in body:
-            updates["crossfade_seconds"] = max(0, min(8, int(body["crossfadeSeconds"])))
+            updates["crossfade_seconds"] = round(
+                max(0.0, min(8.0, _safe_float(body["crossfadeSeconds"], "crossfadeSeconds"))), 1
+            )
         if "fairQueue" in body:
             updates["fair_queue"] = bool(body["fairQueue"])
         if "stay24_7" in body:

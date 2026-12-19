@@ -128,12 +128,14 @@ class DiscoveryCog(commands.Cog):
             )
             return
 
+        target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
             results=results,
             user_id=interaction.user.id,
             guild_id=interaction.guild.id,
             channel_id=interaction.channel_id or 0,
+            bot_index=target_player.bot_index,
         )
         lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
         embed = info_embed(f"Search Results ({provider_source.title()})", "\n".join(lines))
@@ -156,7 +158,7 @@ class DiscoveryCog(commands.Cog):
     ) -> None:
         if interaction.guild is None:
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         target_query = query
         target_artist = artist
         target_duration: int | None = None
@@ -232,6 +234,7 @@ class DiscoveryCog(commands.Cog):
             synced=synced,
             offset_seconds=effective_offset,
             candidates=candidates,
+            bot_index=player.bot_index,
         )
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         if synced:
@@ -481,7 +484,7 @@ class DiscoverRadioCog(
                 guild_id=interaction.guild.id, user_id=None, limit=3
             )
 
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         if not seeds and player.current is None:
             await interaction.followup.send(
                 embed=info_embed(
@@ -521,12 +524,14 @@ class DiscoverRadioCog(
             )
             return
 
+        target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
             results=candidates,
             user_id=interaction.user.id,
             guild_id=interaction.guild.id,
             channel_id=interaction.channel_id or 0,
+            bot_index=target_player.bot_index,
         )
         lines = [
             f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(candidates, start=1)
@@ -551,7 +556,7 @@ class DiscoverRadioCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
@@ -656,9 +661,14 @@ class DiscoverRadioCog(
             )
             return
 
-        async with player.lock:
-            player.autoplay = True
-        await player.enqueue_and_play(tracks_to_queue[:8], vc)
+        target_player = (
+            player
+            if (not seed and player.current is not None)
+            else self.bot.players.for_voice(interaction.guild.id, vc.id)
+        )
+        async with target_player.lock:
+            target_player.autoplay = True
+        await target_player.enqueue_and_play(tracks_to_queue[:8], vc)
         await interaction.followup.send(
             embed=success_embed(
                 "Radio Station Started",
@@ -709,12 +719,14 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
             results=results,
             user_id=interaction.user.id,
             guild_id=interaction.guild.id,
             channel_id=interaction.channel_id or 0,
+            bot_index=target_player.bot_index,
         )
         lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
         embed = info_embed(f"Mood Discovery — {mood.name}", "\n".join(lines))
@@ -765,12 +777,14 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
             results=results,
             user_id=interaction.user.id,
             guild_id=interaction.guild.id,
             channel_id=interaction.channel_id or 0,
+            bot_index=target_player.bot_index,
         )
         lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
         embed = info_embed(f"Decade Discovery — {decade.name}", "\n".join(lines))
@@ -830,7 +844,7 @@ class FilterCog(
                 ephemeral=True,
             )
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -871,7 +885,7 @@ class FilterCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -933,7 +947,7 @@ class FilterCog(
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
@@ -987,7 +1001,7 @@ class FilterCog(
     ) -> None:
         if interaction.guild is None:
             return
-        current = self.bot.players.get(interaction.guild.id).filter_profile
+        current = self.bot.players.for_interaction(interaction).filter_profile
         s, p, b, t = clamp_filter_values(
             speed=current.speed if speed is None else speed,
             pitch=current.pitch if pitch is None else pitch,
@@ -1047,7 +1061,7 @@ class FilterCog(
                 ephemeral=True,
             )
             return
-        player = self.bot.players.get(interaction.guild.id)
+        player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(

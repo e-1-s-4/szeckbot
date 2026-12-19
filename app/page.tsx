@@ -281,14 +281,16 @@ export default function SzeckbotCompanionPage() {
         try {
           const msg = JSON.parse(String(evt.data)) as {
             type?: string;
+            data?: PlayerStatePayload;
             state?: PlayerStatePayload;
           };
-          if (msg.type === "state_update" && msg.state) {
+          const nextState = msg.data ?? msg.state;
+          if (msg.type === "state_update" && nextState) {
             if (
-              msg.state.guildId === selectedGuildId &&
-              msg.state.botIndex === selectedBotIndex
+              nextState.guildId === selectedGuildId &&
+              nextState.botIndex === selectedBotIndex
             ) {
-              applyPlayerState(msg.state);
+              applyPlayerState(nextState);
             }
           }
         } catch {

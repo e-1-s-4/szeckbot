@@ -530,8 +530,11 @@ class GuildPlayer:
                         err,
                         extra={"guild_id": self.guild_id, "bot_index": self.assigned_bot_index},
                     )
+                loop = getattr(self.bot, "loop", None)
+                if loop is None or loop.is_closed():
+                    return
                 if self.assigned_bot_index != 0:
-                    self.bot.loop.call_soon_threadsafe(
+                    loop.call_soon_threadsafe(
                         lambda: self.bot.schedule_track_end(
                             self.guild_id,
                             active_gen,
@@ -540,7 +543,7 @@ class GuildPlayer:
                         )
                     )
                 else:
-                    self.bot.loop.call_soon_threadsafe(
+                    loop.call_soon_threadsafe(
                         self.bot.schedule_track_end,
                         self.guild_id,
                         active_gen,
@@ -634,6 +637,7 @@ class GuildPlayer:
                 if self._track_wall_started is not None
                 else 0.0
             )
+            resume_pos = self.playback_position()
             self._cleanup_active_source()
             self._cancel_sponsor_task()
 
@@ -668,12 +672,17 @@ class GuildPlayer:
                     self.current.retry_count += 1
                     self.current.metadata.needs_stream_refresh = True
                     self.current.metadata.stream_url = None
+                    duration = self.current.metadata.duration
+                    if duration and duration > 2:
+                        resume_pos = min(resume_pos, float(duration - 2))
+                    if self.current.metadata.is_live:
+                        resume_pos = 0.0
                     if metrics is not None:
                         metrics.stream_recoveries += 1
                     settings = await self.sync_defaults()
                     await self._start_track_locked(
                         self.current,
-                        start_seconds=self._base_position,
+                        start_seconds=max(0.0, resume_pos),
                         settings=settings,
                         record_history=False,
                     )
@@ -693,6 +702,7 @@ class GuildPlayer:
                     "Sleep Timer",
                     "Track finished. Szeckbot disconnected as scheduled.",
                 )
+                await self._refresh_panel_soon(force=True)
                 return
 
             await self._advance_locked(reason="error" if ffmpeg_failed else "ended")
@@ -996,6 +1006,11 @@ class GuildPlayer:
             saved_pos = self.playback_position() if was_playing else 0.0
             saved_state = self.state
 
+            if was_playing:
+                self._base_position = saved_pos
+                self._started_monotonic = None
+            self._cancel_sponsor_task()
+
             if vc.is_playing() or vc.is_paused():
                 self._generation += 1
                 vc.stop()
@@ -1013,7 +1028,10 @@ class GuildPlayer:
             self._transformer = clip_tx
 
             def _after_clip(err: Exception | None) -> None:
-                self.bot.loop.call_soon_threadsafe(done.set)
+                loop = getattr(self.bot, "loop", None)
+                if loop is None or loop.is_closed():
+                    return
+                loop.call_soon_threadsafe(done.set)
 
             vc.play(clip_tx, after=_after_clip)
 

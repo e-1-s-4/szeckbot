@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 import aiohttp
 
 from szeckbot.providers.models import TrackMetadata, TrackUnavailableError
 from szeckbot.security.ssrf import (
     SSRFError,
+    _verify_response_peer_ip,
     safe_fetch_json,
     sanitize_input_text,
     validate_http_url_async,
@@ -129,27 +130,37 @@ class RadioProvider:
             "Icy-MetaData": "1",
         }
         timeout = aiohttp.ClientTimeout(total=6.0, sock_read=4.0)
+        current_url = validated
         try:
-            async with session.get(
-                validated, headers=headers, timeout=timeout, allow_redirects=False
-            ) as resp:
-                if resp.status >= 400:
-                    return None, None
-                icy_name = sanitize_input_text(
-                    str(resp.headers.get("icy-name") or ""), max_length=120
-                )
-                raw_metaint = resp.headers.get("icy-metaint")
-                if not raw_metaint or not raw_metaint.isdigit():
-                    return icy_name or None, None
-                metaint = min(262_144, max(1, int(raw_metaint)))
-                audio_chunk = await resp.content.readexactly(metaint)
-                _ = audio_chunk
-                len_byte = await resp.content.readexactly(1)
-                meta_len = len_byte[0] * 16
-                if meta_len <= 0 or meta_len > 8192:
-                    return icy_name or None, None
-                meta_bytes = await resp.content.readexactly(meta_len)
-                return icy_name or None, parse_icy_stream_title(meta_bytes)
+            for _ in range(4):
+                async with session.get(
+                    current_url, headers=headers, timeout=timeout, allow_redirects=False
+                ) as resp:
+                    _verify_response_peer_ip(resp)
+                    if resp.status in {301, 302, 303, 307, 308}:
+                        location = resp.headers.get("Location")
+                        if not location:
+                            return None, None
+                        current_url = await validate_http_url_async(urljoin(current_url, location))
+                        continue
+                    if resp.status >= 400:
+                        return None, None
+                    icy_name = sanitize_input_text(
+                        str(resp.headers.get("icy-name") or ""), max_length=120
+                    )
+                    raw_metaint = resp.headers.get("icy-metaint")
+                    if not raw_metaint or not raw_metaint.isdigit():
+                        return icy_name or None, None
+                    metaint = min(262_144, max(1, int(raw_metaint)))
+                    audio_chunk = await resp.content.readexactly(metaint)
+                    _ = audio_chunk
+                    len_byte = await resp.content.readexactly(1)
+                    meta_len = len_byte[0] * 16
+                    if meta_len <= 0 or meta_len > 8192:
+                        return icy_name or None, None
+                    meta_bytes = await resp.content.readexactly(meta_len)
+                    return icy_name or None, parse_icy_stream_title(meta_bytes)
+            return None, None
         except Exception as exc:
             logger.debug("ICY probe skipped for %s: %s", stream_url, exc)
             return None, None

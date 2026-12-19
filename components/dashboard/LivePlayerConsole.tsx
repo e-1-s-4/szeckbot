@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
   Bot,
   Disc3,
   GripVertical,
@@ -86,8 +87,9 @@ export function LivePlayerConsole({
   const [actionBusy, setActionBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
-  // Seek drag preview
+  // Seek & volume drag previews
   const [scrubPos, setScrubPos] = useState<number | null>(null);
+  const [draftVolume, setDraftVolume] = useState<number | null>(null);
 
   // Queue Drag-and-Drop
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
@@ -866,7 +868,7 @@ export function LivePlayerConsole({
 
               {/* Volume */}
               <div className="flex items-center gap-2 min-w-[155px]">
-                {(playerState?.volume ?? 80) === 0 ? (
+                {(draftVolume ?? playerState?.volume ?? 80) === 0 ? (
                   <VolumeX className="h-4 w-4 text-slate-500" />
                 ) : (
                   <Volume2 className="h-4 w-4 text-slate-400" />
@@ -877,12 +879,32 @@ export function LivePlayerConsole({
                   max={200}
                   step={5}
                   disabled={!canControl || actionBusy}
-                  value={playerState?.volume ?? 80}
-                  onChange={(e) => {
-                    const vol = Number(e.target.value);
-                    if (selectedGuildId) {
+                  value={draftVolume ?? playerState?.volume ?? 80}
+                  onChange={(e) => setDraftVolume(Number(e.target.value))}
+                  onMouseUp={() => {
+                    if (draftVolume != null && selectedGuildId) {
+                      const target = draftVolume;
+                      setDraftVolume(null);
                       void postAction(`/guilds/${selectedGuildId}/player/volume`, {
-                        volume: vol,
+                        volume: target,
+                      });
+                    }
+                  }}
+                  onTouchEnd={() => {
+                    if (draftVolume != null && selectedGuildId) {
+                      const target = draftVolume;
+                      setDraftVolume(null);
+                      void postAction(`/guilds/${selectedGuildId}/player/volume`, {
+                        volume: target,
+                      });
+                    }
+                  }}
+                  onKeyUp={() => {
+                    if (draftVolume != null && selectedGuildId) {
+                      const target = draftVolume;
+                      setDraftVolume(null);
+                      void postAction(`/guilds/${selectedGuildId}/player/volume`, {
+                        volume: target,
                       });
                     }
                   }}
@@ -890,7 +912,7 @@ export function LivePlayerConsole({
                   className="w-24 cursor-pointer disabled:opacity-45"
                 />
                 <span className="font-mono text-xs text-slate-300 tabular-nums w-10 text-right">
-                  {playerState?.volume ?? 80}%
+                  {draftVolume ?? playerState?.volume ?? 80}%
                 </span>
               </div>
             </div>
@@ -975,6 +997,18 @@ export function LivePlayerConsole({
                 >
                   <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
                   Smart
+                </button>
+                <button
+                  type="button"
+                  disabled={!canControl || (playerState?.queueLength ?? 0) < 2 || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/queue/reverse`)
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <ArrowUpDown className="h-3.5 w-3.5" />
+                  Reverse
                 </button>
                 <button
                   type="button"
@@ -1524,6 +1558,7 @@ export function LivePlayerConsole({
                             type="number"
                             min={0}
                             max={8}
+                            step={0.5}
                             disabled={!canEditSettings}
                             value={guildSettings.crossfadeSeconds}
                             onChange={(e) =>
@@ -1695,7 +1730,7 @@ export function LivePlayerConsole({
                             <input
                               type="checkbox"
                               disabled={!canEditSettings}
-                              checked={Boolean(guildSettings[field] ?? (field === "soundboardEnabled"))}
+                              checked={Boolean(guildSettings[field] ?? false)}
                               onChange={(e) =>
                                 setGuildSettings({
                                   ...guildSettings,

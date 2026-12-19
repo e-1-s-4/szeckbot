@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 
@@ -22,12 +23,20 @@ _ZERO_EQ: tuple[float, ...] = (0.0,) * 10
 _SAFE_FILTERGRAPH_PATTERN = re.compile(r"^[A-Za-z0-9_=:.,/*+\-|() ]+$")
 
 
+def _finite_float(value: float, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
 def normalize_eq_bands(bands: tuple[float, ...] | list[float] | None) -> tuple[float, ...]:
     """Clamp and normalize a 10-band graphic EQ tuple to [-12.0, +12.0] dB."""
     if not bands:
         return _ZERO_EQ
     padded = list(bands[:10]) + [0.0] * max(0, 10 - len(bands))
-    return tuple(round(max(-12.0, min(12.0, float(v))), 2) for v in padded)
+    return tuple(round(max(-12.0, min(12.0, _finite_float(v, 0.0))), 2) for v in padded)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +129,26 @@ FILTER_PRESETS: dict[str, FilterProfile] = {
         compressor=True,
         label="Electronic / Club",
     ),
+    "pop": FilterProfile(
+        key="pop",
+        eq_bands=(-1.0, 1.5, 3.0, 2.5, 0.5, -1.0, 1.0, 2.5, 2.5, 1.0),
+        label="Pop",
+    ),
+    "rock": FilterProfile(
+        key="rock",
+        eq_bands=(4.0, 3.0, 1.5, -1.0, -1.5, 0.5, 2.0, 3.5, 3.5, 2.5),
+        label="Rock",
+    ),
+    "jazz": FilterProfile(
+        key="jazz",
+        eq_bands=(2.5, 1.5, 0.5, 1.5, 0.0, -0.5, 1.0, 1.5, 2.5, 2.0),
+        label="Jazz",
+    ),
+    "classical": FilterProfile(
+        key="classical",
+        eq_bands=(3.0, 2.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.5, 2.5, 3.0),
+        label="Classical",
+    ),
 }
 
 
@@ -133,10 +162,10 @@ def clamp_filter_values(
     reverb: float = 0.0,
 ) -> tuple[float, float, float, float]:
     return (
-        max(0.5, min(2.0, float(speed))),
-        max(0.5, min(2.0, float(pitch))),
-        max(-12.0, min(15.0, float(bass))),
-        max(-12.0, min(15.0, float(treble))),
+        max(0.5, min(2.0, _finite_float(speed, 1.0))),
+        max(0.5, min(2.0, _finite_float(pitch, 1.0))),
+        max(-12.0, min(15.0, _finite_float(bass, 0.0))),
+        max(-12.0, min(15.0, _finite_float(treble, 0.0))),
     )
 
 
@@ -146,8 +175,8 @@ def clamp_extended_values(
     reverb: float = 0.0,
 ) -> tuple[float, float]:
     return (
-        max(0.0, min(2.5, float(stereo_width))),
-        max(0.0, min(1.0, float(reverb))),
+        max(0.0, min(2.5, _finite_float(stereo_width, 1.0))),
+        max(0.0, min(1.0, _finite_float(reverb, 0.0))),
     )
 
 
@@ -220,6 +249,10 @@ def build_ffmpeg_filtergraph(
         "mono": [],
         "echo": [],
         "electronic": [],
+        "pop": [],
+        "rock": [],
+        "jazz": [],
+        "classical": [],
     }
 
     filters.extend(preset_filters.get(profile.key, []))
@@ -271,8 +304,9 @@ def build_ffmpeg_filtergraph(
     if profile.compressor:
         filters.append("acompressor=threshold=-18dB:ratio=3:attack=10:release=120:makeup=2")
 
-    if fade_in_seconds > 0.05:
-        clamped_fade = max(0.1, min(5.0, float(fade_in_seconds)))
+    safe_fade = _finite_float(fade_in_seconds, 0.0)
+    if safe_fade > 0.05:
+        clamped_fade = max(0.1, min(5.0, safe_fade))
         filters.append(f"afade=t=in:st=0:d={clamped_fade:.2f}")
 
     if profile.loudnorm or profile.key == "loudnorm":
