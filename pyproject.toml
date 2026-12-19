@@ -21,11 +21,6 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio",
 ]
 
-[project.urls]
-Homepage = "https://github.com/e-1-s-4/szeckbot"
-Repository = "https://github.com/e-1-s-4/szeckbot"
-Issues = "https://github.com/e-1-s-4/szeckbot/issues"
-
 dependencies = [
     "discord.py>=2.7.1",
     "davey>=0.1.2",
@@ -37,6 +32,11 @@ dependencies = [
     "pillow>=11.0.0",
     "audioop-lts>=0.2.1; python_version >= '3.13'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/e-1-s-4/szeckbot"
+Repository = "https://github.com/e-1-s-4/szeckbot"
+Issues = "https://github.com/e-1-s-4/szeckbot/issues"
 
 [project.optional-dependencies]
 dev = [

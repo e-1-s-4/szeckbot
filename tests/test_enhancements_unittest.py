@@ -150,15 +150,17 @@ class OptionalDependencyRegressionTests(unittest.TestCase):
 
     @unittest.skipUnless(_has_module("aiohttp") and _has_module("discord"), "discord/aiohttp missing")
     def test_routes_safe_numeric_helpers(self) -> None:
+        from aiohttp import web
+
         from szeckbot.web.routes import _safe_float, _safe_int
 
         self.assertEqual(_safe_float(1.5, "speed"), 1.5)
         self.assertEqual(_safe_int(10, "pos"), 10)
         for bad in (True, False, math.nan, math.inf, "not-a-number"):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(web.HTTPBadRequest):
                 _safe_float(bad, "x")
         for bad_int in (True, False, "12.5", math.nan):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(web.HTTPBadRequest):
                 _safe_int(bad_int, "x")
 
     @unittest.skipUnless(_has_module("yt_dlp") and _has_module("aiohttp"), "yt_dlp/aiohttp missing")

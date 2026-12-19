@@ -31,6 +31,7 @@ from szeckbot.utils.permissions import (
 )
 
 if TYPE_CHECKING:
+    from szeckbot.audio.player import GuildPlayer
     from szeckbot.bot import Szeckbot
 
 
@@ -53,7 +54,7 @@ class NowPlayingView(discord.ui.View):
             return None
         return interaction.user, interaction.guild.id
 
-    def _get_player(self, interaction: discord.Interaction, guild_id: int):
+    def _get_player(self, interaction: discord.Interaction, guild_id: int) -> GuildPlayer:
         if interaction.guild is not None:
             return self.bot.players.for_interaction(interaction)
         return self.bot.players.get(guild_id)

@@ -227,7 +227,9 @@ class SafeIPResolver(aiohttp.abc.AbstractResolver):
             for fam, _typ, proto, _canon, sockaddr in infos:
                 ip_str = str(sockaddr[0])
                 if is_disallowed_ip(ip_str):
-                    raise SSRFError(f"Hostname {hostname!r} resolved to disallowed IP {ip_str}.")
+                    raise SSRFError(
+                        f"Hostname {hostname!r} resolved to disallowed IP {ip_str}."
+                    ) from None
                 results.append(
                     {
                         "hostname": host,
@@ -239,7 +241,7 @@ class SafeIPResolver(aiohttp.abc.AbstractResolver):
                     }
                 )
             if not results:
-                raise SSRFError(f"Hostname {hostname!r} resolved to no addresses.")
+                raise SSRFError(f"Hostname {hostname!r} resolved to no addresses.") from None
             return results
 
         if is_disallowed_ip(str(addr)):

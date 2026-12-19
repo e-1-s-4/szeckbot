@@ -167,7 +167,7 @@ async def test_all_cogs_load_and_persistent_view_registers(bot_config: BotConfig
             for item in view.children
             if getattr(item, "custom_id", None) == "szeckbot:np:filter_select"
         )
-        assert len(getattr(filter_select, "options", [])) == 14
+        assert len(getattr(filter_select, "options", [])) == 18
     finally:
         await bot.close()
 
