@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -10,7 +11,6 @@ import pytest
 
 from szeckbot.audio import (
     GuildPlayer,
-    LoopMode,
     PlayerManager,
     PlayerState,
     PlayerStateError,
@@ -385,7 +385,8 @@ async def test_error_autoskip_autoplay_mode_and_multi_guild_isolation(
     assert p2.current is not None and p2.current.metadata.title == "Track 3"
     assert p2.autoplay is True
 
-    # Trigger normal end on guild 20 to verify autoplay mode pass-through
+    # Simulate normal end on guild 20 after 180s playback to verify autoplay mode pass-through
+    p2._track_wall_started = time.monotonic() - 180.0
     await p2.handle_track_end(p2._generation, False)
     assert resolver.last_autoplay_mode == "discovery"
     assert p2.current is not None and p2.current.metadata.title == "Autoplay Next"

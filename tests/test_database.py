@@ -22,7 +22,7 @@ from szeckbot.db.repositories import TrackInput
 
 async def test_migrations_idempotent_and_wal_enabled(db_manager: DatabaseManager) -> None:
     version = await db_manager.get_schema_version()
-    assert version == 3
+    assert version == 5
     second_run = await db_manager.migrate()
     assert second_run == []
 

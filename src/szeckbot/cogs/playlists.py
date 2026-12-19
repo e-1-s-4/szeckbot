@@ -213,9 +213,7 @@ class PlaylistCog(
             lines.append(f"*...and {len(items) - 20} more track(s).*")
         score_note = f" | Score: {pl.vote_score:+d}" if pl.vote_score != 0 else ""
         await interaction.response.send_message(
-            embed=info_embed(
-                f"Playlist: {pl.name} ({pl.visibility}{score_note})", "\n".join(lines)
-            )
+            embed=info_embed(f"Playlist: {pl.name} ({pl.visibility}{score_note})", "\n".join(lines))
         )
 
     @app_commands.command(name="add", description="Add a song or playlist URL to your playlist")
@@ -235,8 +233,15 @@ class PlaylistCog(
             )
             return
         await interaction.response.defer()
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         try:
-            resolved = await self.bot.media_resolver.resolve_query(query, max_playlist_items=100)
+            resolved = await self.bot.media_resolver.resolve_query(
+                query,
+                max_playlist_items=100,
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
             tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
             inputs = [
                 TrackInput(
@@ -433,7 +438,11 @@ class PlaylistCog(
         await interaction.response.defer()
         await player.enqueue_and_play(queued, vc)
         mode_str = "shuffled and queued" if shuffle else "queued"
-        note = f" *({skipped_duration} skipped for exceeding max duration.)*" if skipped_duration else ""
+        note = (
+            f" *({skipped_duration} skipped for exceeding max duration.)*"
+            if skipped_duration
+            else ""
+        )
         await interaction.followup.send(
             embed=success_embed(
                 "Playlist Queued",
@@ -522,8 +531,15 @@ class PlaylistCog(
         if interaction.guild is None:
             return
         await interaction.response.defer()
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         try:
-            resolved = await self.bot.media_resolver.resolve_query(url, max_playlist_items=100)
+            resolved = await self.bot.media_resolver.resolve_query(
+                url,
+                max_playlist_items=100,
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
             tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
             vis = visibility.value if visibility else "private"
             pl = await self.bot.playlist_repo.create_playlist(
@@ -584,7 +600,9 @@ class PlaylistCog(
                 ephemeral=True,
             )
             return
-        score = await self.bot.playlist_repo.vote_playlist(pl.id, interaction.user.id, direction.value)
+        score = await self.bot.playlist_repo.vote_playlist(
+            pl.id, interaction.user.id, direction.value
+        )
         await interaction.response.send_message(
             embed=success_embed(
                 "Vote Recorded",
@@ -626,6 +644,55 @@ class PlaylistCog(
             file=file,
             ephemeral=True,
         )
+
+    @app_commands.command(
+        name="share", description="Generate a shareable code so others can clone your playlist"
+    )
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def share_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        if interaction.guild is None:
+            return
+        try:
+            code = await self.bot.playlist_repo.generate_share_code(
+                interaction.guild.id, interaction.user.id, name
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Playlist Share Code",
+                    f"Share code for **{name}**: `{code}`\nOthers can import it with `/playlist join code:{code}`.",
+                ),
+                ephemeral=True,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Share Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="join", description="Clone a shared playlist into your library using a share code"
+    )
+    @app_commands.describe(code="Share code (e.g. SZK-A1B2C3)")
+    async def join_cmd(self, interaction: discord.Interaction, code: str) -> None:
+        if interaction.guild is None:
+            return
+        try:
+            cloned = await self.bot.playlist_repo.clone_by_share_code(
+                code,
+                target_guild_id=interaction.guild.id,
+                new_owner_id=interaction.user.id,
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Playlist Cloned",
+                    f"Imported **{cloned.name}** (`{cloned.item_count}` tracks) into your playlists.",
+                )
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Invalid Code", str(exc)),
+                ephemeral=True,
+            )
 
 
 class FavoritesCog(
@@ -676,8 +743,15 @@ class FavoritesCog(
             return
 
         await interaction.response.defer(ephemeral=True)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         try:
-            resolved = await self.bot.media_resolver.resolve_query(query, max_playlist_items=1)
+            resolved = await self.bot.media_resolver.resolve_query(
+                query,
+                max_playlist_items=1,
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
             meta = resolved.tracks[0] if isinstance(resolved, PlaylistResolution) else resolved
             saved = await self.bot.favorites_repo.add_favorite(
                 interaction.user.id,

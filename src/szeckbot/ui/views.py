@@ -844,7 +844,7 @@ class HelpView(discord.ui.View):
         "playback": (
             "Playback Controls",
             "`/play <query|attachment>` — Play or queue from YouTube, SoundCloud, "
-            "Bandcamp, direct URL, audio file, or Spotify/Apple Music metadata\n"
+            "Bandcamp, Vimeo, Mixcloud, Twitch, direct URL, audio file, or Spotify/Apple/Deezer/Tidal metadata\n"
             "`/playnext <query>` — Insert a track at the front of the queue\n"
             "`/pause` / `/resume` — Pause or resume playback\n"
             "`/skip` / `/forceskip` — Vote-skip or force-skip the active track\n"
@@ -854,7 +854,8 @@ class HelpView(discord.ui.View):
             "`/volume <0-200>` — Adjust playback volume\n"
             "`/loop <off|track|queue>` — Configure loop mode\n"
             "`/nowplaying` / `/session` — Active Now-Playing panel & live session summary\n"
-            "`/stop` / `/leave` — Stop playback or disconnect from voice",
+            "`/stop` / `/leave` — Stop playback or disconnect from voice\n"
+            "`Message → Apps → Add to Queue` — Right-click context menu for links or song names",
         ),
         "queue": (
             "Queue Management",
@@ -865,16 +866,21 @@ class HelpView(discord.ui.View):
             "`/queue jump <index>` — Jump directly to a queued track\n"
             "`/queue shuffle` / `/queue smartshuffle` — Random or artist-spaced shuffle\n"
             "`/queue dedupe` / `/queue leavecleanup` / `/queue clear` — Clean queue\n"
-            "`/queue snapshot-save|snapshot-load|export` — Save, restore, or export JSON",
+            "`/queue snapshot-save|snapshot-load` — Save or restore queue snapshots\n"
+            "`/queue export` / `/queue import <file>` — Export or import JSON queues",
         ),
         "library": (
-            "Playlists, Favorites & Discovery",
+            "Playlists, Discovery, Radio & Games",
             "`/playlist create|delete|rename|visibility|vote|export` — Personal & shared playlists\n"
             "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists\n"
-            "`/playlist save-queue` / `/playlist import <url>` — Save queue or import links\n"
+            "`/playlist share|join|save-queue|import` — Collaborative share codes & imports\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
             "`/history [scope]` — Recently played tracks in the guild or your history\n"
-            "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio",
+            "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio\n"
+            "`/radio <station>` — Live SomaFM & internet radio stations\n"
+            "`/dj <prompt>` — Natural-language Smart DJ playlist builder\n"
+            "`/quiz` / `/soundboard` — Guess the Song game & built-in audio cues\n"
+            "`/wrapped` / `/leaderboard` — Listening cards & top guild listeners",
         ),
         "audio": (
             "Search, Lyrics, EQ & Filters",
@@ -888,7 +894,7 @@ class HelpView(discord.ui.View):
             "`/chapters` / `/sleeptimer` — Track chapters & scheduled stop",
         ),
         "admin": (
-            "Server Settings & Utility",
+            "Server Settings, Orchestra & Utility",
             "`/settings view` — Inspect current guild settings\n"
             "`/settings dj_role|request_channel|default_volume|max_queue_size` — "
             "Configure server limits & roles\n"
@@ -896,7 +902,10 @@ class HelpView(discord.ui.View):
             "Configure queue policies & transitions\n"
             "`/settings inactivity_timeout|vote_skip_ratio|fair_queue|stay_24_7|sponsorblock` — "
             "Fine-tune automation\n"
-            "`/stats bot|server|me` — Uptime, streaks, top tracks, artists & playtime\n"
+            "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language` — "
+            "Provider policy, moderation, audit log & server locale (`en`, `es`, `pt-BR`, `fr`, `de`)\n"
+            "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
+            "`/privacy` / `/stats bot|server|me` — Privacy opt-out, playtime & server stats\n"
             "`/ping` / `/about` / `/diagnostics` — Latency, info & operational health metrics",
         ),
     }

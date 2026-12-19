@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import TYPE_CHECKING
+import time
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import LoopMode, QueuedTrack
+from szeckbot.i18n import resolve_locale, translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
+from szeckbot.security.moderation import (
+    check_blocked_content,
+    is_text_channel_allowed,
+    log_audit_event,
+)
 from szeckbot.security.ssrf import SSRFError
 from szeckbot.ui.embeds import build_session_embed, error_embed, info_embed, success_embed
 from szeckbot.utils.formatting import format_duration, parse_seek_timestamp
@@ -26,11 +33,13 @@ if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
 
 logger = logging.getLogger(__name__)
+_AUTOCOMPLETE_TTL_SECONDS = 20.0
 
 
 class PlaybackCog(commands.Cog):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
+        self._ac_cache: dict[tuple[int, int], tuple[float, list[Any], list[Any]]] = {}
 
     async def _play_query_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -41,8 +50,19 @@ class PlaybackCog(commands.Cog):
         choices: list[app_commands.Choice[str]] = []
         seen_values: set[str] = set()
 
+        cache_key = (interaction.guild.id, interaction.user.id)
+        now = time.monotonic()
+        cached = self._ac_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) <= _AUTOCOMPLETE_TTL_SECONDS:
+            history, favs = cached[1], cached[2]
+        else:
+            history = await self.bot.history_repo.get_guild_history(interaction.guild.id, limit=12)
+            favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=12)
+            if len(self._ac_cache) > 250:
+                self._ac_cache.clear()
+            self._ac_cache[cache_key] = (now, history, favs)
+
         # Recent guild history
-        history = await self.bot.history_repo.get_guild_history(interaction.guild.id, limit=12)
         for h in history:
             if h.url in seen_values:
                 continue
@@ -55,7 +75,6 @@ class PlaybackCog(commands.Cog):
                 return choices
 
         # User favorites
-        favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=12)
         for f in favs:
             if f.url in seen_values:
                 continue
@@ -106,13 +125,27 @@ class PlaybackCog(commands.Cog):
     ) -> discord.Embed:
         player = self.bot.players.get(guild.id)
         settings = await self.bot.settings_repo.get_settings(guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(member.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
         is_dj = is_dj_or_admin(member, settings)
+
+        if (
+            channel_id
+            and settings.request_channel_id != channel_id
+            and not is_text_channel_allowed(channel_id, settings)
+        ):
+            return error_embed("Channel Restricted", translate("channel_not_allowed", locale=loc))
 
         if settings.dj_only_queue and not is_dj:
             return error_embed(
                 "DJ-Only Queue",
                 "This server currently restricts queueing to DJs and server managers.",
             )
+
+        if query:
+            check_blocked_content(query, settings)
+        if attachment is not None and attachment.filename:
+            check_blocked_content(attachment.filename, settings)
 
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             return error_embed(
@@ -121,7 +154,11 @@ class PlaybackCog(commands.Cog):
             )
 
         user_queued = player.queue.count_for_requester(member.id)
-        if not is_dj and settings.max_user_queue_items > 0 and user_queued >= settings.max_user_queue_items:
+        if (
+            not is_dj
+            and settings.max_user_queue_items > 0
+            and user_queued >= settings.max_user_queue_items
+        ):
             return error_embed(
                 "Personal Queue Limit",
                 f"You already have **{user_queued}/{settings.max_user_queue_items}** tracks queued.",
@@ -146,7 +183,11 @@ class PlaybackCog(commands.Cog):
                     remaining_slots, max(1, settings.max_user_queue_items - user_queued)
                 )
             resolved = await self.bot.media_resolver.resolve_query(
-                query, max_playlist_items=min(100, remaining_slots)
+                query,
+                max_playlist_items=min(100, remaining_slots),
+                guild_id=guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
             )
             if isinstance(resolved, PlaylistResolution):
                 playlist_title = resolved.title
@@ -208,12 +249,12 @@ class PlaybackCog(commands.Cog):
         first = accepted[0].metadata
         if started_now:
             return success_embed(
-                "Playing Now",
+                translate("playing_now", locale=loc),
                 f"**{first.title}** (`{format_duration(first.duration)}`)",
             )
         pos = positions[0] if positions else len(player.queue)
         return success_embed(
-            "Added to Queue",
+            translate("added_to_queue", locale=loc),
             f"**{first.title}** (`{format_duration(first.duration)}`) — Position **#{pos}**",
         )
 
@@ -315,7 +356,11 @@ class PlaybackCog(commands.Cog):
             )
             return
         if await player.pause():
-            await interaction.response.send_message(embed=info_embed("Paused", "Playback paused."))
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            loc = resolve_locale(prefs.locale, settings.locale)
+            await interaction.response.send_message(
+                embed=info_embed("Paused", translate("paused", locale=loc))
+            )
         else:
             await interaction.response.send_message(
                 embed=error_embed("Not Playing", "No audio is currently playing."),
@@ -342,8 +387,10 @@ class PlaybackCog(commands.Cog):
             )
             return
         if await player.resume():
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            loc = resolve_locale(prefs.locale, settings.locale)
             await interaction.response.send_message(
-                embed=success_embed("Resumed", "Playback resumed.")
+                embed=success_embed("Resumed", translate("resumed", locale=loc))
             )
         else:
             await interaction.response.send_message(
@@ -426,6 +473,13 @@ class PlaybackCog(commands.Cog):
         await interaction.response.defer()
         skipped = await player.skip()
         title = skipped.metadata.title if skipped else "Track"
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Force Skip",
+            f"Force-skipped **{title}**.",
+            actor_id=interaction.user.id,
+        )
         await interaction.followup.send(embed=info_embed("Force Skipped", f"Skipped **{title}**."))
 
     @app_commands.command(name="previous", description="Play the previous track from history")
@@ -479,9 +533,18 @@ class PlaybackCog(commands.Cog):
             )
             return
         await interaction.response.defer()
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
         await player.stop(disconnect=False)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Playback Stopped",
+            "Playback stopped and queue cleared via `/stop`.",
+            actor_id=interaction.user.id,
+        )
         await interaction.followup.send(
-            embed=info_embed("Stopped", "Playback stopped and queue cleared.")
+            embed=info_embed("Stopped", translate("stopped", locale=loc))
         )
 
     @app_commands.command(
@@ -506,8 +569,19 @@ class PlaybackCog(commands.Cog):
             )
             return
         await interaction.response.defer()
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
         await player.stop(disconnect=True)
-        await interaction.followup.send(embed=info_embed("Disconnected", "Left the voice channel."))
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Voice Disconnected",
+            "Bot disconnected from voice channel via `/leave`.",
+            actor_id=interaction.user.id,
+        )
+        await interaction.followup.send(
+            embed=info_embed("Disconnected", translate("disconnected", locale=loc))
+        )
 
     @app_commands.command(name="volume", description="Set playback volume (0 to 200%)")
     @app_commands.describe(level="Volume percentage between 0 and 200")
@@ -895,5 +969,57 @@ class PlaybackCog(commands.Cog):
             await player.evaluate_voice_presence(settings)
 
 
+@app_commands.context_menu(name="Add to Queue")
+async def add_to_queue_context_menu(
+    interaction: discord.Interaction, message: discord.Message
+) -> None:
+    """Right-click a Discord message containing a song title, link, or audio file to queue it."""
+    vc = await ensure_same_voice(interaction)
+    if vc is None or interaction.guild is None or not isinstance(interaction.user, discord.Member):
+        return
+    bot: Szeckbot = interaction.client  # type: ignore[assignment]
+    cog = bot.get_cog("PlaybackCog")
+    if not isinstance(cog, PlaybackCog):
+        await interaction.response.send_message(
+            embed=error_embed("Unavailable", "Playback cog is not loaded."),
+            ephemeral=True,
+        )
+        return
+
+    audio_att = message.attachments[0] if message.attachments else None
+    query = message.content.strip() if message.content else ""
+    if not query and audio_att is None and message.embeds:
+        first_embed = message.embeds[0]
+        query = (first_embed.url or first_embed.title or "").strip()
+
+    if not query and audio_att is None:
+        await interaction.response.send_message(
+            embed=error_embed(
+                "No Media Found",
+                "This message does not contain a song title, link, or audio attachment.",
+            ),
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer()
+    try:
+        embed = await cog._enqueue_from_source(
+            guild=interaction.guild,
+            member=interaction.user,
+            voice_channel=vc,
+            channel_id=interaction.channel_id or 0,
+            query=query or None,
+            attachment=audio_att,
+        )
+        await interaction.followup.send(embed=embed)
+    except (ProviderError, SSRFError, ValueError) as exc:
+        await interaction.followup.send(
+            embed=error_embed("Could Not Queue Track", str(exc)),
+            ephemeral=True,
+        )
+
+
 async def setup(bot: Szeckbot) -> None:
     await bot.add_cog(PlaybackCog(bot))
+    bot.tree.add_command(add_to_queue_context_menu, override=True)

@@ -1,0 +1,297 @@
+export interface AuthUser {
+  id: string;
+  username: string;
+  avatarUrl: string | null;
+  authType: "oauth" | "activity";
+}
+
+export interface AuthMePayload {
+  authenticated: boolean;
+  oauthConfigured: boolean;
+  discordClientId: string | null;
+  wsUrl: string;
+  csrfToken?: string;
+  user?: AuthUser;
+}
+
+export interface GuildSummary {
+  id: string;
+  name: string;
+  iconUrl: string | null;
+  role: "listener" | "dj" | "admin";
+  activePlayers: number;
+  voiceChannels: Array<{ id: string; name: string }>;
+}
+
+export interface TrackItem {
+  trackId: string;
+  title: string;
+  artist: string;
+  webpageUrl: string;
+  provider: string;
+  duration: number | null;
+  thumbnailUrl: string | null;
+  isLive?: boolean;
+  browserPlayable: boolean;
+  listenAlongNote?: string;
+  requesterId?: string;
+  requesterName?: string;
+  chapters?: Array<{ title: string; startTime: number; endTime: number | null }>;
+}
+
+export interface QueueItem {
+  position: number;
+  trackId: string;
+  title: string;
+  artist: string;
+  webpageUrl: string;
+  provider: string;
+  duration: number | null;
+  thumbnailUrl: string | null;
+  requesterId: string;
+  requesterName: string;
+  browserPlayable: boolean;
+}
+
+export interface FilterProfilePayload {
+  key: string;
+  label: string;
+  speed: number;
+  pitch: number;
+  bass: number;
+  treble: number;
+  loudnorm: boolean;
+  compressor: boolean;
+  stereoWidth: number;
+  mono: boolean;
+  vocalBoost: boolean;
+  reverb: number;
+  echo: boolean;
+  eqBands: number[];
+}
+
+export interface OrchestraBotStatus {
+  botIndex: number;
+  role: string;
+  name: string;
+  status: string;
+  ready: boolean;
+  voiceChannelId: string | null;
+  activePlayers: number;
+}
+
+export interface PlayerStatePayload {
+  guildId: string;
+  botIndex: number;
+  state: "stopped" | "loading" | "playing" | "paused";
+  volume: number;
+  loopMode: "off" | "track" | "queue";
+  autoplay: boolean;
+  autoplayMode: string;
+  crossfadeSeconds: number;
+  positionSeconds: number;
+  serverTimeMs: number;
+  current: TrackItem | null;
+  queue: QueueItem[];
+  queueLength: number;
+  filterProfile: FilterProfilePayload;
+  voteSkips: {
+    count: number;
+    threshold: number;
+    userVoted: boolean;
+  };
+  voiceChannel: {
+    id: string;
+    name: string;
+    members: Array<{
+      id: string;
+      name: string;
+      avatarUrl: string | null;
+      deaf: boolean;
+    }>;
+  } | null;
+  orchestra: OrchestraBotStatus[];
+  permissions: {
+    role: "listener" | "dj" | "admin";
+    canControl: boolean;
+    isDj: boolean;
+    isAdmin: boolean;
+  };
+}
+
+export interface LyricsPayload {
+  title: string;
+  artist: string;
+  album: string | null;
+  plainLyrics: string | null;
+  syncedLines: Array<{ time: number; text: string }>;
+  source: string;
+}
+
+export interface PlaylistItem {
+  id: number;
+  name: string;
+  ownerId: string;
+  isOwner: boolean;
+  visibility: "private" | "shared";
+  itemCount: number;
+  voteScore: number;
+}
+
+export interface FavoriteItem {
+  title: string;
+  artist: string;
+  url: string;
+  duration: number | null;
+  provider: string;
+  thumbnailUrl: string | null;
+}
+
+export interface UserFilterPreset {
+  name: string;
+  key: string;
+  speed: number;
+  pitch: number;
+  bass: number;
+  treble: number;
+  loudnorm: boolean;
+  compressor: boolean;
+  stereoWidth: number;
+  mono: boolean;
+  vocalBoost: boolean;
+  reverb: number;
+  echo: boolean;
+  eqBands: number[];
+}
+
+export interface GuildSettingsPayload {
+  defaultVolume: number;
+  maxQueueSize: number;
+  maxUserQueueItems: number;
+  inactivityTimeout: number;
+  voteSkipRatio: number;
+  autoplayDefault: boolean;
+  autoplayMode: "balanced" | "discovery" | "artist";
+  crossfadeSeconds: number;
+  fairQueue: boolean;
+  stay24_7: boolean;
+  loudnorm: boolean;
+  sponsorblock: boolean;
+  djOnlyQueue: boolean;
+  enabledSources?: string;
+  disabledSources?: string;
+  allowedTextChannelIds?: string;
+  blockedWords?: string[];
+  auditChannelId?: string | null;
+  soundboardEnabled?: boolean;
+  locale?: string;
+}
+
+export interface ApiClientOptions {
+  apiBase?: string;
+  bearerToken?: string | null;
+  csrfToken?: string | null;
+}
+
+export class ApiRequestError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function apiRequest<T>(
+  subpath: string,
+  init: RequestInit = {},
+  opts: ApiClientOptions = {},
+): Promise<T> {
+  const base = (opts.apiBase || "/api/bot").replace(/\/$/, "");
+  const cleanPath = subpath.startsWith("/") ? subpath : `/${subpath}`;
+  const method = (init.method || "GET").toUpperCase();
+  const headers = new Headers(init.headers);
+
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (opts.bearerToken) {
+    headers.set("Authorization", `Bearer ${opts.bearerToken}`);
+  } else if (
+    opts.csrfToken &&
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS"
+  ) {
+    headers.set("X-CSRF-Token", opts.csrfToken);
+  }
+
+  const res = await fetch(`${base}${cleanPath}`, {
+    ...init,
+    method,
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = { error: text };
+    }
+  }
+
+  if (!res.ok) {
+    const msg =
+      typeof parsed.message === "string"
+        ? parsed.message
+        : typeof parsed.error === "string"
+          ? parsed.error
+          : `Request failed (${res.status})`;
+    throw new ApiRequestError(res.status, msg);
+  }
+  return parsed as T;
+}
+
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) {
+    return "0:00";
+  }
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+export function resolveWebSocketUrl(rawWsUrl?: string | null, bearerToken?: string | null): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  let target = "";
+  const host = window.location.hostname;
+  if (host.endsWith(".discordsays.com") || host.endsWith(".discord.com")) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    target = `${proto}//${window.location.host}/.proxy/ws`;
+  } else if (rawWsUrl) {
+    if (window.location.protocol === "https:" && rawWsUrl.startsWith("ws://")) {
+      target = rawWsUrl.replace(/^ws:\/\//, "wss://");
+    } else {
+      target = rawWsUrl;
+    }
+  } else {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    target = `${proto}//${window.location.hostname}:8765/ws`;
+  }
+
+  if (bearerToken) {
+    const sep = target.includes("?") ? "&" : "?";
+    return `${target}${sep}token=${encodeURIComponent(bearerToken)}`;
+  }
+  return target;
+}

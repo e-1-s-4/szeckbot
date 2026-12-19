@@ -16,13 +16,20 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     command: "/play <query|attachment>",
     category: "Playback",
     permission: "Everyone",
-    description: "Play or queue from YouTube, SoundCloud, Bandcamp, direct URL, uploaded audio, or Spotify/Apple Music metadata.",
+    description:
+      "Play or queue from YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, Radio, direct URL, uploaded audio, or Spotify/Apple/Deezer/Tidal metadata.",
   },
   {
     command: "/playnext <query>",
     category: "Playback",
     permission: "Everyone",
     description: "Insert a track directly at the front of the queue.",
+  },
+  {
+    command: "Message → Apps → Add to Queue",
+    category: "Playback",
+    permission: "Everyone",
+    description: "Right-click any Discord message with a song name, URL, or audio attachment to queue it immediately.",
   },
   {
     command: "/pause / /resume",
@@ -49,16 +56,16 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Jump to mm:ss, seconds, relative offsets (+15/-15), or chapter markers.",
   },
   {
-    command: "/restart / /volume <0-200> / /loop <mode>",
+    command: "/restart / /volume <0-200> / /loop <mode> / /autoplay",
     category: "Playback",
     permission: "Requester / DJ",
-    description: "Restart current track, scale PCM volume, or toggle off/track/queue looping.",
+    description: "Restart current track, scale PCM volume, cycle off/track/queue loop, or toggle skip-aware Autoplay.",
   },
   {
-    command: "/nowplaying / /session",
+    command: "/nowplaying / /session / /activity",
     category: "Playback",
     permission: "Everyone",
-    description: "Open interactive Now-Playing panel or inspect current listening session summary.",
+    description: "Open interactive Now-Playing panel, inspect listening session summary, or launch the Discord Activity.",
   },
   {
     command: "/chapters / /sleeptimer",
@@ -109,10 +116,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Remove normalized duplicates, absent members' requests, or clear the queue.",
   },
   {
-    command: "/queue snapshot-save / snapshot-load / export",
+    command: "/queue snapshot-save / snapshot-load / export / import",
     category: "Queue",
     permission: "Everyone",
-    description: "Save reusable server queue snapshots to SQLite or export queue as JSON.",
+    description: "Save reusable server queue snapshots to SQLite or export/import validated JSON queues.",
   },
   {
     command: "/playlist create|delete|rename|visibility",
@@ -127,10 +134,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Manage playlist items and queue them respecting guild queue & duration limits.",
   },
   {
-    command: "/playlist vote / export / save-queue / import",
+    command: "/playlist vote / export / save-queue / import / share / join",
     category: "Playlists & Library",
     permission: "Everyone",
-    description: "Upvote/downvote shared playlists, export JSON, save active queue, or import URLs.",
+    description: "Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
   },
   {
     command: "/favorites add|remove|list|play|shuffle",
@@ -145,16 +152,34 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Browse recently played tracks in this server or your personal play log.",
   },
   {
-    command: "/discover recommendations",
-    category: "Discovery & Radio",
+    command: "/wrapped [period] [scope] / /leaderboard / /quiz",
+    category: "Playlists & Library",
     permission: "Everyone",
-    description: "Pick tracks generated from your personal and guild history seeds.",
+    description: "Generate PNG Wrapped summary cards, view listener/quiz rankings, or start multiplayer Music Trivia.",
   },
   {
-    command: "/discover radio [seed]",
+    command: "/soundboard add|play|list|remove",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Upload and trigger short server soundboard clips (<= 1 MiB, <= 10s, disabled until admin enables).",
+  },
+  {
+    command: "/dj <prompt> [apply_filter]",
     category: "Discovery & Radio",
     permission: "Everyone",
-    description: "Start a continuous radio mix from a seed track and enable Autoplay.",
+    description: "Natural-language Smart DJ that builds a tailored mix and optional DSP preset from your mood/era prompt.",
+  },
+  {
+    command: "/radio [station]",
+    category: "Discovery & Radio",
+    permission: "Everyone",
+    description: "Tune into curated 24/7 live internet radio stations or search Radio Browser streams.",
+  },
+  {
+    command: "/discover recommendations / /discover radio [seed]",
+    category: "Discovery & Radio",
+    permission: "Everyone",
+    description: "Pick history-seeded recommendations or launch an endless related-track Autoplay radio mix.",
   },
   {
     command: "/discover mood <mood> / decade <era>",
@@ -163,10 +188,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Browse curated mood stations (Lo-Fi, Workout, Chill, Acoustic) or classic decades.",
   },
   {
-    command: "/search <query> [youtube|soundcloud|bandcamp]",
+    command: "/search <query> [youtube|soundcloud|bandcamp|radio]",
     category: "Filters & Lyrics",
     permission: "Everyone",
-    description: "Multi-select search results across supported audio providers.",
+    description: "Multi-select search results across supported audio and live radio providers.",
   },
   {
     command: "/lyrics [query] [offset]",
@@ -193,10 +218,16 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Fine-tune speed, pitch, bass, treble, stereo width, compression, reverb, and persist presets.",
   },
   {
-    command: "/settings view / dj_role / request-channel",
+    command: "/settings view / dj_role / request-channel / language",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Inspect and configure DJ roles and dedicated auto-panel request channels.",
+    description: "Inspect settings, assign DJ role or request channel, and configure server or personal language (en/es/pt-BR/fr/de).",
+  },
+  {
+    command: "/settings sources / blocklist / command_channels / audit_channel / soundboard",
+    category: "Settings & Diagnostics",
+    permission: "Manage Server",
+    description: "Allow/block audio providers, manage blocked words, whitelist command channels, log DJ actions, or toggle soundboard.",
   },
   {
     command: "/settings autoplay_mode / crossfade / user_queue_limit / dj_only_queue",
@@ -211,9 +242,15 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Configure guild volume, limits, inactivity timeout, fair-play queue, and SponsorBlock.",
   },
   {
-    command: "/stats bot|server|me / ping / diagnostics",
+    command: "/privacy optout | export | delete",
     category: "Settings & Diagnostics",
-    permission: "Manage Server",
-    description: "Inspect uptime, listening streaks, SQLite latency, DAVE E2EE status, and operational metrics.",
+    permission: "Everyone",
+    description: "Opt out of history tracking/leaderboards, download a JSON archive, or permanently erase personal records.",
+  },
+  {
+    command: "/stats bot|server|me / /instances / /ping / /about / /diagnostics",
+    category: "Settings & Diagnostics",
+    permission: "Everyone",
+    description: "Inspect uptime, listening streaks, multi-bot orchestra status, SQLite latency, DAVE E2EE status, and operational metrics.",
   },
 ];

@@ -1,0 +1,1729 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Bot,
+  Disc3,
+  GripVertical,
+  Heart,
+  ListMusic,
+  Lock,
+  Mic2,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+  Repeat1,
+  Search,
+  Settings,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Sliders,
+  Sparkles,
+  Square,
+  Trash2,
+  Users,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import {
+  ApiClientOptions,
+  AuthMePayload,
+  FavoriteItem,
+  GuildSettingsPayload,
+  GuildSummary,
+  LyricsPayload,
+  PlayerStatePayload,
+  PlaylistItem,
+  TrackItem,
+  apiRequest,
+  formatDuration,
+} from "@/lib/bot-api";
+import { BUILTIN_PRESETS } from "@/lib/filter-engine";
+
+interface LivePlayerConsoleProps {
+  auth: AuthMePayload | null;
+  authLoading: boolean;
+  guilds: GuildSummary[];
+  selectedGuildId: string | null;
+  onSelectGuild: (guildId: string) => void;
+  selectedBotIndex: number;
+  onSelectBotIndex: (idx: number) => void;
+  playerState: PlayerStatePayload | null;
+  displayPosition: number;
+  wsConnected: boolean;
+  apiOpts: ApiClientOptions;
+  onStateUpdated: (state: PlayerStatePayload) => void;
+  onRequestRefresh: () => void;
+  onLogin: () => void;
+  onOpenFilterStudio: () => void;
+}
+
+type SideTab = "search" | "lyrics" | "library" | "settings";
+
+export function LivePlayerConsole({
+  auth,
+  authLoading,
+  guilds,
+  selectedGuildId,
+  onSelectGuild,
+  selectedBotIndex,
+  onSelectBotIndex,
+  playerState,
+  displayPosition,
+  wsConnected,
+  apiOpts,
+  onStateUpdated,
+  onRequestRefresh,
+  onLogin,
+  onOpenFilterStudio,
+}: LivePlayerConsoleProps) {
+  const [sideTab, setSideTab] = useState<SideTab>("search");
+  const [targetVcId, setTargetVcId] = useState<string>("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // Seek drag preview
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
+
+  // Queue Drag-and-Drop
+  const [dragFromPos, setDragFromPos] = useState<number | null>(null);
+  const [dragOverPos, setDragOverPos] = useState<number | null>(null);
+
+  // Search state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchSource, setSearchSource] = useState<"youtube" | "soundcloud" | "bandcamp">("youtube");
+  const [searchResults, setSearchResults] = useState<TrackItem[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [directQuery, setDirectQuery] = useState("");
+
+  // Lyrics state
+  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsTrackKey, setLyricsTrackKey] = useState<string>("");
+  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+
+  // Library state (Playlists + Favorites)
+  const [playlists, setPlaylists] = useState<PlaylistItem[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [newPlaylistVis, setNewPlaylistVis] = useState<"private" | "shared">("private");
+  const [saveCurrentQueue, setSaveCurrentQueue] = useState(true);
+
+  // Settings state
+  const [guildSettings, setGuildSettings] = useState<GuildSettingsPayload | null>(null);
+  const [canEditSettings, setCanEditSettings] = useState(false);
+
+  const selectedGuild = useMemo(
+    () => guilds.find((g) => g.id === selectedGuildId) ?? null,
+    [guilds, selectedGuildId],
+  );
+
+  const favoriteUrls = useMemo(() => new Set(favorites.map((f) => f.url)), [favorites]);
+  const isCurrentFavorited = Boolean(
+    playerState?.current && favoriteUrls.has(playerState.current.webpageUrl),
+  );
+
+  const showNotice = useCallback((kind: "ok" | "err", text: string) => {
+    setNotice({ kind, text });
+  }, []);
+
+  const postAction = useCallback(
+    async (subpath: string, body?: Record<string, unknown>, method: "POST" | "DELETE" = "POST") => {
+      if (!selectedGuildId) {
+        return;
+      }
+      setActionBusy(true);
+      setNotice(null);
+      try {
+        const sep = subpath.includes("?") ? "&" : "?";
+        const url = `${subpath}${sep}bot_index=${selectedBotIndex}`;
+        const res = await apiRequest<{ ok?: boolean; state?: PlayerStatePayload; message?: string }>(
+          url,
+          {
+            method,
+            ...(method !== "DELETE"
+              ? { body: JSON.stringify({ botIndex: selectedBotIndex, ...(body || {}) }) }
+              : {}),
+          },
+          apiOpts,
+        );
+        if (res.state) {
+          onStateUpdated(res.state);
+        } else {
+          onRequestRefresh();
+        }
+        if (res.message) {
+          showNotice("ok", res.message);
+        }
+      } catch (err) {
+        showNotice("err", err instanceof Error ? err.message : "Action failed.");
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [selectedGuildId, selectedBotIndex, apiOpts, onStateUpdated, onRequestRefresh, showNotice],
+  );
+
+  // Load favorites on sign-in
+  const loadLibrary = useCallback(async () => {
+    if (!auth?.authenticated || !selectedGuildId) {
+      return;
+    }
+    try {
+      const [plRes, favRes] = await Promise.all([
+        apiRequest<{ playlists: PlaylistItem[] }>(
+          `/guilds/${selectedGuildId}/playlists`,
+          { method: "GET" },
+          apiOpts,
+        ),
+        apiRequest<{ favorites: FavoriteItem[] }>("/favorites", { method: "GET" }, apiOpts),
+      ]);
+      setPlaylists(plRes.playlists ?? []);
+      setFavorites(favRes.favorites ?? []);
+    } catch {
+      // Ignore transient errors
+    }
+  }, [auth?.authenticated, selectedGuildId, apiOpts]);
+
+  const loadSettings = useCallback(async () => {
+    if (!auth?.authenticated || !selectedGuildId) {
+      return;
+    }
+    try {
+      const res = await apiRequest<{
+        canEdit: boolean;
+        settings: GuildSettingsPayload;
+      }>(`/guilds/${selectedGuildId}/settings`, { method: "GET" }, apiOpts);
+      setGuildSettings(res.settings);
+      setCanEditSettings(Boolean(res.canEdit));
+    } catch {
+      // Ignore transient errors
+    }
+  }, [auth?.authenticated, selectedGuildId, apiOpts]);
+
+  useEffect(() => {
+    if (!auth?.authenticated || !selectedGuildId) {
+      return;
+    }
+    let active = true;
+    Promise.all([
+      apiRequest<{ playlists: PlaylistItem[] }>(
+        `/guilds/${selectedGuildId}/playlists`,
+        { method: "GET" },
+        apiOpts,
+      ),
+      apiRequest<{ favorites: FavoriteItem[] }>("/favorites", { method: "GET" }, apiOpts),
+      apiRequest<{ canEdit: boolean; settings: GuildSettingsPayload }>(
+        `/guilds/${selectedGuildId}/settings`,
+        { method: "GET" },
+        apiOpts,
+      ),
+    ])
+      .then(([plRes, favRes, stRes]) => {
+        if (!active) {
+          return;
+        }
+        setPlaylists(plRes.playlists ?? []);
+        setFavorites(favRes.favorites ?? []);
+        setGuildSettings(stRes.settings);
+        setCanEditSettings(Boolean(stRes.canEdit));
+      })
+      .catch(() => {
+        // Ignore transient errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [auth?.authenticated, selectedGuildId, apiOpts]);
+
+  const currentTrackUrl = playerState?.current?.webpageUrl ?? "";
+  const fetchLyricsForCurrent = useCallback(async () => {
+    if (!selectedGuildId || !currentTrackUrl) {
+      setLyrics(null);
+      return;
+    }
+    setLyricsLoading(true);
+    try {
+      const res = await apiRequest<{ lyrics: LyricsPayload | null }>(
+        `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
+        { method: "GET" },
+        apiOpts,
+      );
+      setLyrics(res.lyrics);
+      setLyricsTrackKey(currentTrackUrl);
+    } catch {
+      setLyrics(null);
+    } finally {
+      setLyricsLoading(false);
+    }
+  }, [selectedGuildId, selectedBotIndex, currentTrackUrl, apiOpts]);
+
+  useEffect(() => {
+    if (sideTab !== "lyrics" || !selectedGuildId || !currentTrackUrl || currentTrackUrl === lyricsTrackKey) {
+      return;
+    }
+    let active = true;
+    apiRequest<{ lyrics: LyricsPayload | null }>(
+      `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
+      { method: "GET" },
+      apiOpts,
+    )
+      .then((res) => {
+        if (active) {
+          setLyrics(res.lyrics);
+          setLyricsTrackKey(currentTrackUrl);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setLyrics(null);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [sideTab, selectedGuildId, selectedBotIndex, currentTrackUrl, lyricsTrackKey, apiOpts]);
+
+  // Active lyric index calculation
+  const activeLyricIndex = useMemo(() => {
+    const lines = lyrics?.syncedLines ?? [];
+    if (!lines.length) {
+      return -1;
+    }
+    let idx = -1;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].time <= displayPosition + 0.35) {
+        idx = i;
+      } else {
+        break;
+      }
+    }
+    return idx;
+  }, [lyrics, displayPosition]);
+
+  useEffect(() => {
+    if (sideTab === "lyrics" && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [activeLyricIndex, sideTab]);
+
+  // Search handler
+  const handleSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedGuildId || !searchQuery.trim()) {
+      return;
+    }
+    setSearching(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ results: TrackItem[] }>(
+        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=${searchSource}`,
+        { method: "GET" },
+        apiOpts,
+      );
+      setSearchResults(res.results ?? []);
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Search failed.");
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handlePlayQuery = async (queryText: string, playNext = false) => {
+    if (!selectedGuildId || !queryText.trim()) {
+      return;
+    }
+    await postAction(`/guilds/${selectedGuildId}/play`, {
+      query: queryText.trim(),
+      playNext,
+      ...(targetVcId ? { voiceChannelId: targetVcId } : {}),
+    });
+    setDirectQuery("");
+  };
+
+  const handleDropReorder = async (targetPos: number) => {
+    if (!selectedGuildId || dragFromPos == null || dragFromPos === targetPos) {
+      setDragFromPos(null);
+      setDragOverPos(null);
+      return;
+    }
+    const from = dragFromPos;
+    setDragFromPos(null);
+    setDragOverPos(null);
+    await postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
+      fromPos: from,
+      toPos: targetPos,
+    });
+  };
+
+  const handleToggleFavorite = async () => {
+    if (!playerState?.current) {
+      return;
+    }
+    const cur = playerState.current;
+    try {
+      const res = await apiRequest<{ favorited: boolean }>(
+        "/favorites/toggle",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            guildId: selectedGuildId,
+            botIndex: selectedBotIndex,
+            url: cur.webpageUrl,
+            title: cur.title,
+            artist: cur.artist,
+            provider: cur.provider,
+            duration: cur.duration,
+            thumbnailUrl: cur.thumbnailUrl,
+          }),
+        },
+        apiOpts,
+      );
+      await loadLibrary();
+      showNotice(
+        "ok",
+        res.favorited ? `Saved '${cur.title}' to favorites.` : `Removed '${cur.title}' from favorites.`,
+      );
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not toggle favorite.");
+    }
+  };
+
+  const handleCreatePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedGuildId || !newPlaylistName.trim()) {
+      return;
+    }
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        `/guilds/${selectedGuildId}/playlists`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: newPlaylistName.trim(),
+            visibility: newPlaylistVis,
+            fromQueue: saveCurrentQueue,
+            botIndex: selectedBotIndex,
+          }),
+        },
+        apiOpts,
+      );
+      setNewPlaylistName("");
+      await loadLibrary();
+      showNotice("ok", "Playlist created.");
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not create playlist.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedGuildId || !guildSettings) {
+      return;
+    }
+    setActionBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ settings: GuildSettingsPayload }>(
+        `/guilds/${selectedGuildId}/settings`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(guildSettings),
+        },
+        apiOpts,
+      );
+      setGuildSettings(res.settings);
+      showNotice("ok", "Server settings updated.");
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not save settings.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // Unauthenticated gate
+  if (authLoading) {
+    return (
+      <div className="rounded-lg border border-white/10 bg-[#121722] p-8 text-center text-sm text-slate-400">
+        Checking Discord session...
+      </div>
+    );
+  }
+
+  if (!auth?.authenticated) {
+    return (
+      <div className="space-y-6">
+        <div className="rounded-lg border border-white/10 bg-[#121722] p-6 sm:p-8 flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="space-y-2 max-w-2xl">
+            <h2 className="text-xl font-semibold tracking-tight text-slate-100">
+              Live Web Player &amp; Orchestra Control
+            </h2>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              Sign in with your Discord account to control active voice channels in real time,
+              drag-and-drop reorder queues, adjust 10-band FFmpeg DSP filters, manage server
+              playlists, and follow LRCLIB synced lyrics.
+            </p>
+            {!auth?.oauthConfigured && (
+              <p className="text-xs text-amber-300 pt-1">
+                OAuth2 is not configured yet on the bot API. Set{" "}
+                <code className="font-mono">SZECKBOT_API_ENABLED=true</code>,{" "}
+                <code className="font-mono">DISCORD_CLIENT_ID</code>, and{" "}
+                <code className="font-mono">DISCORD_CLIENT_SECRET</code> in{" "}
+                <code className="font-mono">.env</code> and start the Python bot.
+              </p>
+            )}
+          </div>
+          <div className="shrink-0">
+            <button
+              type="button"
+              disabled={!auth?.oauthConfigured}
+              onClick={onLogin}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 transition-colors cursor-pointer"
+            >
+              Sign in with Discord
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3">
+          <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-1.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
+              Multi-Bot Orchestra
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Switch between Primary and Worker bots serving separate voice channels in the same
+              Discord server simultaneously.
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-1.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
+              RBAC Parity
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Permissions mirror Discord exactly: listeners can queue and vote-skip, requesters
+              manage their tracks, and DJs/Admins run full transport &amp; settings.
+            </p>
+          </div>
+          <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-1.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Open Architecture
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Real-time WebSocket updates backed directly by the Python{" "}
+              <code className="font-mono text-slate-200">aiohttp</code> server and SQLite WAL
+              persistence — zero paywalls.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (guilds.length === 0) {
+    return (
+      <div className="rounded-lg border border-white/10 bg-[#121722] p-8 text-center space-y-2">
+        <p className="text-sm font-semibold text-slate-100">No shared Discord servers found</p>
+        <p className="text-xs text-slate-400 max-w-md mx-auto">
+          Make sure Szeckbot is invited to at least one server where you are a member, then refresh.
+        </p>
+      </div>
+    );
+  }
+
+  const current = playerState?.current ?? null;
+  const duration = current?.duration ?? 0;
+  const effectivePos = scrubPos ?? displayPosition;
+  const canControl = Boolean(playerState?.permissions.canControl);
+  const isPlaying = playerState?.state === "playing";
+  const isPaused = playerState?.state === "paused";
+  const isActive = isPlaying || isPaused;
+
+  return (
+    <div className="space-y-5">
+      {/* Server, Voice Target & Orchestra Switcher */}
+      <div className="rounded-lg border border-white/10 bg-[#121722] p-4 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="guild-select"
+              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            >
+              Server
+            </label>
+            <select
+              id="guild-select"
+              value={selectedGuildId ?? ""}
+              onChange={(e) => onSelectGuild(e.target.value)}
+              className="h-10 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-100 focus:border-indigo-400 focus:outline-none"
+            >
+              {guilds.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.role.toUpperCase()}
+                  {g.activePlayers > 0 ? ` · ${g.activePlayers} active` : ""})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {selectedGuild && selectedGuild.voiceChannels.length > 0 && (
+            <div className="space-y-1">
+              <label
+                htmlFor="vc-select"
+                className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+              >
+                Target Voice Channel
+              </label>
+              <select
+                id="vc-select"
+                value={targetVcId}
+                onChange={(e) => setTargetVcId(e.target.value)}
+                className="h-10 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-200 focus:border-indigo-400 focus:outline-none"
+              >
+                <option value="">Auto (Follow your current VC)</option>
+                {selectedGuild.voiceChannels.map((vc) => (
+                  <option key={vc.id} value={vc.id}>
+                    {vc.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        {/* Orchestra Instance Switcher */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            <span>Orchestra Instance</span>
+            <span className="font-mono text-[11px] text-slate-400">
+              {wsConnected ? "LIVE WS" : "POLLING"} · {playerState?.permissions.role.toUpperCase() ?? "LISTENER"}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(playerState?.orchestra ?? [{ botIndex: 0, role: "primary", name: "Primary Bot", status: "ready", ready: true, voiceChannelId: null, activePlayers: 0 }]).map(
+              (bot) => {
+                const selected = selectedBotIndex === bot.botIndex;
+                return (
+                  <button
+                    key={bot.botIndex}
+                    type="button"
+                    onClick={() => onSelectBotIndex(bot.botIndex)}
+                    className={`inline-flex h-10 items-center gap-2 rounded-md border px-3 text-xs font-medium transition-colors cursor-pointer ${
+                      selected
+                        ? "border-indigo-400/70 bg-indigo-500/20 text-indigo-100"
+                        : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10"
+                    }`}
+                  >
+                    <Bot className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>{bot.botIndex === 0 ? "Primary" : `Bot #${bot.botIndex + 1}`}</span>
+                    {bot.voiceChannelId && (
+                      <span className="font-mono text-[10px] text-emerald-400">IN VC</span>
+                    )}
+                  </button>
+                );
+              },
+            )}
+          </div>
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          className={`rounded-md border px-3.5 py-2.5 text-xs ${
+            notice.kind === "ok"
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+          }`}
+        >
+          {notice.text}
+        </div>
+      )}
+
+      {/* Main Split: Left (Player + Queue) / Right (Studio Tabs) */}
+      <div className="grid gap-5 lg:grid-cols-12">
+        <div className="space-y-5 lg:col-span-7">
+          {/* Now Playing Console */}
+          <div className="rounded-lg border border-white/10 bg-[#121722] p-5 space-y-5">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-md border border-white/10 bg-[#0D111A] flex items-center justify-center">
+                {current?.thumbnailUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={current.thumbnailUrl}
+                    alt={current.title}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <Disc3
+                    className={`h-10 w-10 text-slate-600 ${isPlaying ? "animate-spin" : ""}`}
+                    style={isPlaying ? { animationDuration: "6s" } : undefined}
+                  />
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="truncate text-base font-semibold text-slate-100">
+                      {current ? current.title : "Nothing Playing"}
+                    </h3>
+                    <p className="truncate text-sm text-slate-400">
+                      {current
+                        ? current.artist
+                        : "Queue a track from Search, URL, or Favorites to begin."}
+                    </p>
+                  </div>
+                  {current && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleFavorite()}
+                      aria-label="Toggle favorite"
+                      className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] hover:bg-white/10 cursor-pointer ${
+                        isCurrentFavorited ? "text-rose-400" : "text-slate-400"
+                      }`}
+                    >
+                      <Heart
+                        className={`h-4 w-4 ${isCurrentFavorited ? "fill-rose-400" : ""}`}
+                      />
+                    </button>
+                  )}
+                </div>
+
+                {current && (
+                  <p className="font-mono text-[11px] text-slate-400 truncate">
+                    {current.provider.toUpperCase()} ·{" "}
+                    {current.isLive ? "LIVE STREAM" : formatDuration(current.duration)} · req.{" "}
+                    {current.requesterName || "Unknown"}
+                  </p>
+                )}
+
+                {playerState?.voiceChannel && (
+                  <p className="font-mono text-[11px] text-emerald-400 flex items-center gap-1.5">
+                    <Users className="h-3.5 w-3.5" />
+                    {playerState.voiceChannel.name} ({playerState.voiceChannel.members.length}{" "}
+                    listeners)
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Seek Timeline */}
+            <div className="space-y-1.5">
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, duration)}
+                step={1}
+                disabled={!current || !duration || current.isLive || !canControl}
+                value={duration ? Math.min(duration, Math.floor(effectivePos)) : 0}
+                onChange={(e) => setScrubPos(Number(e.target.value))}
+                onMouseUp={() => {
+                  if (scrubPos != null && selectedGuildId) {
+                    const target = scrubPos;
+                    setScrubPos(null);
+                    void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+                      seconds: target,
+                    });
+                  }
+                }}
+                onTouchEnd={() => {
+                  if (scrubPos != null && selectedGuildId) {
+                    const target = scrubPos;
+                    setScrubPos(null);
+                    void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+                      seconds: target,
+                    });
+                  }
+                }}
+                aria-label="Track seek bar"
+                className="w-full cursor-pointer disabled:opacity-45"
+              />
+              <div className="flex justify-between font-mono text-[11px] text-slate-400 tabular-nums">
+                <span>{formatDuration(effectivePos)}</span>
+                <span>{current?.isLive ? "LIVE" : formatDuration(duration)}</span>
+              </div>
+            </div>
+
+            {/* Transport + Volume Row */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!canControl || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/player/previous`)
+                  }
+                  aria-label="Previous track"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <SkipBack className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!isActive || !canControl || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(
+                      `/guilds/${selectedGuildId}/player/${isPlaying ? "pause" : "resume"}`,
+                    )
+                  }
+                  aria-label={isPlaying ? "Pause" : "Resume"}
+                  className="inline-flex h-10 w-11 items-center justify-center rounded-md bg-indigo-500 text-white hover:bg-indigo-400 disabled:opacity-40 cursor-pointer"
+                >
+                  {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!current || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/player/skip`)
+                  }
+                  className="inline-flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <SkipForward className="h-4 w-4" />
+                  <span>
+                    {canControl
+                      ? "Skip"
+                      : `Vote (${playerState?.voteSkips.count ?? 0}/${playerState?.voteSkips.threshold ?? 1})`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!isActive || !canControl || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/player/stop`)
+                  }
+                  aria-label="Stop playback"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-slate-300 hover:text-rose-300 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canControl || actionBusy}
+                  onClick={() => {
+                    if (!selectedGuildId || !playerState) {
+                      return;
+                    }
+                    const nextLoop =
+                      playerState.loopMode === "off"
+                        ? "track"
+                        : playerState.loopMode === "track"
+                          ? "queue"
+                          : "off";
+                    void postAction(`/guilds/${selectedGuildId}/player/loop`, {
+                      mode: nextLoop,
+                    });
+                  }}
+                  title={`Loop mode: ${playerState?.loopMode ?? "off"}`}
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer ${
+                    playerState?.loopMode !== "off"
+                      ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
+                      : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10"
+                  }`}
+                >
+                  {playerState?.loopMode === "track" ? (
+                    <Repeat1 className="h-3.5 w-3.5" />
+                  ) : (
+                    <Repeat className="h-3.5 w-3.5" />
+                  )}
+                  <span className="capitalize">{playerState?.loopMode ?? "off"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canControl || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    playerState &&
+                    void postAction(`/guilds/${selectedGuildId}/player/autoplay`, {
+                      enabled: !playerState.autoplay,
+                    })
+                  }
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium disabled:opacity-40 cursor-pointer ${
+                    playerState?.autoplay
+                      ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                      : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Autoplay
+                </button>
+              </div>
+
+              {/* Volume */}
+              <div className="flex items-center gap-2 min-w-[155px]">
+                {(playerState?.volume ?? 80) === 0 ? (
+                  <VolumeX className="h-4 w-4 text-slate-500" />
+                ) : (
+                  <Volume2 className="h-4 w-4 text-slate-400" />
+                )}
+                <input
+                  type="range"
+                  min={0}
+                  max={200}
+                  step={5}
+                  disabled={!canControl || actionBusy}
+                  value={playerState?.volume ?? 80}
+                  onChange={(e) => {
+                    const vol = Number(e.target.value);
+                    if (selectedGuildId) {
+                      void postAction(`/guilds/${selectedGuildId}/player/volume`, {
+                        volume: vol,
+                      });
+                    }
+                  }}
+                  aria-label="Voice volume"
+                  className="w-24 cursor-pointer disabled:opacity-45"
+                />
+                <span className="font-mono text-xs text-slate-300 tabular-nums w-10 text-right">
+                  {playerState?.volume ?? 80}%
+                </span>
+              </div>
+            </div>
+
+            {/* Quick Filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3.5">
+              <div className="flex items-center gap-2 text-xs text-slate-400">
+                <Sliders className="h-3.5 w-3.5 text-indigo-400" />
+                <span>Active Filter:</span>
+                <span className="font-mono text-slate-200">
+                  {playerState?.filterProfile.label ?? "Off (Flat)"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  aria-label="Quick audio filter"
+                  disabled={!canControl || actionBusy}
+                  value={
+                    BUILTIN_PRESETS.some((p) => p.key === playerState?.filterProfile.key)
+                      ? playerState?.filterProfile.key
+                      : ""
+                  }
+                  onChange={(e) => {
+                    if (e.target.value && selectedGuildId) {
+                      void postAction(`/guilds/${selectedGuildId}/player/filter`, {
+                        preset: e.target.value,
+                      });
+                    }
+                  }}
+                  className="h-9 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 disabled:opacity-45"
+                >
+                  <option value="" disabled>
+                    Quick Preset...
+                  </option>
+                  {BUILTIN_PRESETS.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={onOpenFilterStudio}
+                  className="h-9 rounded-md border border-white/10 bg-white/5 px-3 text-xs font-medium text-indigo-300 hover:bg-white/10 cursor-pointer"
+                >
+                  Open 10-Band EQ
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Queue with Drag-and-Drop Reorder */}
+          <div className="rounded-lg border border-white/10 bg-[#121722] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ListMusic className="h-4 w-4 text-indigo-400" />
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Up Next ({playerState?.queueLength ?? 0})
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!canControl || !(playerState?.queueLength ?? 0) || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/queue/shuffle`, { smart: false })
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <Shuffle className="h-3.5 w-3.5" />
+                  Shuffle
+                </button>
+                <button
+                  type="button"
+                  disabled={!canControl || !(playerState?.queueLength ?? 0) || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/queue/shuffle`, { smart: true })
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+                  Smart
+                </button>
+                <button
+                  type="button"
+                  disabled={!canControl || !(playerState?.queueLength ?? 0) || actionBusy}
+                  onClick={() =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/queue/clear`)
+                  }
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 hover:text-rose-300 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            {!playerState?.queue.length ? (
+              <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-6 text-center text-xs text-slate-500">
+                Queue is empty. Search or paste a track URL on the right to queue music.
+              </div>
+            ) : (
+              <ul className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                {playerState.queue.map((item) => {
+                  const isDragged = dragFromPos === item.position;
+                  const isTarget = dragOverPos === item.position && dragFromPos !== item.position;
+                  const canRemove =
+                    Boolean(playerState.permissions.isDj) ||
+                    item.requesterId === auth.user?.id;
+                  return (
+                    <li
+                      key={`${item.trackId}-${item.position}`}
+                      draggable={canControl}
+                      onDragStart={() => setDragFromPos(item.position)}
+                      onDragOver={(e) => {
+                        if (canControl) {
+                          e.preventDefault();
+                          setDragOverPos(item.position);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverPos === item.position) {
+                          setDragOverPos(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        void handleDropReorder(item.position);
+                      }}
+                      onDragEnd={() => {
+                        setDragFromPos(null);
+                        setDragOverPos(null);
+                      }}
+                      className={`flex items-center gap-2.5 rounded-md border px-3 py-2 text-xs transition-colors ${
+                        isTarget
+                          ? "border-indigo-400 bg-indigo-500/15"
+                          : isDragged
+                            ? "border-white/20 bg-white/5 opacity-60"
+                            : "border-white/5 bg-[#0D111A]"
+                      }`}
+                    >
+                      {canControl && (
+                        <span
+                          className="cursor-grab text-slate-500 hover:text-slate-300"
+                          title="Drag to reorder"
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </span>
+                      )}
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums w-6">
+                        #{item.position}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-slate-200">{item.title}</div>
+                        <div className="truncate font-mono text-[11px] text-slate-500">
+                          {item.artist} · {formatDuration(item.duration)} · {item.requesterName}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canControl && item.position > 1 && (
+                          <button
+                            type="button"
+                            aria-label="Move up"
+                            onClick={() =>
+                              selectedGuildId &&
+                              void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
+                                fromPos: item.position,
+                                toPos: item.position - 1,
+                              })
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-slate-100 hover:bg-white/10 cursor-pointer"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {canControl && item.position < playerState.queue.length && (
+                          <button
+                            type="button"
+                            aria-label="Move down"
+                            onClick={() =>
+                              selectedGuildId &&
+                              void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
+                                fromPos: item.position,
+                                toPos: item.position + 1,
+                              })
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-slate-100 hover:bg-white/10 cursor-pointer"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {canRemove && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${item.title}`}
+                            onClick={() =>
+                              selectedGuildId &&
+                              void postAction(
+                                `/guilds/${selectedGuildId}/queue/${item.position}`,
+                                undefined,
+                                "DELETE",
+                              )
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-rose-400 hover:bg-white/10 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        {/* Right Side Panel: Search, Lyrics, Library, Settings */}
+        <div className="lg:col-span-5">
+          <div className="rounded-lg border border-white/10 bg-[#121722] overflow-hidden">
+            <div className="flex border-b border-white/10 overflow-x-auto">
+              {(
+                [
+                  { id: "search", label: "Search & Add", icon: Search },
+                  { id: "lyrics", label: "Lyrics", icon: Mic2 },
+                  { id: "library", label: "Playlists", icon: ListMusic },
+                  { id: "settings", label: "Settings", icon: Settings },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = sideTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSideTab(tab.id)}
+                    className={`flex flex-1 min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                      active
+                        ? "border-indigo-400 bg-white/[0.03] text-indigo-200"
+                        : "border-transparent text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="p-4 space-y-4">
+              {/* TAB: SEARCH & ADD */}
+              {sideTab === "search" && (
+                <div className="space-y-4">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handlePlayQuery(directQuery, false);
+                    }}
+                    className="space-y-2"
+                  >
+                    <label
+                      htmlFor="direct-play-input"
+                      className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+                    >
+                      Quick Play (Song Title, YouTube, Spotify, SoundCloud, Radio URL)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="direct-play-input"
+                        type="text"
+                        value={directQuery}
+                        onChange={(e) => setDirectQuery(e.target.value)}
+                        placeholder="Paste link or song query..."
+                        className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={actionBusy || !directQuery.trim()}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-md bg-indigo-500 px-3.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Queue
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="border-t border-white/10 pt-4 space-y-3">
+                    <form onSubmit={(e) => void handleSearch(e)} className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                          Search Catalog
+                        </span>
+                        <select
+                          aria-label="Search source"
+                          value={searchSource}
+                          onChange={(e) =>
+                            setSearchSource(
+                              e.target.value as "youtube" | "soundcloud" | "bandcamp",
+                            )
+                          }
+                          className="h-7 rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300"
+                        >
+                          <option value="youtube">YouTube</option>
+                          <option value="soundcloud">SoundCloud</option>
+                          <option value="bandcamp">Bandcamp</option>
+                        </select>
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Search tracks..."
+                          className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={searching || !searchQuery.trim()}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3.5 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
+                        >
+                          <Search className="h-3.5 w-3.5" />
+                          {searching ? "..." : "Find"}
+                        </button>
+                      </div>
+                    </form>
+
+                    {searchResults.length > 0 && (
+                      <ul className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
+                        {searchResults.map((track, idx) => (
+                          <li
+                            key={`${track.trackId}-${idx}`}
+                            className="flex items-center justify-between gap-2 rounded-md border border-white/5 bg-[#0D111A] p-2.5 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-slate-200">
+                                {track.title}
+                              </div>
+                              <div className="truncate font-mono text-[11px] text-slate-500">
+                                {track.artist} · {formatDuration(track.duration)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => void handlePlayQuery(track.webpageUrl, false)}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 cursor-pointer"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Add
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: SYNCED LYRICS */}
+              {sideTab === "lyrics" && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-200 truncate">
+                      {lyrics
+                        ? `${lyrics.title} — ${lyrics.artist}`
+                        : current
+                          ? current.title
+                          : "No Track Active"}
+                    </span>
+                    {current && (
+                      <button
+                        type="button"
+                        onClick={() => void fetchLyricsForCurrent()}
+                        className="text-xs text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                      >
+                        Refresh
+                      </button>
+                    )}
+                  </div>
+
+                  {lyricsLoading ? (
+                    <p className="py-8 text-center text-xs text-slate-400">
+                      Fetching lyrics from LRCLIB...
+                    </p>
+                  ) : !lyrics ? (
+                    <p className="py-8 text-center text-xs text-slate-500">
+                      {current
+                        ? "No lyrics found for this track."
+                        : "Start playing a track to follow synced lyrics."}
+                    </p>
+                  ) : lyrics.syncedLines.length > 0 ? (
+                    <div className="max-h-[420px] overflow-y-auto space-y-1 rounded-md border border-white/5 bg-[#0D111A] p-3">
+                      {lyrics.syncedLines.map((line, idx) => {
+                        const isCurrent = idx === activeLyricIndex;
+                        return (
+                          <button
+                            key={`${line.time}-${idx}`}
+                            ref={isCurrent ? activeLyricRef : null}
+                            type="button"
+                            disabled={!canControl}
+                            onClick={() =>
+                              selectedGuildId &&
+                              canControl &&
+                              void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+                                seconds: Math.floor(line.time),
+                              })
+                            }
+                            className={`w-full text-left rounded px-2.5 py-1.5 text-xs transition-colors flex items-start gap-2.5 ${
+                              isCurrent
+                                ? "bg-indigo-500/20 text-indigo-100 font-semibold"
+                                : idx < activeLyricIndex
+                                  ? "text-slate-500"
+                                  : "text-slate-300 hover:bg-white/5"
+                            } ${canControl ? "cursor-pointer" : "cursor-default"}`}
+                          >
+                            <span className="font-mono text-[10px] text-slate-500 tabular-nums pt-0.5 shrink-0">
+                              {formatDuration(line.time)}
+                            </span>
+                            <span>{line.text || "♪"}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <pre className="max-h-[420px] overflow-y-auto whitespace-pre-wrap rounded-md border border-white/5 bg-[#0D111A] p-3 text-xs leading-relaxed text-slate-300">
+                      {lyrics.plainLyrics}
+                    </pre>
+                  )}
+                </div>
+              )}
+
+              {/* TAB: PLAYLISTS & FAVORITES */}
+              {sideTab === "library" && (
+                <div className="space-y-4">
+                  <form onSubmit={(e) => void handleCreatePlaylist(e)} className="space-y-2">
+                    <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      Save Playlist
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newPlaylistName}
+                        onChange={(e) => setNewPlaylistName(e.target.value)}
+                        maxLength={60}
+                        placeholder="Playlist name..."
+                        className="h-9 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                      />
+                      <select
+                        aria-label="Playlist visibility"
+                        value={newPlaylistVis}
+                        onChange={(e) =>
+                          setNewPlaylistVis(e.target.value === "shared" ? "shared" : "private")
+                        }
+                        className="h-9 rounded-md border border-white/10 bg-[#0D111A] px-2 text-xs text-slate-200"
+                      >
+                        <option value="private">Private</option>
+                        <option value="shared">Shared</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={actionBusy || !newPlaylistName.trim()}
+                        className="h-9 rounded-md bg-indigo-500 px-3 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={saveCurrentQueue}
+                        onChange={(e) => setSaveCurrentQueue(e.target.checked)}
+                      />
+                      Include current track &amp; queue
+                    </label>
+                  </form>
+
+                  <div className="border-t border-white/10 pt-3 space-y-2">
+                    <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      Server Playlists ({playlists.length})
+                    </div>
+                    {playlists.length === 0 ? (
+                      <p className="text-xs text-slate-500">No playlists yet.</p>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-44 overflow-y-auto">
+                        {playlists.map((pl) => (
+                          <li
+                            key={pl.id}
+                            className="flex items-center justify-between gap-2 rounded-md border border-white/5 bg-[#0D111A] px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-slate-200">{pl.name}</div>
+                              <div className="font-mono text-[11px] text-slate-500">
+                                {pl.itemCount} tracks · {pl.visibility}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={actionBusy || pl.itemCount === 0}
+                                onClick={() =>
+                                  selectedGuildId &&
+                                  void postAction(
+                                    `/guilds/${selectedGuildId}/playlists/${encodeURIComponent(pl.name)}/play`,
+                                    targetVcId ? { voiceChannelId: targetVcId } : undefined,
+                                  )
+                                }
+                                className="h-8 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                              >
+                                Play
+                              </button>
+                              {pl.isOwner && (
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() =>
+                                    selectedGuildId &&
+                                    void apiRequest(
+                                      `/guilds/${selectedGuildId}/playlists/${encodeURIComponent(pl.name)}`,
+                                      { method: "DELETE" },
+                                      apiOpts,
+                                    ).then(() => loadLibrary())
+                                  }
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  <div className="border-t border-white/10 pt-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                        Your Favorites ({favorites.length})
+                      </span>
+                      {favorites.length > 0 && selectedGuildId && (
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            void postAction(
+                              `/guilds/${selectedGuildId}/favorites/play`,
+                              targetVcId ? { voiceChannelId: targetVcId } : undefined,
+                            )
+                          }
+                          className="text-xs text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                        >
+                          Queue All
+                        </button>
+                      )}
+                    </div>
+                    {favorites.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        Click the heart icon on any track to save favorites.
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-44 overflow-y-auto">
+                        {favorites.map((fav) => (
+                          <li
+                            key={fav.url}
+                            className="flex items-center justify-between gap-2 rounded-md border border-white/5 bg-[#0D111A] px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-slate-200">{fav.title}</div>
+                              <div className="truncate font-mono text-[11px] text-slate-500">
+                                {fav.artist} · {formatDuration(fav.duration)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={actionBusy}
+                              onClick={() => void handlePlayQuery(fav.url, false)}
+                              className="h-8 shrink-0 rounded border border-white/10 bg-white/5 px-2.5 text-[11px] text-slate-200 hover:bg-white/10 cursor-pointer"
+                            >
+                              Queue
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: GUILD SETTINGS */}
+              {sideTab === "settings" && (
+                <div className="space-y-3">
+                  {!guildSettings ? (
+                    <p className="py-6 text-center text-xs text-slate-400">
+                      Loading server settings...
+                    </p>
+                  ) : (
+                    <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-3 text-xs">
+                      {!canEditSettings && (
+                        <div className="flex items-center gap-2 rounded-md border border-white/10 bg-[#0D111A] px-3 py-2 text-slate-400">
+                          <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                          <span>
+                            Read-only: Manage Server or Administrator permission required to edit.
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Default Vol (%)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={200}
+                            disabled={!canEditSettings}
+                            value={guildSettings.defaultVolume}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                defaultVolume: Number(e.target.value),
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Crossfade (0-8s)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={8}
+                            disabled={!canEditSettings}
+                            value={guildSettings.crossfadeSeconds}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                crossfadeSeconds: Number(e.target.value),
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Max Queue</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1000}
+                            disabled={!canEditSettings}
+                            value={guildSettings.maxQueueSize}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                maxQueueSize: Number(e.target.value),
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Autoplay Mode</span>
+                          <select
+                            disabled={!canEditSettings}
+                            value={guildSettings.autoplayMode}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                autoplayMode: e.target.value as "balanced" | "discovery" | "artist",
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2 text-slate-100"
+                          >
+                            <option value="balanced">Balanced</option>
+                            <option value="discovery">Discovery</option>
+                            <option value="artist">Artist Focus</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Bot Language</span>
+                          <select
+                            disabled={!canEditSettings}
+                            value={guildSettings.locale ?? "en"}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                locale: e.target.value,
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2 text-slate-100"
+                          >
+                            <option value="en">English (en)</option>
+                            <option value="es">Español (es)</option>
+                            <option value="pt-BR">Português (pt-BR)</option>
+                            <option value="fr">Français (fr)</option>
+                            <option value="de">Deutsch (de)</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Audit Channel ID</span>
+                          <input
+                            type="text"
+                            disabled={!canEditSettings}
+                            placeholder="Optional channel ID"
+                            value={guildSettings.auditChannelId ?? ""}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                auditChannelId: e.target.value,
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
+                          />
+                        </label>
+                        <label className="space-y-1 col-span-2">
+                          <span className="text-slate-400">Allowed Text Channel IDs</span>
+                          <input
+                            type="text"
+                            disabled={!canEditSettings}
+                            placeholder="Comma-separated IDs (empty = all)"
+                            value={guildSettings.allowedTextChannelIds ?? ""}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                allowedTextChannelIds: e.target.value,
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Allowed Sources</span>
+                          <input
+                            type="text"
+                            disabled={!canEditSettings}
+                            placeholder="All if blank (e.g. youtube,radio)"
+                            value={guildSettings.enabledSources ?? ""}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                enabledSources: e.target.value,
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-slate-400">Blocked Sources</span>
+                          <input
+                            type="text"
+                            disabled={!canEditSettings}
+                            placeholder="e.g. twitch,direct"
+                            value={guildSettings.disabledSources ?? ""}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                disabledSources: e.target.value,
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
+                          />
+                        </label>
+                        <label className="space-y-1 col-span-2">
+                          <span className="text-slate-400">Blocked Words / Phrases</span>
+                          <input
+                            type="text"
+                            disabled={!canEditSettings}
+                            placeholder="Comma-separated blocked terms"
+                            value={(guildSettings.blockedWords ?? []).join(", ")}
+                            onChange={(e) =>
+                              setGuildSettings({
+                                ...guildSettings,
+                                blockedWords: e.target.value
+                                  .split(",")
+                                  .map((w) => w.trim())
+                                  .filter(Boolean),
+                              })
+                            }
+                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 text-slate-100 placeholder:text-slate-600"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        {(
+                          [
+                            ["stay24_7", "24/7 Mode"],
+                            ["fairQueue", "Fair Queue"],
+                            ["loudnorm", "EBU R128 Loudnorm"],
+                            ["sponsorblock", "SponsorBlock"],
+                            ["autoplayDefault", "Autoplay Default"],
+                            ["djOnlyQueue", "DJ-Only Queue"],
+                            ["soundboardEnabled", "Soundboard"],
+                          ] as const
+                        ).map(([field, label]) => (
+                          <label
+                            key={field}
+                            className="flex items-center justify-between rounded border border-white/10 bg-[#0D111A] px-2.5 py-2 text-slate-300 cursor-pointer"
+                          >
+                            <span>{label}</span>
+                            <input
+                              type="checkbox"
+                              disabled={!canEditSettings}
+                              checked={Boolean(guildSettings[field] ?? (field === "soundboardEnabled"))}
+                              onChange={(e) =>
+                                setGuildSettings({
+                                  ...guildSettings,
+                                  [field]: e.target.checked,
+                                })
+                              }
+                            />
+                          </label>
+                        ))}
+                      </div>
+
+                      {canEditSettings && (
+                        <button
+                          type="submit"
+                          disabled={actionBusy}
+                          className="h-10 w-full rounded-md bg-indigo-500 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
+                        >
+                          {actionBusy ? "Saving..." : "Save Server Settings"}
+                        </button>
+                      )}
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

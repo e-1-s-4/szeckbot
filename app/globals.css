@@ -13,6 +13,10 @@
   border-color: rgba(255, 255, 255, 0.08);
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 input[type="range"] {
   accent-color: #6366f1;
 }

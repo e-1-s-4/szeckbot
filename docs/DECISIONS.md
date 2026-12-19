@@ -4,42 +4,40 @@
 - **Decision:** Target Python 3.12 as the primary runtime (`requires-python = ">=3.12,<3.14"`, `python:3.12-slim` in `Dockerfile`).
 - **Rationale:**
   - `discord.py[voice]` native extensions (`davey` for DAVE E2EE and `PyNaCl` for voice packet encryption) ship prebuilt wheels reliably for Python 3.12 and 3.13.
-  - Unpinned `python:3-slim` tracks Python 3.14/3.15+, where native wheels (`davey`, `PyNaCl`, `aiohttp`) frequently lack binary distributions or hit C-API/PEP breaks.
-  - Python 3.12 also keeps standard-library `audioop` intact (while 3.13 compatibility is preserved via `audioop-lts` conditional dependency if deployed on 3.13).
+  - Python 3.12 keeps standard-library `audioop` intact (`audioop-lts` conditional dependency covers 3.13).
 
 ## 2. Discord Voice Stack: In-Process `discord.py >= 2.7.1` + `davey >= 0.1.2` + `pynacl >= 1.6.2`
-- **Decision:** Use in-process `discord.py >= 2.7.1` with explicit `davey >= 0.1.2` and `pynacl >= 1.6.2` instead of an external Lavalink server or the `discord.py[voice]` extra alone (which caps `PyNaCl<1.6` on vulnerable `1.5.0`).
+- **Decision:** Use in-process `discord.py >= 2.7.1` with explicit `davey >= 0.1.2` and `pynacl >= 1.6.2` instead of external Lavalink/Java or Node.js voice stacks.
 - **Rationale:**
-  - `discord.py >= 2.7.1` natively integrates `davey` (Discord's required DAVE end-to-end encryption protocol for voice gateways) and `PyNaCl` (`Aead`, `SecretBox`, `utils.random`) without requiring a separate JVM container (`Lavalink >= 4.2.0`) or external plugin maintenance.
-  - Pinning `pynacl >= 1.6.2` directly resolves `PYSEC-2026-1448` and `PYSEC-2026-3002` found by `pip-audit` in `1.5.0` while remaining API-compatible with `discord.voice_client`.
-  - Keeps deployment single-container (`szeckbot` + SQLite volume) with minimal memory footprint and full control over FFmpeg filtergraphs (`bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `loudnorm`, 10-band EQ, DSP compression/reverb/stereo width) and timestamp-accurate seeking/pausing.
-  - If future scale exceeds ~500 concurrent voice players on a single process, the `GuildPlayer` / `AudioProvider` boundary allows swapping in a distributed Lavalink backend without rewriting slash commands or DB repositories.
+  - `discord.py >= 2.7.1` natively integrates `davey` (Discord's required DAVE E2EE protocol) and `PyNaCl >= 1.6.2` (fixing `PYSEC-2026-1448` and `PYSEC-2026-3002` in `1.5.0`) without a separate JVM server.
+  - Direct FFmpeg PCM control enables seek/pause-safe filtergraphs, crossfade fade-ins, stream expiry recovery, and zero-dependency synth soundboard cues.
 
-## 3. Media Extraction & JS Runtime: `yt-dlp[default]` + `Deno >= 2.3.0`
-- **Decision:** Depend on `yt-dlp[default]` (including `yt-dlp-ejs`) and require `deno >= 2.3.0` on `PATH` (bundled in `Dockerfile`).
+## 3. Embedded Web/Activity Backend: `aiohttp.web` Over FastAPI
+- **Decision:** Use `aiohttp.web` (already a transitive dependency of `discord.py`) inside the main Python bot process rather than introducing FastAPI + Uvicorn/Starlette.
 - **Rationale:**
-  - Modern YouTube extraction relies on external JavaScript challenge/player solvers (`yt-dlp-ejs`), with Deno enabled by default by `yt-dlp`.
-  - Without Deno, YouTube extraction falls back to degraded/partial formats or fails on signature-protected streams. Startup diagnostics explicitly check `deno` availability and surface a clear degraded-mode warning if absent, rather than failing silently.
-  - `YoutubeDL` is instantiated cleanly per isolated extraction task inside an `asyncio.Semaphore(4)` worker—never shared globally across threads, never disabling TLS (`nocheckcertificate`), and never using broken `player_client` typos (`android_embedo`) or unconditional `noplaylist: True`.
+  - **Shared Event Loop, Zero IPC Lag:** `GuildPlayer`, `PlayerManager`, `OrchestraCoordinator`, and `aiosqlite` repositories live inside the same asyncio loop as `discord.py`, allowing millisecond WebSocket `state_update` pushes with zero Redis/gRPC serialization hop.
+  - **Minimal Footprint & Single Process:** Avoids adding FastAPI/Pydantic/Uvicorn dependencies and runs natively alongside `discord.ClientSession` HTTP pooling.
+  - **Proxy Separation:** Next.js exposes a server-side catch-all `/api/bot/[...path]` proxy (`SZECKBOT_API_INTERNAL_URL`) forwarding cookies and Bearer headers without exposing internal Python ports directly.
 
-## 4. Audio Pipeline: Direct FFmpeg PCM + Explicit Process Lifecycle & Recovery
-- **Decision:** Stream decoded 48 kHz stereo PCM into `discord.PCMVolumeTransformer` via `FFmpegPCMAudio` with explicit subprocess tracking/termination, bounded stderr tail capture, and single-retry stream URL recovery.
+## 4. Media Extraction & JS Runtime: `yt-dlp[default]` + `Deno >= 2.3.0` + Resilience Layer
+- **Decision:** Use isolated per-call `YoutubeDL` instances behind an `asyncio.Semaphore(4)` and `ProcessPoolExecutor` / `ThreadPoolExecutor` helpers (`src/szeckbot/executors.py`), guarded by circuit breakers and exponential backoff (`src/szeckbot/providers/resilience.py`).
 - **Rationale:**
-  - Removing legacy `-probesize 25M -analyzeduration 25M` eliminates multi-second track-start lag while preserving `-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5` **strictly** for HTTP(S) inputs and sanitizing `http_headers`.
-  - Seeking (`-ss`), crossfade fade-ins (`afade`), and real-time audio filters (`-af`, strictly character-validated against injection) are composed cleanly inside `FFmpegPipelineSpec`, tracking `elapsed_seconds` across pauses, seeks, and live filter switches so playback position stays accurate.
-  - When a remote stream URL expires mid-track or FFmpeg exits abnormally early, `GuildPlayer` performs one transparent stream refresh and resumes from `_base_position` before failing over.
+  - Never blocks the Discord gateway heartbeat loop, never disables TLS verification, and caches search queries in a bounded TTL cache.
 
-## 5. Persistence: SQLite via `aiosqlite` + Forward Versioned Migrations (v3)
-- **Decision:** Store guild settings, playlists, community votes, queue snapshots, user preferences, favorites, listening history/analytics, and user filter presets in SQLite (`aiosqlite`) using `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON`.
-- **Rationale:**
-  - Zero external database server required; `/data/szeckbot.db` mounts cleanly in Docker.
-  - Forward-only `schema_migrations` table (v1 → v2 → v3) guarantees idempotent schema upgrades on boot.
-  - Parameterized queries and strict length/count limits prevent SQL injection and unbounded storage growth.
+## 5. Persistence: SQLite via `aiosqlite` + Forward Versioned Migrations (v1 → v6)
+- **Decision:** Use SQLite (`aiosqlite`) with `PRAGMA journal_mode=WAL` and `PRAGMA foreign_keys=ON`.
+- **Rationale:** Zero external database runtime, safe concurrent writes, and idempotent forward migrations supporting playlists, share codes, favorites, history, analytics privacy opt-out, early-skip signals, moderation policies, audit channel, and guild locale.
 
-## 6. Metadata-Only Resolvers & Legal Compliance
-- **Decision:** External DRM-protected services (Spotify, Apple Music) are supported **strictly** as public metadata-only resolvers (extracting track title, artist, album, duration via public oEmbed / OpenGraph / embed `__NEXT_DATA__` metadata) and matched against playable open/supported sources (YouTube, SoundCloud, Bandcamp) using scored candidate ranking.
-- **Rationale:** Never circumvents DRM, never bypasses paywalls, and requires no proprietary user credentials.
+## 6. Provider Compliance & Discord Activity Listen-Along Gating
+- **Decision:**
+  - Spotify, Apple Music, Deezer, and Tidal are strictly **metadata-only** resolvers matched to open playable sources.
+  - Discord Activity (`/activity`) browser `<audio>` streaming (`/guilds/{id}/stream`) is permitted **only** when `track.browser_playable` is `True` (`radio`, `direct`, `attachment`); third-party/`yt-dlp` streams return HTTP `403 source_restricted` and remain voice-channel-only.
+- **Rationale:** Eliminates DRM circumvention, stream re-hosting, and ToS violations while offering genuine synchronized browser listen-along for open radio/audio streams.
 
-## 7. Next.js Companion Console Architecture
-- **Decision:** Retain the Next.js App Router frontend as a stateless, secret-free companion dashboard exposing interactive FFmpeg filter/EQ generation, a searchable command directory, read-only SQLite & runtime binary telemetry (`/api/status`), and deployment guidance.
-- **Rationale:** Never stores or returns `DISCORD_TOKEN`, uses read-only SQLite URI queries, and reports real host probe results cleanly without mock telemetry.
+## 7. Smart DJ (`plan_smart_dj`) Determinism & SSRF Fallback
+- **Decision:** Implement `/dj <prompt>` with a zero-dependency deterministic mood/era/tempo parser and an *optional* OpenAI-compatible JSON endpoint (`SZECKBOT_DJ_LLM_ENDPOINT`) validated through `validate_http_url_async` (SSRF check) with automatic deterministic fallback on private-IP blocks or network errors.
+- **Rationale:** Works out-of-the-box offline with zero API keys while supporting optional local or remote LLM prompt expansion safely.
+
+## 8. Companion Console & Discord Activity (Next.js 15 App Router)
+- **Decision:** Retain Next.js 15 TypeScript UI strictly for the Companion Console (`/`) and Discord Embedded App Activity (`/activity`) with pure client logic decoupled into `lib/` (`filter-engine.ts`, `i18n.ts`, `commands-catalog.ts`) tested with `node:test`.
+- **Rationale:** `@discord/embedded-app-sdk` requires a JavaScript browser runtime inside Discord's iframe, while all audio, permissions, OAuth tokens, and database state remain in Python.

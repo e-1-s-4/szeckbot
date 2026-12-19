@@ -30,9 +30,7 @@ class UserCooldownLimiter:
 
     def _prune_stale(self, cutoff: float) -> None:
         stale_keys = [
-            key
-            for key, bucket in self._buckets.items()
-            if not bucket or bucket[-1] <= cutoff
+            key for key, bucket in self._buckets.items() if not bucket or bucket[-1] <= cutoff
         ]
         for key in stale_keys:
             self._buckets.pop(key, None)
@@ -54,4 +52,3 @@ class UserCooldownLimiter:
 
         bucket.append(now)
         return CooldownResult(allowed=True, retry_after=0.0)
-

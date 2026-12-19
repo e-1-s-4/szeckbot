@@ -114,3 +114,18 @@ Across the three monolithic root scripts (`vc.py`, `new_vc.py`, `2026_new.py`), 
    - `bot.py` & `__main__.py`: Graceful `SIGINT`/`SIGTERM` lifecycle, tracked background tasks, Docker heartbeat health probe, centralized error handling, and structured logging.
 3. **Verification & CI:**
    - Offline `pytest` + `pytest-asyncio` suite, `ruff check .`, `ruff format --check .`, `mypy`, `pip-audit`, `.github/workflows/ci.yml`, and `docs/SMOKE_TEST.md`.
+
+---
+
+## 4. Phase 1–8 Hardening & Expansion Audit (2026-12-19)
+
+| Severity | Finding | Resolution |
+| --- | --- | --- |
+| **High** | Missing `await interaction.response.defer()` in `/search` (`cogs/discovery.py`) caused Discord 3s timeout / interaction errors on search. | Added explicit ephemeral pre-defer guards for channel & blocklist checks followed by `await interaction.response.defer()` before `search_tracks`. |
+| **High** | Multi-Bot Orchestra voice disconnect/session routing gaps when multiple workers operate concurrently in one guild. | Scoped `GuildPlayer.get_voice_client()` and `VoiceStateUpdate` cleanup strictly by `bot_index` via `OrchestraCoordinator`. |
+| **High** | Discord Activity browser listen-along could risk re-streaming DRM/third-party sources if unguarded. | Enforced `browserPlayable` strict gating (`radio`, `direct`, `attachment` only) on `/api/bot/guilds/{id}/stream`, returning HTTP `403 source_restricted` otherwise. |
+| **High** | Smart DJ optional LLM endpoint could introduce SSRF if configured with internal/private URLs. | Validated `SZECKBOT_DJ_LLM_ENDPOINT` via `validate_http_url_async` before outbound POST, gracefully falling back to deterministic planning on SSRF blocks or network failures. |
+| **Medium** | `/play` autocomplete fired repeated live searches per keystroke; `/queue import` lacked payload size/SSRF/moderation checks. | Added a 20-second per-(guild, user) TTL cache for autocomplete queries and enforced 512 KiB / 100-track limits, SSRF checks, blocklist checks, and provider policy inside `/queue import`. |
+| **Medium** | Moderation (`allowed_text_channel_ids`, `blocked_words`) and `audit_channel_id` missing on discovery, radio, Web API play/search, and destructive actions. | Enforced `is_text_channel_allowed` + `check_blocked_content` across `playback`, `queue`, `discovery`, and `web/routes.py`, plus audit log emissions on stops, skips, clears, and settings updates. |
+| **Low** | Sync test gap between `HelpView`, Next.js `COMMAND_CATALOG`, and implemented commands (`Add to Queue`, `/dj`, `/radio`, `/wrapped`, `/leaderboard`, `/quiz`, `/soundboard`, `/privacy`, `/instances`, `/activity`, `/queue import`). | Updated `HelpView.CATEGORIES`, `lib/commands-catalog.ts`, and `README.md`, and verified registration in `tests/test_smart_dj_moderation_i18n.py`. |
+

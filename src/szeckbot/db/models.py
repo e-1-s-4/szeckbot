@@ -28,6 +28,27 @@ class GuildSettings:
     crossfade_seconds: float = 0.0
     dj_only_queue: bool = False
     max_user_queue_items: int = 0
+    enabled_sources: str = ""
+    disabled_sources: str = ""
+    allowed_text_channel_ids: str = ""
+    blocked_words_json: str = "[]"
+    audit_channel_id: int | None = None
+    soundboard_enabled: bool = False
+    locale: str = "en"
+
+
+@dataclass(frozen=True, slots=True)
+class GuildSessionRecord:
+    guild_id: int
+    bot_index: int
+    voice_channel_id: int | None
+    text_channel_id: int | None
+    current_json: str | None
+    queue_json: str
+    loop_mode: str
+    volume: int
+    autoplay: bool
+    updated_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +62,7 @@ class PlaylistRecord:
     updated_at: str
     item_count: int = 0
     vote_score: int = 0
+    share_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +140,8 @@ class UserPreferences:
     preferred_lyrics_offset: float = 0.0
     preferred_source: str = "youtube"
     compact_mode: bool = False
+    analytics_opt_out: bool = False
+    locale: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,3 +156,25 @@ class AnalyticsSummary:
     total_duration_seconds: int
     top_tracks: list[RankedEntry] = field(default_factory=list)
     top_artists: list[RankedEntry] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class SoundboardClipRecord:
+    id: int
+    guild_id: int
+    name: str
+    file_path: str
+    duration_seconds: float
+    size_bytes: int
+    added_by: int
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class QuizScoreRecord:
+    guild_id: int
+    user_id: int
+    points: int
+    wins: int
+    games_played: int
+    updated_at: str

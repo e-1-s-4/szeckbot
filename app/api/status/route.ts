@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
@@ -111,13 +112,57 @@ print(json.dumps({
   }
 }
 
-export async function GET() {
-  const cwd = process.cwd();
-  const dbPath = path.resolve(cwd, process.env.SZECKBOT_DB_PATH || "data/szeckbot.db");
-  const healthPath = path.resolve(
-    cwd,
-    process.env.SZECKBOT_HEALTH_FILE || "data/szeckbot.heartbeat"
+function isLoopbackHost(req: NextRequest): boolean {
+  const host = (req.headers.get("host") || "").split(":")[0].trim().toLowerCase();
+  const forwarded = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim();
+  const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
+  if (!localHosts.has(host)) {
+    return false;
+  }
+  return !forwarded || localHosts.has(forwarded);
+}
+
+async function isAuthenticatedSession(req: NextRequest): Promise<boolean> {
+  const cookie = req.headers.get("cookie") || "";
+  const auth = req.headers.get("authorization") || "";
+  if (!cookie.includes("szeckbot_session=") && !auth.toLowerCase().startsWith("bearer ")) {
+    return false;
+  }
+  const baseUrl = (process.env.SZECKBOT_API_INTERNAL_URL || "http://127.0.0.1:8765").replace(
+    /\/$/,
+    "",
   );
+  try {
+    const res = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: {
+        ...(cookie ? { cookie } : {}),
+        ...(auth ? { authorization: auth } : {}),
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) {
+      return false;
+    }
+    const payload = (await res.json()) as { authenticated?: boolean };
+    return Boolean(payload.authenticated);
+  } catch {
+    return false;
+  }
+}
+
+export async function GET(req: NextRequest) {
+  const cwd = process.cwd();
+  const defaultHealthPath = path.join(os.tmpdir(), "szeckbot.health");
+  const legacyHealthPath = path.resolve(cwd, "data/szeckbot.heartbeat");
+  const envHealth = process.env.SZECKBOT_HEALTH_FILE?.trim();
+  const healthPath = envHealth
+    ? path.resolve(cwd, envHealth)
+    : fs.existsSync(defaultHealthPath)
+      ? defaultHealthPath
+      : fs.existsSync(legacyHealthPath)
+        ? legacyHealthPath
+        : defaultHealthPath;
 
   let heartbeat: {
     present: boolean;
@@ -149,18 +194,42 @@ export async function GET() {
     }
   }
 
+  const publicOptIn = (process.env.SZECKBOT_PUBLIC_STATUS || "").toLowerCase() === "true";
+  const authorized = (publicOptIn && isLoopbackHost(req)) || (await isAuthenticatedSession(req));
+
+  if (!authorized) {
+    return NextResponse.json({
+      appVersion: "2.0.0",
+      checkedAt: new Date().toISOString(),
+      restricted: true,
+      env: null,
+      heartbeat: {
+        present: heartbeat.present,
+        lastTimestamp: null,
+        ageSeconds: null,
+        healthy: heartbeat.healthy,
+      },
+      binaries: [],
+      database: null,
+    });
+  }
+
+  const dbPath = path.resolve(cwd, process.env.SZECKBOT_DB_PATH || "data/szeckbot.db");
+  const venvPython = path.join(cwd, ".venv/bin/python");
+  const venvYtdlp = path.join(cwd, ".venv/bin/yt-dlp");
   const binaries = [
-    probeBinary("python3", ["--version"], "Python"),
+    probeBinary(fs.existsSync(venvPython) ? venvPython : "python3", ["--version"], "Python"),
     probeBinary("ffmpeg", ["-version"], "FFmpeg"),
     probeBinary("deno", ["--version"], "Deno"),
-    probeBinary("yt-dlp", ["--version"], "yt-dlp"),
+    probeBinary(fs.existsSync(venvYtdlp) ? venvYtdlp : "yt-dlp", ["--version"], "yt-dlp"),
   ];
 
   const database = inspectSqlite(dbPath);
 
   return NextResponse.json({
-    appVersion: "1.1.0",
+    appVersion: "2.0.0",
     checkedAt: new Date().toISOString(),
+    restricted: false,
     env: {
       discordTokenConfigured: Boolean(process.env.DISCORD_TOKEN?.trim()),
       devGuildConfigured: Boolean(process.env.SZECKBOT_DEV_GUILD_ID?.trim()),

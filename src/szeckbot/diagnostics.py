@@ -67,6 +67,9 @@ class OperationalMetrics:
         self._db_samples += 1
         self._db_total_ms += self.last_db_latency_ms
 
+    def record_api_error(self) -> None:
+        self.api_errors += 1
+
     @property
     def avg_db_latency_ms(self) -> float:
         if self._db_samples == 0:
@@ -79,7 +82,6 @@ class OperationalMetrics:
         if total == 0:
             return 0.0
         return self.cache_hits / total
-
 
 
 def ensure_opus_loaded() -> tuple[bool, str]:

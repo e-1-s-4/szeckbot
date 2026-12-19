@@ -173,4 +173,101 @@ MIGRATIONS: list[tuple[int, str, str]] = [
         );
         """,
     ),
+    (
+        4,
+        "guild_sessions_persistence",
+        """
+        CREATE TABLE IF NOT EXISTS guild_sessions (
+            guild_id INTEGER NOT NULL,
+            bot_index INTEGER NOT NULL DEFAULT 0,
+            voice_channel_id INTEGER,
+            text_channel_id INTEGER,
+            current_json TEXT,
+            queue_json TEXT NOT NULL DEFAULT '[]',
+            loop_mode TEXT NOT NULL DEFAULT 'off',
+            volume INTEGER NOT NULL DEFAULT 80,
+            autoplay INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (guild_id, bot_index)
+        );
+        """,
+    ),
+    (
+        5,
+        "sources_social_discovery_moderation_i18n",
+        """
+        ALTER TABLE guild_settings
+            ADD COLUMN enabled_sources TEXT NOT NULL DEFAULT '';
+
+        ALTER TABLE guild_settings
+            ADD COLUMN disabled_sources TEXT NOT NULL DEFAULT '';
+
+        ALTER TABLE guild_settings
+            ADD COLUMN allowed_text_channel_ids TEXT NOT NULL DEFAULT '';
+
+        ALTER TABLE guild_settings
+            ADD COLUMN blocked_words_json TEXT NOT NULL DEFAULT '[]';
+
+        ALTER TABLE guild_settings
+            ADD COLUMN audit_channel_id INTEGER;
+
+        ALTER TABLE guild_settings
+            ADD COLUMN soundboard_enabled INTEGER NOT NULL DEFAULT 0;
+
+        ALTER TABLE guild_settings
+            ADD COLUMN locale TEXT NOT NULL DEFAULT 'en';
+
+        ALTER TABLE playlists
+            ADD COLUMN share_code TEXT;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_playlists_share_code
+            ON playlists (share_code) WHERE share_code IS NOT NULL;
+
+        ALTER TABLE user_preferences
+            ADD COLUMN analytics_opt_out INTEGER NOT NULL DEFAULT 0;
+
+        ALTER TABLE user_preferences
+            ADD COLUMN locale TEXT NOT NULL DEFAULT '';
+
+        CREATE TABLE IF NOT EXISTS guild_soundboard_clips (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            duration_seconds REAL NOT NULL DEFAULT 0.0,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            added_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (guild_id, name)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_soundboard_guild
+            ON guild_soundboard_clips (guild_id, name);
+
+        CREATE TABLE IF NOT EXISTS quiz_scores (
+            guild_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            points INTEGER NOT NULL DEFAULT 0,
+            wins INTEGER NOT NULL DEFAULT 0,
+            games_played INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (guild_id, user_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_quiz_scores_guild
+            ON quiz_scores (guild_id, points DESC, wins DESC);
+
+        CREATE TABLE IF NOT EXISTS skip_signals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            guild_id INTEGER NOT NULL,
+            track_key TEXT NOT NULL,
+            artist TEXT NOT NULL DEFAULT '',
+            skipped_at_seconds REAL NOT NULL DEFAULT 0.0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_skip_signals_guild
+            ON skip_signals (guild_id, created_at DESC);
+        """,
+    ),
 ]

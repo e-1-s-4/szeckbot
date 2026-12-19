@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from szeckbot.i18n import LOCALE_NAMES, SUPPORTED_LOCALES, translate
+from szeckbot.providers.registry import DEFAULT_PROVIDERS
+from szeckbot.security.moderation import (
+    log_audit_event,
+    parse_allowed_channel_ids,
+    parse_blocked_words,
+)
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 
 if TYPE_CHECKING:
@@ -49,13 +57,23 @@ class SettingsCog(
         s = await self.bot.settings_repo.get_settings(interaction.guild.id)
         dj = f"<@&{s.dj_role_id}>" if s.dj_role_id else "Not set (Manage Server only)"
         req = f"<#{s.request_channel_id}>" if s.request_channel_id else "Disabled"
+        audit = f"<#{s.audit_channel_id}>" if s.audit_channel_id else "Disabled"
         max_dur = f"{s.max_track_duration // 60} min" if s.max_track_duration else "Unlimited"
+        allowed_chans = parse_allowed_channel_ids(s.allowed_text_channel_ids)
+        chan_label = (
+            ", ".join(f"<#{cid}>" for cid in sorted(allowed_chans))
+            if allowed_chans
+            else "All text channels"
+        )
+        blocked_count = len(parse_blocked_words(s.blocked_words_json))
 
         embed = info_embed(
             f"Server Settings — {interaction.guild.name}",
             (
                 f"**DJ Role:** {dj}\n"
                 f"**Request Channel:** {req}\n"
+                f"**Allowed Bot Channels:** {chan_label}\n"
+                f"**Audit Log Channel:** {audit}\n"
                 f"**Default Volume:** {s.default_volume}%\n"
                 f"**Max Queue Size:** {s.max_queue_size} tracks\n"
                 f"**Per-User Queue Limit:** {s.max_user_queue_items or 'Unlimited'}\n"
@@ -69,7 +87,12 @@ class SettingsCog(
                 f"**24/7 Mode:** {s.stay_24_7}\n"
                 f"**Announce Tracks:** {s.announce_tracks}\n"
                 f"**Loudness Normalization:** {s.loudnorm}\n"
-                f"**SponsorBlock:** {s.sponsorblock} (`{s.sponsorblock_categories}`)"
+                f"**SponsorBlock:** {s.sponsorblock} (`{s.sponsorblock_categories}`)\n"
+                f"**Enabled Sources Allowlist:** `{s.enabled_sources or 'All'}`\n"
+                f"**Blocked Sources:** `{s.disabled_sources or 'None'}`\n"
+                f"**Moderation Blocklist:** {blocked_count} term(s)\n"
+                f"**Soundboard Enabled:** {s.soundboard_enabled}\n"
+                f"**Server Language:** `{s.locale}`"
             ),
         )
         await interaction.response.send_message(embed=embed)
@@ -265,9 +288,7 @@ class SettingsCog(
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
-        await self.bot.settings_repo.update_settings(
-            interaction.guild.id, autoplay_mode=mode.value
-        )
+        await self.bot.settings_repo.update_settings(interaction.guild.id, autoplay_mode=mode.value)
         await interaction.response.send_message(
             embed=success_embed("Settings Updated", f"Autoplay mode set to **{mode.name}**.")
         )
@@ -314,8 +335,288 @@ class SettingsCog(
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, dj_only_queue=enabled)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "DJ-Only Queue Updated",
+            f"DJ-Only queue set to **{enabled}**.",
+            actor_id=interaction.user.id,
+        )
         await interaction.response.send_message(
             embed=success_embed("Settings Updated", f"DJ-Only queue mode set to **{enabled}**.")
+        )
+
+    @app_commands.command(
+        name="sources",
+        description="Allow or block audio providers for this server (comma-separated keys)",
+    )
+    @app_commands.describe(
+        enabled="Optional allowlist (e.g. 'youtube,radio,direct' or 'all' to clear)",
+        disabled="Optional blocklist (e.g. 'spotify,tiktok' or 'none' to clear)",
+    )
+    async def sources_cmd(
+        self,
+        interaction: discord.Interaction,
+        enabled: str | None = None,
+        disabled: str | None = None,
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        updates: dict[str, str] = {}
+        valid_keys = set(DEFAULT_PROVIDERS) | {"all", "none", ""}
+        if enabled is not None:
+            norm = (
+                "" if enabled.strip().lower() in {"all", "none", "*"} else enabled.strip().lower()
+            )
+            parts = [p.strip() for p in norm.split(",") if p.strip()]
+            unknown = [p for p in parts if p not in valid_keys]
+            if unknown:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Unknown Source Key",
+                        f"Unsupported key(s): {', '.join(unknown)}. Valid: {', '.join(sorted(DEFAULT_PROVIDERS))}",
+                    ),
+                    ephemeral=True,
+                )
+                return
+            updates["enabled_sources"] = ",".join(parts)
+        if disabled is not None:
+            norm_d = (
+                "" if disabled.strip().lower() in {"none", "clear"} else disabled.strip().lower()
+            )
+            parts_d = [p.strip() for p in norm_d.split(",") if p.strip()]
+            unknown_d = [p for p in parts_d if p not in valid_keys]
+            if unknown_d:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Unknown Source Key",
+                        f"Unsupported key(s): {', '.join(unknown_d)}. Valid: {', '.join(sorted(DEFAULT_PROVIDERS))}",
+                    ),
+                    ephemeral=True,
+                )
+                return
+            updates["disabled_sources"] = ",".join(parts_d)
+
+        s = await self.bot.settings_repo.update_settings(interaction.guild.id, **updates)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Source Policy Updated",
+            f"Allowlist: `{s.enabled_sources or 'All'}` • Blocklist: `{s.disabled_sources or 'None'}`",
+            actor_id=interaction.user.id,
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Source Policy Updated",
+                f"**Allowed:** `{s.enabled_sources or 'All'}`\n**Blocked:** `{s.disabled_sources or 'None'}`",
+            )
+        )
+
+    @app_commands.command(
+        name="blocklist",
+        description="Add, remove, list, or clear blocked words/phrases in song requests",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="Add Term", value="add"),
+            app_commands.Choice(name="Remove Term", value="remove"),
+            app_commands.Choice(name="List Terms", value="list"),
+            app_commands.Choice(name="Clear All", value="clear"),
+        ]
+    )
+    async def blocklist_cmd(
+        self,
+        interaction: discord.Interaction,
+        action: app_commands.Choice[str],
+        term: str | None = None,
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        s = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        words = parse_blocked_words(s.blocked_words_json)
+
+        if action.value == "list":
+            body = ", ".join(f"`{w}`" for w in words) if words else "Blocklist is empty."
+            await interaction.response.send_message(
+                embed=info_embed(f"Blocked Terms ({len(words)})", body), ephemeral=True
+            )
+            return
+        if action.value == "clear":
+            await self.bot.settings_repo.update_settings(
+                interaction.guild.id, blocked_words_json="[]"
+            )
+            await log_audit_event(
+                self.bot,
+                interaction.guild.id,
+                "Blocklist Cleared",
+                "Cleared all blocked request terms.",
+                actor_id=interaction.user.id,
+            )
+            await interaction.response.send_message(
+                embed=success_embed("Blocklist Cleared", "Removed all blocked terms.")
+            )
+            return
+
+        clean = (term or "").strip().lower()[:64]
+        if not clean:
+            await interaction.response.send_message(
+                embed=error_embed("Term Required", "Provide a word or phrase to add or remove."),
+                ephemeral=True,
+            )
+            return
+
+        if action.value == "add":
+            if clean not in words:
+                words.append(clean)
+            await self.bot.settings_repo.update_settings(
+                interaction.guild.id, blocked_words_json=json.dumps(words[:100])
+            )
+            await log_audit_event(
+                self.bot,
+                interaction.guild.id,
+                "Blocklist Term Added",
+                f"Added blocked term `{clean}`.",
+                actor_id=interaction.user.id,
+            )
+            await interaction.response.send_message(
+                embed=success_embed("Blocklist Updated", f"Added `{clean}` (`{len(words)}` total).")
+            )
+            return
+
+        updated = [w for w in words if w != clean]
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, blocked_words_json=json.dumps(updated)
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Blocklist Updated", f"Removed `{clean}` (`{len(updated)}` remaining)."
+            )
+        )
+
+    @app_commands.command(
+        name="command_channels",
+        description="Whitelist a bot command channel, remove one, or allow all channels",
+    )
+    @app_commands.choices(
+        action=[
+            app_commands.Choice(name="Allow Channel", value="add"),
+            app_commands.Choice(name="Remove Channel", value="remove"),
+            app_commands.Choice(name="Allow All Channels (Clear)", value="clear"),
+        ]
+    )
+    async def command_channels_cmd(
+        self,
+        interaction: discord.Interaction,
+        action: app_commands.Choice[str],
+        channel: discord.TextChannel | None = None,
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        if action.value == "clear":
+            await self.bot.settings_repo.update_settings(
+                interaction.guild.id, allowed_text_channel_ids=""
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Channel Whitelist Cleared", "Music commands allowed in all channels."
+                )
+            )
+            return
+        if channel is None:
+            await interaction.response.send_message(
+                embed=error_embed("Channel Required", "Select a text channel to add or remove."),
+                ephemeral=True,
+            )
+            return
+        s = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        allowed = parse_allowed_channel_ids(s.allowed_text_channel_ids)
+        if action.value == "add":
+            allowed.add(channel.id)
+        else:
+            allowed.discard(channel.id)
+        csv_val = ",".join(str(cid) for cid in sorted(allowed))
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, allowed_text_channel_ids=csv_val
+        )
+        summary = ", ".join(f"<#{cid}>" for cid in sorted(allowed)) if allowed else "All channels"
+        await interaction.response.send_message(
+            embed=success_embed("Allowed Channels Updated", f"Active whitelist: {summary}")
+        )
+
+    @app_commands.command(
+        name="audit_channel", description="Set or clear the moderation & DJ audit log channel"
+    )
+    async def audit_channel_cmd(
+        self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, audit_channel_id=channel.id if channel else None
+        )
+        msg = (
+            f"Audit log channel set to {channel.mention}." if channel else "Audit logging disabled."
+        )
+        await interaction.response.send_message(embed=success_embed("Audit Channel Updated", msg))
+
+    @app_commands.command(
+        name="soundboard", description="Enable or disable the server soundboard clips feature"
+    )
+    async def soundboard_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, soundboard_enabled=enabled
+        )
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Soundboard Toggled",
+            f"Server soundboard set to **{enabled}**.",
+            actor_id=interaction.user.id,
+        )
+        await interaction.response.send_message(
+            embed=success_embed("Settings Updated", f"Server soundboard set to **{enabled}**.")
+        )
+
+    @app_commands.command(
+        name="language", description="Set the server default language or your personal language"
+    )
+    @app_commands.choices(
+        locale=[app_commands.Choice(name=LOCALE_NAMES[k], value=k) for k in SUPPORTED_LOCALES],
+        scope=[
+            app_commands.Choice(name="Server Default (Manage Server)", value="guild"),
+            app_commands.Choice(name="Personal Preference", value="user"),
+        ],
+    )
+    async def language_cmd(
+        self,
+        interaction: discord.Interaction,
+        locale: app_commands.Choice[str],
+        scope: app_commands.Choice[str] | None = None,
+    ) -> None:
+        target_scope = scope.value if scope else "guild"
+        if target_scope == "user":
+            await self.bot.user_prefs_repo.update_preferences(
+                interaction.user.id, locale=locale.value
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    translate("settings_updated", locale=locale.value),
+                    translate("user_language_updated", locale=locale.value, language=locale.name),
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(interaction.guild.id, locale=locale.value)
+        await interaction.response.send_message(
+            embed=success_embed(
+                translate("settings_updated", locale=locale.value),
+                translate("language_updated", locale=locale.value, language=locale.name),
+            )
         )
 
 

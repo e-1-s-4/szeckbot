@@ -1,9 +1,10 @@
-"""Core Szeckbot client with persistent views, task tracking, and graceful shutdown."""
+"""Core Szeckbot client with AutoShardedBot, Orchestra, Web/Activity API, and graceful shutdown."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections.abc import Coroutine
@@ -14,7 +15,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from szeckbot.audio.ffmpeg import set_ffmpeg_cap
 from szeckbot.audio.manager import PlayerManager
+from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.config import BotConfig
 from szeckbot.db import (
     DatabaseManager,
@@ -23,21 +26,32 @@ from szeckbot.db import (
     HistoryRepository,
     PlaylistRepository,
     QueueSnapshotRepository,
+    QuizRepository,
+    SessionRepository,
     SettingsRepository,
+    SkipSignalRepository,
+    SoundboardRepository,
     UserPreferencesRepository,
 )
 from szeckbot.diagnostics import OperationalMetrics
+from szeckbot.executors import ExecutorPool
+from szeckbot.orchestra import BotOrchestrator
 from szeckbot.providers import (
     DirectStreamProvider,
     LrclibClient,
     MediaResolver,
     MetadataResolver,
+    ProviderRegistry,
+    RadioProvider,
     SponsorBlockClient,
+    TrackMetadata,
     YtDlpProvider,
 )
+from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.ui.embeds import build_now_playing_embed, error_embed
 from szeckbot.ui.views import NowPlayingView
+from szeckbot.web.server import WebServerManager
 
 logger = logging.getLogger(__name__)
 
@@ -46,27 +60,37 @@ COGS = (
     "szeckbot.cogs.queue",
     "szeckbot.cogs.playlists",
     "szeckbot.cogs.discovery",
+    "szeckbot.cogs.social",
     "szeckbot.cogs.settings",
     "szeckbot.cogs.utility",
 )
 
 
-class Szeckbot(commands.Bot):
-    """Multi-server Discord music bot client."""
+class Szeckbot(commands.AutoShardedBot):
+    """Multi-server Discord music bot client with sharding, orchestra, and Activity API."""
 
     def __init__(self, config: BotConfig) -> None:
         intents = discord.Intents.default()
         intents.voice_states = True
         intents.message_content = True  # Required only for dedicated request-channel mode
 
+        shard_kwargs: dict[str, Any] = {}
+        if config.sharded and config.shard_count is not None:
+            shard_kwargs["shard_count"] = config.shard_count
+
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
             help_command=None,
+            **shard_kwargs,
         )
         self.config = config
         self.started_at = time.monotonic()
         self.metrics = OperationalMetrics()
+        set_ffmpeg_cap(config.max_concurrent_ffmpeg)
+
+        self.executors = ExecutorPool(extract_workers=config.max_concurrent_extractions)
+        self.breakers = BreakerRegistry()
 
         self.db = DatabaseManager(config.db_path)
         self.settings_repo = SettingsRepository(self.db)
@@ -76,21 +100,34 @@ class Szeckbot(commands.Bot):
         self.filter_repo = FilterPresetRepository(self.db)
         self.queue_snapshot_repo = QueueSnapshotRepository(self.db)
         self.user_prefs_repo = UserPreferencesRepository(self.db)
+        self.session_repo = SessionRepository(self.db)
+        self.soundboard_repo = SoundboardRepository(self.db)
+        self.quiz_repo = QuizRepository(self.db)
+        self.skip_signal_repo = SkipSignalRepository(self.db)
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)
+        self.orchestrator = BotOrchestrator(self, worker_tokens=config.worker_tokens)
+        self.provider_registry = ProviderRegistry(breakers=self.breakers)
 
         self._http_session: aiohttp.ClientSession | None = None
-        self.ytdlp_provider = YtDlpProvider()
+        self.ytdlp_provider = YtDlpProvider(
+            executor=self.executors,
+            metrics=self.metrics,
+            breakers=self.breakers,
+        )
         self.direct_provider = DirectStreamProvider(user_agent=config.user_agent)
         self.metadata_resolver = MetadataResolver(user_agent=config.user_agent)
+        self.radio_provider = RadioProvider(user_agent=config.user_agent)
         self.lyrics_client = LrclibClient(user_agent=config.user_agent)
         self.sponsorblock_client = SponsorBlockClient(user_agent=config.user_agent)
         self._media_resolver: MediaResolver | None = None
+        self.web_server = WebServerManager(self)
 
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._persistent_view: NowPlayingView | None = None
         self._commands_synced: bool = False
+        self._sessions_restored: bool = False
 
     @property
     def http_session(self) -> aiohttp.ClientSession:
@@ -108,6 +145,8 @@ class Szeckbot(commands.Bot):
                 direct=self.direct_provider,
                 metadata=self.metadata_resolver,
                 http_session=self.http_session,
+                radio=self.radio_provider,
+                registry=self.provider_registry,
             )
         return self._media_resolver
 
@@ -134,16 +173,18 @@ class Szeckbot(commands.Bot):
         task.add_done_callback(_on_done)
         return task
 
-    def schedule_track_end(self, guild_id: int, generation: int, had_error: bool) -> None:
-        player = self.players.get(guild_id)
+    def schedule_track_end(
+        self, guild_id: int, generation: int, had_error: bool, *, bot_index: int = 0
+    ) -> None:
+        player = self.players.get(guild_id, bot_index=bot_index)
         self.track_task(
             player.handle_track_end(generation, had_error),
-            name=f"track_end:{guild_id}:{generation}",
+            name=f"track_end:{guild_id}:{bot_index}:{generation}",
         )
 
     async def setup_hook(self) -> None:
         await self.db.connect()
-        _ = self.http_session  # Initialize shared HTTP session
+        _ = self.http_session
 
         self._persistent_view = NowPlayingView(self)
         self.add_view(self._persistent_view)
@@ -153,6 +194,9 @@ class Szeckbot(commands.Bot):
 
         self.tree.error(self._on_app_command_error)
         await self._sync_slash_commands()
+        self.orchestrator.start_workers()
+        if self.config.api_enabled:
+            await self.web_server.start()
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
 
     async def _sync_slash_commands(self) -> None:
@@ -207,6 +251,97 @@ class Szeckbot(commands.Bot):
                 name="Szeckbot | /play",
             )
         )
+        if not self._sessions_restored:
+            self._sessions_restored = True
+            self.track_task(self._restore_saved_sessions(), name="szeckbot:restore_sessions")
+
+    async def _restore_saved_sessions(self) -> None:
+        await asyncio.sleep(2.0)
+        sessions = await self.session_repo.list_sessions()
+        for sess in sessions:
+            try:
+                settings = await self.settings_repo.get_settings(sess.guild_id)
+                if not settings.stay_24_7 or sess.voice_channel_id is None:
+                    await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
+                    continue
+                guild = self.orchestrator.get_guild(sess.guild_id, sess.bot_index)
+                if guild is None:
+                    continue
+                vc_chan = guild.get_channel(sess.voice_channel_id)
+                if not isinstance(vc_chan, (discord.VoiceChannel, discord.StageChannel)):
+                    await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
+                    continue
+
+                raw_items: list[dict[str, Any]] = []
+                if sess.current_json:
+                    cur_obj = json.loads(sess.current_json)
+                    if isinstance(cur_obj, dict):
+                        raw_items.append(cur_obj)
+                q_obj = json.loads(sess.queue_json)
+                if isinstance(q_obj, list):
+                    raw_items.extend(item for item in q_obj if isinstance(item, dict))
+
+                restored_tracks: list[QueuedTrack] = []
+                for row in raw_items:
+                    url = str(row.get("url") or "").strip()
+                    title = str(row.get("title") or "").strip()
+                    if not url or not title:
+                        continue
+                    meta = TrackMetadata(
+                        track_id=str(row.get("track_id") or url),
+                        title=title,
+                        artist=str(row.get("artist") or "Unknown"),
+                        webpage_url=url,
+                        provider=str(row.get("provider") or "youtube"),
+                        duration=int(row["duration"]) if row.get("duration") else None,
+                        thumbnail_url=row.get("thumbnail_url"),
+                        needs_stream_refresh=True,
+                    )
+                    restored_tracks.append(
+                        QueuedTrack(
+                            metadata=meta,
+                            requester_id=int(row.get("requester_id") or 0),
+                            requester_name=str(row.get("requester_name") or "Restored Session"),
+                            request_channel_id=sess.text_channel_id or 0,
+                        )
+                    )
+
+                player = self.players.get(sess.guild_id, bot_index=sess.bot_index)
+                player.volume = max(0, min(200, sess.volume))
+                player.autoplay = sess.autoplay
+                with contextlib.suppress(ValueError):
+                    player.loop_mode = LoopMode(sess.loop_mode)
+                if restored_tracks:
+                    await player.enqueue_and_play(restored_tracks, vc_chan)
+                else:
+                    await player.ensure_voice_connected(vc_chan)
+                await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
+            except Exception as exc:
+                logger.debug("Session restore skipped for guild %s: %s", sess.guild_id, exc)
+
+    async def _persist_active_sessions(self) -> None:
+        for guild_id, b_idx, player in self.players.all_entries():
+            vc = player.get_voice_client()
+            vc_chan = getattr(vc, "channel", None) if vc is not None else None
+            if vc is None or not vc.is_connected() or vc_chan is None:
+                continue
+            settings = await self.settings_repo.get_settings(guild_id)
+            if not settings.stay_24_7 and player.current is None and len(player.queue) == 0:
+                continue
+            exported = player.queue.export_tracks(current=player.current)
+            cur_json = json.dumps(exported[0]) if player.current is not None and exported else None
+            q_rows = exported[1:] if player.current is not None and exported else exported
+            await self.session_repo.save_session(
+                guild_id=guild_id,
+                bot_index=b_idx,
+                voice_channel_id=int(vc_chan.id),
+                text_channel_id=player.last_text_channel_id,
+                current_json=cur_json,
+                queue_json=json.dumps(q_rows),
+                loop_mode=player.loop_mode.value,
+                volume=player.volume,
+                autoplay=player.autoplay,
+            )
 
     async def ensure_request_channel_panel(
         self, guild_id: int, channel: discord.TextChannel
@@ -241,9 +376,10 @@ class Szeckbot(commands.Bot):
         channel: discord.abc.Messageable | None,
         *,
         interaction: discord.Interaction | None = None,
+        bot_index: int = 0,
     ) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
-        player = self.players.get(guild_id)
+        player = self.players.get(guild_id, bot_index=bot_index)
         embed = build_now_playing_embed(player, settings)
         view = self._persistent_view or NowPlayingView(self)
 
@@ -266,7 +402,11 @@ class Szeckbot(commands.Bot):
         logger.info("Removed from guild %s (%s); cleaning up player state", guild.name, guild.id)
         await self.players.cleanup_guild(guild.id)
 
-    async def refresh_now_playing_panel(self, guild_id: int) -> None:
+    async def refresh_now_playing_panel(self, guild_id: int, *, bot_index: int = 0) -> None:
+        if hasattr(self, "web_server"):
+            with contextlib.suppress(Exception):
+                await self.web_server.ws_hub.broadcast_state(guild_id, bot_index=bot_index)
+
         settings = await self.settings_repo.get_settings(guild_id)
         if not settings.now_playing_channel_id or not settings.now_playing_message_id:
             return
@@ -277,14 +417,13 @@ class Szeckbot(commands.Bot):
         if not isinstance(channel, discord.abc.Messageable):
             return
 
-        player = self.players.get(guild_id)
+        player = self.players.get(guild_id, bot_index=bot_index)
         embed = build_now_playing_embed(player, settings)
         view = self._persistent_view or NowPlayingView(self)
         try:
             msg = await channel.fetch_message(settings.now_playing_message_id)
             await msg.edit(embed=embed, view=view)
         except discord.NotFound:
-            # Panel message was deleted; clear reference cleanly unless request channel requires one
             if settings.request_channel_id == settings.now_playing_channel_id and isinstance(
                 channel, discord.TextChannel
             ):
@@ -307,7 +446,7 @@ class Szeckbot(commands.Bot):
                     self.metrics.record_db_latency(latency)
                 if tick % 4 == 0:
                     with contextlib.suppress(Exception):
-                        await self.players.prune_idle(max_idle_seconds=3600.0)
+                        self.players.prune_idle(max_idle_seconds=3600.0)
                 await asyncio.sleep(15.0)
         except asyncio.CancelledError:
             return
@@ -315,7 +454,13 @@ class Szeckbot(commands.Bot):
     async def close(self) -> None:
         logger.info("Shutting down Szeckbot gracefully...")
         with contextlib.suppress(Exception):
+            await self._persist_active_sessions()
+        with contextlib.suppress(Exception):
             await self.players.shutdown_all()
+        with contextlib.suppress(Exception):
+            await self.orchestrator.close_workers()
+        with contextlib.suppress(Exception):
+            await self.web_server.stop()
 
         for task in list(self._background_tasks):
             if not task.done():
@@ -323,10 +468,16 @@ class Szeckbot(commands.Bot):
         if self._background_tasks:
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
 
+        self.executors.shutdown(wait=False)
+
         if self._http_session is not None and not self._http_session.closed:
             await self._http_session.close()
 
         await self.db.close()
         with contextlib.suppress(OSError):
             self.config.health_file.unlink(missing_ok=True)
-        await super().close()
+        if hasattr(self, "_AutoShardedClient__queue"):
+            await super().close()
+        else:
+            with contextlib.suppress(Exception):
+                await self.http.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,8 +12,8 @@ from dotenv import load_dotenv
 
 from szeckbot import __version__
 
-DEFAULT_USER_AGENT = f"Szeckbot/{__version__} (https://github.com/qylen/szeckbot)"
-DEFAULT_REPO_URL = "https://github.com/qylen/szeckbot"
+DEFAULT_USER_AGENT = f"Szeckbot/{__version__} (https://github.com/e-1-s-4/szeckbot)"
+DEFAULT_REPO_URL = "https://github.com/e-1-s-4/szeckbot"
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -33,6 +34,35 @@ def _parse_optional_int(value: str | None, name: str) -> int | None:
     return parsed
 
 
+def _parse_clamped_int(value: str | None, default: int, *, minimum: int, maximum: int) -> int:
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, parsed))
+
+
+def _parse_worker_tokens(
+    raw: str | None, primary_token: str, max_orchestra_bots: int
+) -> tuple[str, ...]:
+    if not raw or not raw.strip():
+        return ()
+    parts = [p.strip() for p in re.split(r"[\s,;]+", raw.strip()) if p.strip()]
+    max_workers = max(0, max_orchestra_bots - 1)
+    seen: set[str] = {primary_token} if primary_token else set()
+    unique: list[str] = []
+    for tok in parts:
+        if tok in seen:
+            continue
+        seen.add(tok)
+        unique.append(tok)
+        if len(unique) >= max_workers:
+            break
+    return tuple(unique)
+
+
 @dataclass(frozen=True, slots=True)
 class BotConfig:
     """Immutable runtime configuration loaded from environment variables."""
@@ -45,6 +75,25 @@ class BotConfig:
     health_file: Path
     user_agent: str
     sponsorblock_enabled: bool
+    sharded: bool = False
+    shard_count: int | None = None
+    max_concurrent_extractions: int = 4
+    max_concurrent_ffmpeg: int = 32
+    ytdlp_health_probe: bool = False
+    max_orchestra_bots: int = 4
+    worker_tokens: tuple[str, ...] = ()
+    api_enabled: bool = True
+    api_host: str = "127.0.0.1"
+    api_port: int = 8765
+    discord_client_id: str = ""
+    discord_client_secret: str = ""
+    session_secret: str = ""
+    public_url: str = "http://localhost:3000"
+    public_ws_url: str = ""
+    cors_origins: tuple[str, ...] = ()
+    dj_llm_endpoint: str = ""
+    dj_llm_api_key: str = ""
+    dj_llm_model: str = ""
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -69,6 +118,51 @@ class BotConfig:
         if not user_agent:
             user_agent = DEFAULT_USER_AGENT
         sponsorblock_enabled = _parse_bool(os.getenv("SZECKBOT_SPONSORBLOCK_ENABLED"), True)
+        shard_count = _parse_optional_int(os.getenv("SZECKBOT_SHARD_COUNT"), "SZECKBOT_SHARD_COUNT")
+        sharded = _parse_bool(os.getenv("SZECKBOT_SHARDED"), shard_count is not None)
+        max_concurrent_extractions = _parse_clamped_int(
+            os.getenv("SZECKBOT_MAX_CONCURRENT_EXTRACTIONS"),
+            4,
+            minimum=1,
+            maximum=16,
+        )
+        max_concurrent_ffmpeg = _parse_clamped_int(
+            os.getenv("SZECKBOT_MAX_CONCURRENT_FFMPEG"),
+            32,
+            minimum=1,
+            maximum=256,
+        )
+        ytdlp_health_probe = _parse_bool(os.getenv("SZECKBOT_YTDLP_HEALTH_PROBE"), False)
+        max_orchestra_bots = _parse_clamped_int(
+            os.getenv("SZECKBOT_MAX_ORCHESTRA_BOTS"),
+            4,
+            minimum=1,
+            maximum=10,
+        )
+        worker_tokens = _parse_worker_tokens(
+            os.getenv("SZECKBOT_WORKER_TOKENS"),
+            token,
+            max_orchestra_bots,
+        )
+        api_enabled = _parse_bool(os.getenv("SZECKBOT_API_ENABLED"), True)
+        api_host = os.getenv("SZECKBOT_API_HOST", "127.0.0.1").strip() or "127.0.0.1"
+        api_port = _parse_clamped_int(
+            os.getenv("SZECKBOT_API_PORT"), 8765, minimum=0, maximum=65535
+        )
+        discord_client_id = os.getenv("DISCORD_CLIENT_ID", "").strip()
+        discord_client_secret = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
+        session_secret = os.getenv("SZECKBOT_SESSION_SECRET", "").strip()
+        public_url = os.getenv("SZECKBOT_PUBLIC_URL", "http://localhost:3000").strip().rstrip("/")
+        if not public_url:
+            public_url = "http://localhost:3000"
+        public_ws_url = os.getenv("SZECKBOT_PUBLIC_WS_URL", "").strip()
+        raw_cors = os.getenv("SZECKBOT_CORS_ORIGINS", "").strip()
+        cors_origins = tuple(
+            o.strip().rstrip("/") for o in re.split(r"[\s,]+", raw_cors) if o.strip()
+        )
+        dj_llm_endpoint = os.getenv("SZECKBOT_DJ_LLM_ENDPOINT", "").strip()
+        dj_llm_api_key = os.getenv("SZECKBOT_DJ_LLM_API_KEY", "").strip()
+        dj_llm_model = os.getenv("SZECKBOT_DJ_LLM_MODEL", "").strip()
 
         return cls(
             discord_token=token,
@@ -79,4 +173,23 @@ class BotConfig:
             health_file=health_file,
             user_agent=user_agent,
             sponsorblock_enabled=sponsorblock_enabled,
+            sharded=sharded,
+            shard_count=shard_count,
+            max_concurrent_extractions=max_concurrent_extractions,
+            max_concurrent_ffmpeg=max_concurrent_ffmpeg,
+            ytdlp_health_probe=ytdlp_health_probe,
+            max_orchestra_bots=max_orchestra_bots,
+            worker_tokens=worker_tokens,
+            api_enabled=api_enabled,
+            api_host=api_host,
+            api_port=api_port,
+            discord_client_id=discord_client_id,
+            discord_client_secret=discord_client_secret,
+            session_secret=session_secret,
+            public_url=public_url,
+            public_ws_url=public_ws_url,
+            cors_origins=cors_origins,
+            dj_llm_endpoint=dj_llm_endpoint,
+            dj_llm_api_key=dj_llm_api_key,
+            dj_llm_model=dj_llm_model,
         )

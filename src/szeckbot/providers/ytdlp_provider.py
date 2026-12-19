@@ -8,7 +8,7 @@ import re
 import time
 from collections import OrderedDict
 from difflib import SequenceMatcher
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
@@ -23,18 +23,32 @@ from szeckbot.providers.models import (
     TrackNotFoundError,
     TrackUnavailableError,
 )
+from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.security.ssrf import (
     sanitize_input_text,
     validate_http_url_async,
     validate_thumbnail_url,
 )
 
+if TYPE_CHECKING:
+    from szeckbot.diagnostics import OperationalMetrics
+    from szeckbot.executors import ExecutorPool
+
 logger = logging.getLogger(__name__)
 
 # Conservative cache window before refreshing extracted stream URLs
 STREAM_URL_TTL_SECONDS = 3600.0
 SEARCH_CACHE_TTL_SECONDS = 300.0
-_NOISY_VARIANTS = ("nightcore", "slowed", "reverb", "8d", "karaoke", "instrumental", "cover", "live")
+_NOISY_VARIANTS = (
+    "nightcore",
+    "slowed",
+    "reverb",
+    "8d",
+    "karaoke",
+    "instrumental",
+    "cover",
+    "live",
+)
 
 
 def normalize_artist_name(artist: str) -> str:
@@ -131,6 +145,12 @@ def _detect_provider(url: str, extractor_key: str | None = None) -> str:
             return "soundcloud"
         if "bandcamp" in key:
             return "bandcamp"
+        if "mixcloud" in key:
+            return "mixcloud"
+        if "vimeo" in key:
+            return "vimeo"
+        if "twitch" in key:
+            return "twitch"
     host = (urlparse(url).hostname or "").lower()
     if "youtube" in host or "youtu.be" in host:
         return "youtube"
@@ -138,6 +158,12 @@ def _detect_provider(url: str, extractor_key: str | None = None) -> str:
         return "soundcloud"
     if "bandcamp" in host:
         return "bandcamp"
+    if "mixcloud" in host:
+        return "mixcloud"
+    if "vimeo" in host:
+        return "vimeo"
+    if "twitch.tv" in host:
+        return "twitch"
     return "ytdlp"
 
 
@@ -152,6 +178,8 @@ def _is_playlist_url(url: str) -> bool:
         return "/sets/" in path
     if "bandcamp" in host:
         return "/album/" in path
+    if "mixcloud" in host:
+        return "/playlists/" in path
     return False
 
 
@@ -268,13 +296,28 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
 class YtDlpProvider:
     """Thread-isolated yt-dlp provider with bounded concurrency, TTL caching, and TLS verification."""
 
-    def __init__(self, *, max_concurrent: int = 4, cache_size: int = 256) -> None:
+    def __init__(
+        self,
+        *,
+        max_concurrent: int = 4,
+        cache_size: int = 256,
+        executor: ExecutorPool | None = None,
+        metrics: OperationalMetrics | None = None,
+        breakers: BreakerRegistry | None = None,
+    ) -> None:
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
         self._cache_size = cache_size
+        self._executor = executor
+        self._metrics = metrics
+        self._breakers = breakers or BreakerRegistry()
         self._search_cache: OrderedDict[str, tuple[float, list[TrackMetadata]]] = OrderedDict()
 
     def _base_options(
-        self, *, flat: bool = False, playlist_end: int | None = None
+        self,
+        *,
+        flat: bool = False,
+        playlist_end: int | None = None,
+        youtube_client: str | None = None,
     ) -> dict[str, Any]:
         opts: dict[str, Any] = {
             "format": "bestaudio/best",
@@ -289,6 +332,8 @@ class YtDlpProvider:
         }
         if playlist_end is not None:
             opts["playlistend"] = playlist_end
+        if youtube_client:
+            opts["extractor_args"] = {"youtube": {"player_client": [youtube_client]}}
         return opts
 
     def _extract_sync(self, target: str, opts: dict[str, Any]) -> dict[str, Any]:
@@ -298,9 +343,24 @@ class YtDlpProvider:
             raise TrackNotFoundError("Extractor returned no metadata.")
         return info
 
-    async def _run_extract(self, target: str, opts: dict[str, Any]) -> dict[str, Any]:
+    async def _run_extract(
+        self, target: str, opts: dict[str, Any], *, provider_key: str = "ytdlp"
+    ) -> dict[str, Any]:
+        breaker = self._breakers.get(provider_key)
+        breaker.ensure_closed()
         async with self._semaphore:
-            return await asyncio.to_thread(self._extract_sync, target, opts)
+            try:
+                if self._executor is not None:
+                    res = await self._executor.run_extract(self._extract_sync, target, opts)
+                else:
+                    res = await asyncio.to_thread(self._extract_sync, target, opts)
+                breaker.record_success()
+                return res
+            except Exception as exc:
+                classified = _classify_ytdlp_error(exc)
+                if isinstance(classified, (ProviderRateLimitError, ProviderTemporaryError)):
+                    breaker.record_failure(classified)
+                raise
 
     def _get_cached_search(self, key: str) -> list[TrackMetadata] | None:
         entry = self._search_cache.get(key)
@@ -330,15 +390,22 @@ class YtDlpProvider:
         cache_key = f"{norm_source}:{bounded_limit}:{clean.lower()}"
         cached = self._get_cached_search(cache_key)
         if cached is not None:
+            if self._metrics is not None:
+                self._metrics.cache_hits += 1
             return cached
+        if self._metrics is not None:
+            self._metrics.cache_misses += 1
 
         prefix = "scsearch" if norm_source == "soundcloud" else "ytsearch"
         search_expr = f"{prefix}{bounded_limit}:{clean}"
         opts = self._base_options(flat=True, playlist_end=bounded_limit)
+        breaker_key = "soundcloud" if norm_source == "soundcloud" else "youtube"
 
         try:
-            info = await self._run_extract(search_expr, opts)
+            info = await self._run_extract(search_expr, opts, provider_key=breaker_key)
         except Exception as exc:
+            if isinstance(exc, (ProviderRateLimitError, ProviderTemporaryError)):
+                raise
             raise _classify_ytdlp_error(exc) from exc
 
         entries = info.get("entries")
@@ -385,12 +452,21 @@ class YtDlpProvider:
                 raise last_exc
             raise TrackNotFoundError(f"No playable match found for '{query}'.")
 
-        return max(
+        best_track = max(
             candidates,
-            key=lambda c: score_candidate_match(
-                title, artist, c, target_duration=target_duration
-            ),
+            key=lambda c: score_candidate_match(title, artist, c, target_duration=target_duration),
         )
+        best_score = score_candidate_match(
+            title, artist, best_track, target_duration=target_duration
+        )
+        logger.debug(
+            "Matched query '%s' -> '%s' (provider=%s score=%.1f)",
+            query,
+            best_track.title,
+            best_track.provider,
+            best_score,
+        )
+        return best_track
 
     async def resolve_url(
         self, url: str, *, max_playlist_items: int = 100
@@ -403,8 +479,12 @@ class YtDlpProvider:
         )
 
         try:
-            info = await self._run_extract(validated_url, opts)
+            info = await self._run_extract(
+                validated_url, opts, provider_key=_detect_provider(validated_url)
+            )
         except Exception as exc:
+            if isinstance(exc, (ProviderRateLimitError, ProviderTemporaryError)):
+                raise
             raise _classify_ytdlp_error(exc) from exc
 
         entries = info.get("entries")
@@ -442,12 +522,30 @@ class YtDlpProvider:
             return track
 
         validated_url = await validate_http_url_async(track.webpage_url)
-        opts = self._base_options(flat=False, playlist_end=None)
+        client_ladder: tuple[str | None, ...] = (
+            (None, "android_vr", "web_safari") if track.provider == "youtube" else (None,)
+        )
 
-        try:
-            info = await self._run_extract(validated_url, opts)
-        except Exception as exc:
-            raise _classify_ytdlp_error(exc) from exc
+        last_exc: Exception | None = None
+        info: dict[str, Any] | None = None
+        for yt_client in client_ladder:
+            opts = self._base_options(flat=False, playlist_end=None, youtube_client=yt_client)
+            try:
+                info = await self._run_extract(
+                    validated_url, opts, provider_key=track.provider or "ytdlp"
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                classified = _classify_ytdlp_error(exc)
+                if isinstance(classified, AgeRestrictedError):
+                    raise classified from exc
+                continue
+
+        if info is None:
+            if last_exc is not None:
+                raise _classify_ytdlp_error(last_exc) from last_exc
+            raise TrackUnavailableError(f"Could not extract '{track.title}'.")
 
         if "entries" in info and isinstance(info["entries"], list) and info["entries"]:
             first = info["entries"][0]

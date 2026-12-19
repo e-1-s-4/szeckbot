@@ -33,6 +33,8 @@ logs/
 node_modules/
 .next/
 coverage/
+tsconfig.tsbuildinfo
+.playwright-cli/
 .DS_Store
 .vscode/
 .idea/

@@ -1,7 +1,22 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Check, Copy, RotateCcw, Sliders } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  BookmarkPlus,
+  Check,
+  Copy,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Sliders,
+  Trash2,
+} from "lucide-react";
+import {
+  ApiClientOptions,
+  FilterProfilePayload,
+  UserFilterPreset,
+  apiRequest,
+} from "@/lib/bot-api";
 import {
   BUILTIN_PRESETS,
   EQ_BANDS,
@@ -11,18 +26,238 @@ import {
   buildPreviewFiltergraph,
 } from "@/lib/filter-engine";
 
-export function FilterStudio() {
+interface FilterStudioProps {
+  guildId?: string | null;
+  botIndex?: number;
+  authenticated?: boolean;
+  canControl?: boolean;
+  activeProfile?: FilterProfilePayload | null;
+  apiOpts?: ApiClientOptions;
+  onApplied?: () => void;
+}
+
+export function FilterStudio({
+  guildId = null,
+  botIndex = 0,
+  authenticated = false,
+  canControl = false,
+  activeProfile = null,
+  apiOpts,
+  onApplied,
+}: FilterStudioProps) {
   const [config, setConfig] = useState<FilterConfig>(BUILTIN_PRESETS[0]);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedGraph, setCopiedGraph] = useState(false);
+  const [savedPresets, setSavedPresets] = useState<UserFilterPreset[]>([]);
+  const [presetName, setPresetName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const filtergraph = useMemo(() => buildPreviewFiltergraph(config), [config]);
   const discordCommand = useMemo(() => buildDiscordFilterCommand(config), [config]);
+
+  const loadPresets = useCallback(async () => {
+    if (!authenticated) {
+      setSavedPresets([]);
+      return;
+    }
+    try {
+      const data = await apiRequest<{ presets: UserFilterPreset[] }>(
+        "/filter-presets",
+        { method: "GET" },
+        apiOpts,
+      );
+      setSavedPresets(data.presets ?? []);
+    } catch {
+      // Ignore transient errors while fetching saved presets
+    }
+  }, [authenticated, apiOpts]);
+
+  useEffect(() => {
+    if (!authenticated) {
+      return;
+    }
+    let active = true;
+    apiRequest<{ presets: UserFilterPreset[] }>(
+      "/filter-presets",
+      { method: "GET" },
+      apiOpts,
+    )
+      .then((data) => {
+        if (active) {
+          setSavedPresets(data.presets ?? []);
+        }
+      })
+      .catch(() => {
+        // Ignore transient errors while fetching saved presets
+      });
+    return () => {
+      active = false;
+    };
+  }, [authenticated, apiOpts]);
+
+  const syncFromPlayer = () => {
+    if (!activeProfile) {
+      return;
+    }
+    setConfig({
+      key: activeProfile.key || "custom",
+      label: activeProfile.label || "Custom",
+      speed: activeProfile.speed,
+      pitch: activeProfile.pitch,
+      bass: activeProfile.bass,
+      treble: activeProfile.treble,
+      loudnorm: activeProfile.loudnorm,
+      compressor: activeProfile.compressor,
+      stereoWidth: activeProfile.stereoWidth,
+      mono: activeProfile.mono,
+      vocalBoost: activeProfile.vocalBoost,
+      reverb: activeProfile.reverb,
+      echo: activeProfile.echo,
+      eqBands:
+        Array.isArray(activeProfile.eqBands) && activeProfile.eqBands.length === 10
+          ? [...activeProfile.eqBands]
+          : [...ZERO_EQ],
+    });
+    setFeedback({ kind: "ok", text: `Synced from active filter (${activeProfile.label}).` });
+  };
 
   const applyPreset = (presetKey: string) => {
     const found = BUILTIN_PRESETS.find((p) => p.key === presetKey);
     if (found) {
       setConfig({ ...found, eqBands: [...found.eqBands] });
+    }
+  };
+
+  const loadSavedPreset = (preset: UserFilterPreset) => {
+    setConfig({
+      key: preset.key || "custom",
+      label: preset.name,
+      speed: preset.speed,
+      pitch: preset.pitch,
+      bass: preset.bass,
+      treble: preset.treble,
+      loudnorm: preset.loudnorm,
+      compressor: preset.compressor,
+      stereoWidth: preset.stereoWidth,
+      mono: preset.mono,
+      vocalBoost: preset.vocalBoost,
+      reverb: preset.reverb,
+      echo: preset.echo,
+      eqBands:
+        Array.isArray(preset.eqBands) && preset.eqBands.length === 10
+          ? [...preset.eqBands]
+          : [...ZERO_EQ],
+    });
+  };
+
+  const applyToLivePlayer = async () => {
+    if (!guildId || !authenticated) {
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await apiRequest(
+        `/guilds/${guildId}/player/filter?bot_index=${botIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            botIndex,
+            key: config.key,
+            label: config.label,
+            speed: config.speed,
+            pitch: config.pitch,
+            bass: config.bass,
+            treble: config.treble,
+            loudnorm: config.loudnorm,
+            compressor: config.compressor,
+            stereoWidth: config.stereoWidth,
+            mono: config.mono,
+            vocalBoost: config.vocalBoost,
+            reverb: config.reverb,
+            echo: config.echo,
+            eqBands: config.eqBands,
+          }),
+        },
+        apiOpts,
+      );
+      setFeedback({ kind: "ok", text: "Applied filter profile live to Discord voice." });
+      onApplied?.();
+    } catch (err) {
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Failed to apply filter.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveCustomPreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = presetName.trim();
+    if (!trimmed || !authenticated) {
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await apiRequest(
+        "/filter-presets",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: trimmed,
+            key: config.key,
+            speed: config.speed,
+            pitch: config.pitch,
+            bass: config.bass,
+            treble: config.treble,
+            loudnorm: config.loudnorm,
+            compressor: config.compressor,
+            stereoWidth: config.stereoWidth,
+            mono: config.mono,
+            vocalBoost: config.vocalBoost,
+            reverb: config.reverb,
+            echo: config.echo,
+            eqBands: config.eqBands,
+          }),
+        },
+        apiOpts,
+      );
+      setPresetName("");
+      await loadPresets();
+      setFeedback({ kind: "ok", text: `Saved preset '${trimmed}'.` });
+    } catch (err) {
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Could not save preset.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteSavedPreset = async (name: string) => {
+    if (!authenticated) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiRequest(
+        `/filter-presets/${encodeURIComponent(name)}`,
+        { method: "DELETE" },
+        apiOpts,
+      );
+      await loadPresets();
+    } catch (err) {
+      setFeedback({
+        kind: "err",
+        text: err instanceof Error ? err.message : "Delete failed.",
+      });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -51,7 +286,6 @@ export function FilterStudio() {
     }
   };
 
-  // Build smooth SVG polyline coordinates for the 10-band EQ curve
   const svgPoints = useMemo(() => {
     const width = 560;
     const height = 110;
@@ -69,75 +303,178 @@ export function FilterStudio() {
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-lg font-semibold text-zinc-100 flex items-center gap-2">
+          <h2 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
             <Sliders className="h-4 w-4 text-indigo-400" />
             10-Band EQ &amp; FFmpeg Filtergraph Studio
           </h2>
-          <p className="text-sm text-zinc-400">
-            Configure real-time audio shaping matching{" "}
-            <code className="font-mono text-xs text-zinc-300">szeckbot.audio.filters</code> and
-            copy the exact Discord command.
+          <p className="text-sm text-slate-400">
+            Shape real-time DSP profiles for{" "}
+            <code className="font-mono text-xs text-slate-300">szeckbot.audio.filters</code>,
+            apply directly to Discord voice, or copy the slash command.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => applyPreset("off")}
-          className="inline-flex items-center gap-1.5 self-start rounded-md border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors cursor-pointer"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Reset Flat
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {authenticated && activeProfile && (
+            <button
+              type="button"
+              onClick={syncFromPlayer}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/10 bg-[#121722] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Sync Active
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => applyPreset("off")}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/10 bg-[#121722] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Flat
+          </button>
+          {authenticated && guildId && (
+            <button
+              type="button"
+              disabled={busy || !canControl}
+              onClick={() => void applyToLivePlayer()}
+              title={
+                canControl
+                  ? "Push filter live to the active Discord voice session"
+                  : "Requires DJ role or track requester permissions"
+              }
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-indigo-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 transition-colors cursor-pointer"
+            >
+              <Radio className="h-3.5 w-3.5" />
+              {busy ? "Applying..." : "Apply to Live Voice"}
+            </button>
+          )}
+        </div>
       </div>
 
+      {feedback && (
+        <div
+          className={`rounded-md border px-3.5 py-2.5 text-xs ${
+            feedback.kind === "ok"
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
       {/* Presets row */}
-      <div className="rounded-lg border border-white/10 bg-[#10131a] p-4">
-        <div className="mb-2.5 text-xs font-medium uppercase tracking-wider text-zinc-400">
-          Built-In Presets
+      <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-4">
+        <div>
+          <div className="mb-2.5 text-xs font-medium uppercase tracking-wider text-slate-400">
+            Built-In Presets
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {BUILTIN_PRESETS.map((preset) => {
+              const active = config.key === preset.key;
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  onClick={() => applyPreset(preset.key)}
+                  className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer border ${
+                    active
+                      ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
+                      : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {BUILTIN_PRESETS.map((preset) => {
-            const active = config.key === preset.key;
-            return (
-              <button
-                key={preset.key}
-                type="button"
-                onClick={() => applyPreset(preset.key)}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer border ${
-                  active
-                    ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
-                    : "border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/[0.08]"
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
-        </div>
+
+        {authenticated && (
+          <div className="border-t border-white/10 pt-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                Your Saved Presets ({savedPresets.length})
+              </span>
+              <form onSubmit={(e) => void saveCustomPreset(e)} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  maxLength={50}
+                  placeholder="Preset name..."
+                  className="h-9 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !presetName.trim()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5 text-indigo-400" />
+                  Save Preset
+                </button>
+              </form>
+            </div>
+            {savedPresets.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {savedPresets.map((p) => (
+                  <div
+                    key={p.name}
+                    className="inline-flex items-center rounded-md border border-white/10 bg-[#0D111A]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => loadSavedPreset(p)}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-200 hover:text-indigo-300 cursor-pointer"
+                    >
+                      {p.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteSavedPreset(p.name)}
+                      aria-label={`Delete preset ${p.name}`}
+                      className="border-l border-white/10 px-2 py-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* 10-Band EQ Console + Response Curve */}
-      <div className="rounded-lg border border-white/10 bg-[#10131a] p-5 space-y-5">
+      <div className="rounded-lg border border-white/10 bg-[#121722] p-5 space-y-5">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+          <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
             10-Band Graphic Equalizer (-12 dB to +12 dB)
           </span>
           <button
             type="button"
             onClick={() => setConfig((prev) => ({ ...prev, eqBands: [...ZERO_EQ] }))}
-            className="text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            className="text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
           >
             Zero EQ Bands
           </button>
         </div>
 
-        {/* SVG curve */}
-        <div className="w-full overflow-hidden rounded-md border border-white/5 bg-[#090b0f] p-2">
+        <div className="w-full overflow-hidden rounded-md border border-white/5 bg-[#0B0E14] p-2">
           <svg
             viewBox="0 0 560 110"
             className="h-28 w-full"
             aria-label="10-Band Equalizer Response Curve"
           >
-            <line x1="20" y1="55" x2="540" y2="55" stroke="rgba(255,255,255,0.12)" strokeDasharray="4 4" />
+            <line
+              x1="20"
+              y1="55"
+              x2="540"
+              y2="55"
+              stroke="rgba(255,255,255,0.12)"
+              strokeDasharray="4 4"
+            />
             <line x1="20" y1="22" x2="540" y2="22" stroke="rgba(255,255,255,0.05)" />
             <line x1="20" y1="88" x2="540" y2="88" stroke="rgba(255,255,255,0.05)" />
             <polyline
@@ -158,7 +495,7 @@ export function FilterStudio() {
                   cy={y}
                   r="4"
                   fill={Math.abs(gain) > 0.1 ? "#818cf8" : "#52525b"}
-                  stroke="#090b0f"
+                  stroke="#0B0E14"
                   strokeWidth="1.5"
                 />
               );
@@ -166,16 +503,15 @@ export function FilterStudio() {
           </svg>
         </div>
 
-        {/* 10 Sliders */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 lg:grid-cols-10">
           {EQ_BANDS.map((band, idx) => {
             const val = config.eqBands[idx] ?? 0;
             return (
               <div
                 key={band.key}
-                className="flex flex-col items-center rounded-md border border-white/5 bg-[#0b0d12] px-2 py-3"
+                className="flex flex-col items-center rounded-md border border-white/5 bg-[#0D111A] px-2 py-3"
               >
-                <span className="font-mono text-[11px] text-zinc-400">{band.label}</span>
+                <span className="font-mono text-[11px] text-slate-400">{band.label}</span>
                 <input
                   type="range"
                   min={-12}
@@ -187,8 +523,8 @@ export function FilterStudio() {
                   className="my-3 h-24 w-2 cursor-pointer [writing-mode:vertical-lr] [direction:rtl]"
                 />
                 <span
-                  className={`font-mono text-xs ${
-                    val > 0 ? "text-emerald-400" : val < 0 ? "text-amber-400" : "text-zinc-500"
+                  className={`font-mono text-xs tabular-nums ${
+                    val > 0 ? "text-emerald-400" : val < 0 ? "text-amber-400" : "text-slate-500"
                   }`}
                 >
                   {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}
@@ -201,15 +537,17 @@ export function FilterStudio() {
 
       {/* Dynamics, Time, Pitch & Spatial Controls */}
       <div className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-4">
-          <div className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+        <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-4">
+          <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
             Time, Pitch &amp; Spatial
           </div>
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-zinc-300">Playback Speed</span>
-              <span className="font-mono text-indigo-300">{config.speed.toFixed(2)}x</span>
+              <span className="text-slate-300">Playback Speed</span>
+              <span className="font-mono text-indigo-300 tabular-nums">
+                {config.speed.toFixed(2)}x
+              </span>
             </div>
             <input
               type="range"
@@ -226,8 +564,10 @@ export function FilterStudio() {
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-zinc-300">Pitch Shift</span>
-              <span className="font-mono text-indigo-300">{config.pitch.toFixed(2)}x</span>
+              <span className="text-slate-300">Pitch Shift</span>
+              <span className="font-mono text-indigo-300 tabular-nums">
+                {config.pitch.toFixed(2)}x
+              </span>
             </div>
             <input
               type="range"
@@ -244,8 +584,10 @@ export function FilterStudio() {
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-zinc-300">Stereo Width</span>
-              <span className="font-mono text-indigo-300">{config.stereoWidth.toFixed(2)}</span>
+              <span className="text-slate-300">Stereo Width</span>
+              <span className="font-mono text-indigo-300 tabular-nums">
+                {config.stereoWidth.toFixed(2)}
+              </span>
             </div>
             <input
               type="range"
@@ -262,8 +604,10 @@ export function FilterStudio() {
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-zinc-300">Room Reverb</span>
-              <span className="font-mono text-indigo-300">{config.reverb.toFixed(2)}</span>
+              <span className="text-slate-300">Room Reverb</span>
+              <span className="font-mono text-indigo-300 tabular-nums">
+                {config.reverb.toFixed(2)}
+              </span>
             </div>
             <input
               type="range"
@@ -279,8 +623,8 @@ export function FilterStudio() {
           </label>
         </div>
 
-        <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-4">
-          <div className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+        <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-4">
+          <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
             Processing Modules
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -305,10 +649,10 @@ export function FilterStudio() {
                       [field]: !p[field],
                     }))
                   }
-                  className={`flex items-center justify-between rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`flex min-h-[40px] items-center justify-between rounded-md border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                     checked
                       ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
-                      : "border-white/10 bg-[#0b0d12] text-zinc-400 hover:text-zinc-200"
+                      : "border-white/10 bg-[#0D111A] text-slate-400 hover:text-slate-200"
                   }`}
                 >
                   <span>{label}</span>
@@ -322,17 +666,21 @@ export function FilterStudio() {
 
       {/* Generated outputs */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-lg border border-white/10 bg-[#0b0d12] p-4">
+        <div className="rounded-lg border border-white/10 bg-[#0D111A] p-4">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
               Discord Slash Command
             </span>
             <button
               type="button"
-              onClick={() => copyText(discordCommand, "cmd")}
-              className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-200 hover:bg-white/10 cursor-pointer"
+              onClick={() => void copyText(discordCommand, "cmd")}
+              className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
             >
-              {copiedCmd ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copiedCmd ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
               {copiedCmd ? "Copied" : "Copy"}
             </button>
           </div>
@@ -341,17 +689,21 @@ export function FilterStudio() {
           </pre>
         </div>
 
-        <div className="rounded-lg border border-white/10 bg-[#0b0d12] p-4">
+        <div className="rounded-lg border border-white/10 bg-[#0D111A] p-4">
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
               Generated FFmpeg <code className="font-mono">-af</code> Graph
             </span>
             <button
               type="button"
-              onClick={() => copyText(filtergraph, "graph")}
-              className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-xs text-zinc-200 hover:bg-white/10 cursor-pointer"
+              onClick={() => void copyText(filtergraph, "graph")}
+              className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
             >
-              {copiedGraph ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copiedGraph ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
               {copiedGraph ? "Copied" : "Copy"}
             </button>
           </div>

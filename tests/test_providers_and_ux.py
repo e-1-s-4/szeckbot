@@ -82,9 +82,9 @@ def test_ytdlp_error_classification_chapters_and_scoring() -> None:
         provider="youtube",
         duration=150,
     )
-    assert score_candidate_match("Midnight City", "M83", clean, target_duration=243) > score_candidate_match(
-        "Midnight City", "M83", noisy, target_duration=243
-    )
+    assert score_candidate_match(
+        "Midnight City", "M83", clean, target_duration=243
+    ) > score_candidate_match("Midnight City", "M83", noisy, target_duration=243)
 
 
 async def test_ytdlp_provider_distinguishes_url_vs_search(monkeypatch: pytest.MonkeyPatch) -> None:

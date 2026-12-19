@@ -120,10 +120,10 @@ class GuildQueue:
         del self._items[start - 1 : end]
         return removed
 
-    def remove_by_requester(self, requester_id: int) -> list[QueuedTrack]:
-        removed = [item for item in self._items if item.requester_id == requester_id]
+    def remove_by_requester(self, requester_id: int) -> int:
+        before = len(self._items)
         self._items = [item for item in self._items if item.requester_id != requester_id]
-        return removed
+        return before - len(self._items)
 
     def search(self, query: str) -> list[tuple[int, QueuedTrack]]:
         needle = query.strip().lower()
@@ -178,9 +178,7 @@ class GuildQueue:
             remaining = list(items)
             ordered: list[QueuedTrack] = []
             while remaining:
-                last_artist = (
-                    _normalized_artist_key(ordered[-1].metadata.artist) if ordered else ""
-                )
+                last_artist = _normalized_artist_key(ordered[-1].metadata.artist) if ordered else ""
                 picked_idx = 0
                 for idx, cand in enumerate(remaining):
                     cand_artist = _normalized_artist_key(cand.metadata.artist)

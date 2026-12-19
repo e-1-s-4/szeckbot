@@ -1,4 +1,4 @@
-"""FFmpeg options builder and managed subprocess audio source."""
+"""FFmpeg options builder, global process cap, and managed subprocess audio source."""
 
 from __future__ import annotations
 
@@ -14,6 +14,43 @@ from szeckbot.audio.filters import FilterProfile, build_ffmpeg_filtergraph
 from szeckbot.security.ssrf import sanitize_header_value
 
 logger = logging.getLogger(__name__)
+
+_FFMPEG_CAP_LOCK = threading.Lock()
+_FFMPEG_CAP = 32
+_ACTIVE_FFMPEG = 0
+
+
+def set_ffmpeg_cap(limit: int) -> None:
+    global _FFMPEG_CAP
+    with _FFMPEG_CAP_LOCK:
+        _FFMPEG_CAP = max(1, min(256, int(limit)))
+
+
+def get_ffmpeg_cap() -> int:
+    with _FFMPEG_CAP_LOCK:
+        return _FFMPEG_CAP
+
+
+def active_ffmpeg_count() -> int:
+    with _FFMPEG_CAP_LOCK:
+        return _ACTIVE_FFMPEG
+
+
+def _acquire_ffmpeg_slot() -> None:
+    global _ACTIVE_FFMPEG
+    with _FFMPEG_CAP_LOCK:
+        if _ACTIVE_FFMPEG >= _FFMPEG_CAP:
+            raise RuntimeError(
+                f"FFmpeg global concurrency cap ({_ACTIVE_FFMPEG}/{_FFMPEG_CAP}) reached."
+            )
+        _ACTIVE_FFMPEG += 1
+
+
+def _release_ffmpeg_slot() -> None:
+    global _ACTIVE_FFMPEG
+    with _FFMPEG_CAP_LOCK:
+        if _ACTIVE_FFMPEG > 0:
+            _ACTIVE_FFMPEG -= 1
 
 
 def build_ffmpeg_options(
@@ -62,7 +99,7 @@ def build_ffmpeg_options(
 
 
 class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
-    """FFmpegPCMAudio wrapper guaranteeing explicit cleanup and bounded stderr diagnostics."""
+    """FFmpegPCMAudio wrapper guaranteeing explicit cleanup, global cap, and stderr capture."""
 
     def __init__(
         self,
@@ -74,13 +111,22 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
     ) -> None:
         self._stderr_tail: deque[str] = deque(maxlen=12)
         self._stderr_thread: threading.Thread | None = None
-        super().__init__(
-            source,
-            executable=executable,
-            before_options=before_options or None,
-            options=options,
-            stderr=cast(Any, subprocess.PIPE),
-        )
+        self._slot_held = False
+        _acquire_ffmpeg_slot()
+        self._slot_held = True
+        try:
+            super().__init__(
+                source,
+                executable=executable,
+                before_options=before_options or None,
+                options=options,
+                stderr=cast(Any, subprocess.PIPE),
+            )
+        except Exception:
+            if self._slot_held:
+                self._slot_held = False
+                _release_ffmpeg_slot()
+            raise
         proc: Any = getattr(self, "_process", None)
         if proc is not None and getattr(proc, "stderr", None) is not None:
             self._stderr_thread = threading.Thread(
@@ -117,19 +163,32 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         return " | ".join(list(self._stderr_tail)[-3:])
 
     def terminate_process(self) -> None:
-        proc: Any = getattr(self, "_process", None)
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+        try:
+            proc: Any = getattr(self, "_process", None)
+            if proc is not None and proc.poll() is None:
                 try:
+                    proc.terminate()
                     proc.wait(timeout=1.0)
-                except Exception as wait_exc:
-                    logger.debug("Wait after FFmpeg kill failed: %s", wait_exc)
-            except Exception as exc:
-                logger.debug("Error terminating FFmpeg process: %s", exc)
-        if self._stderr_thread is not None and self._stderr_thread.is_alive():
-            self._stderr_thread.join(timeout=0.3)
-        self.cleanup()
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception as wait_exc:
+                        logger.debug("Wait after FFmpeg kill failed: %s", wait_exc)
+                except Exception as exc:
+                    logger.debug("Error terminating FFmpeg process: %s", exc)
+            if self._stderr_thread is not None and self._stderr_thread.is_alive():
+                self._stderr_thread.join(timeout=0.3)
+            self.cleanup()
+        finally:
+            if self._slot_held:
+                self._slot_held = False
+                _release_ffmpeg_slot()
+
+    def cleanup(self) -> None:
+        try:
+            super().cleanup()
+        finally:
+            if self._slot_held:
+                self._slot_held = False
+                _release_ffmpeg_slot()

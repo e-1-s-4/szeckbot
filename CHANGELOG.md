@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.0] - 2026-12-19
+
+### Orchestra, Live Web Player, Discord Activity, Discovery, Social & Moderation
+- **Added** Multi-Bot Orchestra (`src/szeckbot/orchestra.py`) allowing Primary + Worker bots (`SZECKBOT_WORKER_TOKENS`) to join separate voice channels in the same server simultaneously, plus `/instances` inspection command.
+- **Added** embedded `aiohttp.web` REST + WebSocket backend (`src/szeckbot/web/`) with Discord OAuth2, Discord Activity `/auth/activity` exchange, HMAC-signed cookies, CSRF validation, and RBAC parity across Discord, Web Console, and Activity.
+- **Added** Live Web Player (`/`) and Discord Embedded App Activity (`/activity`) in Next.js (`@discord/embedded-app-sdk`) featuring live Canvas spectrum visualizer, collaborative queue drag-and-drop, synced karaoke lyrics, emoji reaction bursts, live quiz integration, and compliance-gated browser listen-along strictly for `browserPlayable` open audio sources (`403 source_restricted` for third-party/`yt-dlp` streams).
+- **Added** expanded provider registry (`src/szeckbot/providers/registry.py`) adding SomaFM & custom live internet `/radio`, Deezer & Tidal metadata-only resolvers, Vimeo, Mixcloud, Twitch streams, provider resilience circuit breaker + backoff, and off-loop `ProcessPoolExecutor`/`ThreadPoolExecutor` helpers (`src/szeckbot/executors.py`).
+- **Added** Social, Game & Personalization commands (`src/szeckbot/cogs/social.py`, `src/szeckbot/ui/wrapped.py`): `/wrapped` PNG card generator, `/leaderboard`, `/quiz` music trivia, `/soundboard` synthesized FFmpeg cues, `/playlist share|join` collaborative invite codes, `/queue import`, `/privacy` analytics opt-out, and `Message → Apps → Add to Queue` context menu.
+- **Added** `/dj <prompt>` natural-language Smart DJ (`src/szeckbot/providers/smart_dj.py`) with optional SSRF-guarded OpenAI-compatible JSON enhancer (`SZECKBOT_DJ_LLM_ENDPOINT`), plus early-skip downweighting (`SkipSignalRepository`) in Autoplay.
+- **Added** server moderation & audit logging (`src/szeckbot/security/moderation.py`): `/settings sources`, `/settings blocklist`, `/settings command_channels`, `/settings audit_channel`, `/settings soundboard`, and `/settings language` across 5 locales (`en`, `es`, `pt-BR`, `fr`, `de`), mirrored into the Companion Console and Activity UI (`lib/i18n.ts`).
+- **Added** SQLite forward migrations v4–v6 covering orchestra assignments, playlist share codes, user privacy flags, early-skip signals, moderation settings, audit channel, and guild locale.
+
 ## [2.1.0] - 2026-12-18
 
 ### Audio Engine, Discovery & Reliability Upgrade
@@ -16,7 +28,4 @@
 - **Removed** legacy monolithic root scripts (`vc.py`, `new_vc.py`, `2026_new.py`), dead `WELCOME_CHANNEL_ID` / `intents.members` block, global `TCPConnector` SSL disable monkey-patch, `'nocheckcertificate': True`, `'android_embedo'` typo, hardcoded guild/channel IDs, and infinite `os.execv` crash loops.
 - **Added** clean PEP 621 Python `3.12–3.13` package under `src/szeckbot/` with `discord.py[voice]>=2.7.1` (**DAVE E2EE** via `davey`), `yt-dlp[default]` + **Deno >= 2.3.0**, **FFmpeg**, and **SQLite** (`aiosqlite` WAL mode + versioned migrations).
 - **Added** multi-guild `PlayerManager` & `GuildPlayer` state machine (`IDLE -> LOADING -> PLAYING <-> PAUSED -> STOPPING -> IDLE`) guarded by per-guild `asyncio.Lock`, background next-track pre-resolution, stale stream URL refresh, and explicit FFmpeg subprocess termination.
-- **Added** Tier 1 features: advanced `/queue` operations (`view`, `remove`, `move`, `swap`, `jump`, `shuffle`, `clear`, `dedupe`, `leavecleanup`, Fair-Play Queue), `off`/`track`/`queue` loop modes, persistent `NowPlayingView` panels, dedicated Request Channel mode, persistent `/playlist`, `/favorites`, `/history`, `/settings`, and `/help`/`/about`/`/ping`/`/diagnostics`/`/stats`.
-- **Added** Tier 2 features: multi-select `/search`, LRCLIB plain & Live Synced `/lyrics`, seek/pause-safe real-time FFmpeg `/filter` presets + custom presets, democratic vote-skip, smart Autoplay Radio, and listening analytics.
-- **Added** Tier 3 features: `/chapters` & `/seek` chapter autocomplete, optional fail-open SponsorBlock segment skipping, and `/sleeptimer`.
 - **Added** security hardening (SSRF IP/DNS/redirect validation, token redaction log filter, per-user cooldowns, `shell=False` argument lists), CI workflow (`.github/workflows/ci.yml`), `Dockerfile`, `docker-compose.yml`, and comprehensive offline `pytest` suite.

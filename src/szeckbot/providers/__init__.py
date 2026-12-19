@@ -1,8 +1,12 @@
-"""Audio providers, lyrics, and metadata resolvers for Szeckbot."""
+"""Audio providers, lyrics, resilience, radio, registry, and metadata resolvers for Szeckbot."""
 
 from szeckbot.providers.direct_provider import DirectStreamProvider, is_supported_audio_attachment
 from szeckbot.providers.lyrics import LrclibClient, parse_lrc_lines
-from szeckbot.providers.metadata_resolver import MetadataResolver
+from szeckbot.providers.metadata_resolver import (
+    MetadataCollection,
+    MetadataQuery,
+    MetadataResolver,
+)
 from szeckbot.providers.models import (
     AgeRestrictedError,
     Chapter,
@@ -17,23 +21,42 @@ from szeckbot.providers.models import (
     TrackNotFoundError,
     TrackUnavailableError,
 )
+from szeckbot.providers.radio_provider import CURATED_STATIONS, RadioProvider, RadioStation
+from szeckbot.providers.registry import ProviderDescriptor, ProviderRegistry
+from szeckbot.providers.resilience import BreakerRegistry, CircuitBreaker, CircuitOpenError
 from szeckbot.providers.resolver import MediaResolver
+from szeckbot.providers.smart_dj import (
+    SmartDJPlan,
+    plan_smart_dj,
+    plan_smart_dj_deterministic,
+)
 from szeckbot.providers.sponsorblock import SponsorBlockClient, extract_youtube_video_id
 from szeckbot.providers.ytdlp_provider import YtDlpProvider
 
 __all__ = [
+    "CURATED_STATIONS",
     "AgeRestrictedError",
+    "BreakerRegistry",
     "Chapter",
+    "CircuitBreaker",
+    "CircuitOpenError",
     "DirectStreamProvider",
     "LrclibClient",
     "LyricLine",
     "LyricsResult",
     "MediaResolver",
+    "MetadataCollection",
+    "MetadataQuery",
     "MetadataResolver",
     "PlaylistResolution",
+    "ProviderDescriptor",
     "ProviderError",
     "ProviderRateLimitError",
+    "ProviderRegistry",
     "ProviderTemporaryError",
+    "RadioProvider",
+    "RadioStation",
+    "SmartDJPlan",
     "SponsorBlockClient",
     "SponsorSegment",
     "TrackMetadata",
@@ -43,4 +66,6 @@ __all__ = [
     "extract_youtube_video_id",
     "is_supported_audio_attachment",
     "parse_lrc_lines",
+    "plan_smart_dj",
+    "plan_smart_dj_deterministic",
 ]

@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import io
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
+from szeckbot.i18n import translate
 from szeckbot.providers.models import TrackMetadata
+from szeckbot.security.moderation import (
+    check_blocked_content,
+    is_text_channel_allowed,
+    log_audit_event,
+)
+from szeckbot.security.ssrf import SSRFError, validate_http_url_async
 from szeckbot.ui.embeds import build_queue_embed, error_embed, info_embed, success_embed
 from szeckbot.ui.views import QueuePaginationView
 from szeckbot.utils.formatting import format_duration, parse_range_spec
@@ -19,6 +26,50 @@ from szeckbot.utils.permissions import can_control_track, ensure_same_voice, is_
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+
+MAX_QUEUE_IMPORT_BYTES = 512 * 1024  # 512 KiB
+MAX_QUEUE_IMPORT_TRACKS = 100
+
+
+def parse_queue_import_payload(raw_bytes: bytes) -> list[dict[str, Any]]:
+    """Validate and extract track dicts from a /queue export JSON file."""
+    if len(raw_bytes) == 0 or len(raw_bytes) > MAX_QUEUE_IMPORT_BYTES:
+        raise ValueError("Queue JSON file must be between 1 byte and 512 KiB.")
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Uploaded file is not valid UTF-8 JSON.") from exc
+
+    raw_tracks = parsed.get("tracks") if isinstance(parsed, dict) else None
+    if not isinstance(raw_tracks, list) or not raw_tracks:
+        raise ValueError("JSON must be an object containing a non-empty 'tracks' array.")
+
+    cleaned: list[dict[str, Any]] = []
+    for entry in raw_tracks[:MAX_QUEUE_IMPORT_TRACKS]:
+        if not isinstance(entry, dict):
+            continue
+        url = str(entry.get("url") or "").strip()
+        if not url:
+            continue
+        cleaned.append(
+            {
+                "url": url[:600],
+                "title": str(entry.get("title") or "Unknown Title").strip()[:200],
+                "artist": str(entry.get("artist") or "Unknown").strip()[:120],
+                "provider": str(entry.get("provider") or "youtube").strip()[:40],
+                "duration": entry.get("duration")
+                if isinstance(entry.get("duration"), int)
+                else None,
+                "thumbnail_url": (
+                    str(entry["thumbnail_url"]).strip()[:500]
+                    if entry.get("thumbnail_url")
+                    else None
+                ),
+            }
+        )
+    if not cleaned:
+        raise ValueError("No valid track entries with URLs were found in JSON.")
+    return cleaned
 
 
 class QueueCog(
@@ -312,6 +363,13 @@ class QueueCog(
         async with player.lock:
             cleared = player.queue.clear()
         await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Queue Cleared",
+            f"Cleared **{cleared}** track(s) from the queue.",
+            actor_id=interaction.user.id,
+        )
         await interaction.response.send_message(
             embed=info_embed("Queue Cleared", f"Removed **{cleared}** queued track(s).")
         )
@@ -443,6 +501,14 @@ class QueueCog(
         async with player.lock:
             removed = player.queue.remove_by_requester(member.id)
         await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        if member.id != interaction.user.id:
+            await log_audit_event(
+                self.bot,
+                interaction.guild.id,
+                "Requester Tracks Removed",
+                f"Removed **{removed}** track(s) requested by <@{member.id}>.",
+                actor_id=interaction.user.id,
+            )
         await interaction.response.send_message(
             embed=info_embed(
                 "Queue Updated",
@@ -608,6 +674,135 @@ class QueueCog(
             ),
             file=file,
             ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="import", description="Import tracks from a JSON file produced by /queue export"
+    )
+    @app_commands.describe(file="JSON queue file (<= 512 KiB)")
+    async def import_cmd(self, interaction: discord.Interaction, file: discord.Attachment) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
+
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "DJ-Only Queue",
+                    "This server currently restricts queueing to DJs and server managers.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if file.size > MAX_QUEUE_IMPORT_BYTES:
+            await interaction.response.send_message(
+                embed=error_embed("File Too Large", "Queue import files must be <= 512 KiB."),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        try:
+            raw_bytes = await file.read()
+            entries = parse_queue_import_payload(raw_bytes)
+        except ValueError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Invalid Queue File", str(exc)), ephemeral=True
+            )
+            return
+
+        player = self.bot.players.get(interaction.guild.id)
+        user_queued = player.queue.count_for_requester(interaction.user.id)
+        registry = getattr(self.bot, "provider_registry", None)
+        queued: list[QueuedTrack] = []
+        skipped = 0
+
+        for item in entries:
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                skipped += 1
+                continue
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(queued) >= settings.max_user_queue_items
+            ):
+                skipped += 1
+                continue
+            dur = item["duration"]
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and isinstance(dur, int)
+                and dur > settings.max_track_duration
+            ):
+                skipped += 1
+                continue
+            if registry is not None and not registry.is_allowed(
+                item["provider"],
+                settings.enabled_sources,
+                settings.disabled_sources,
+            ):
+                skipped += 1
+                continue
+            try:
+                check_blocked_content(f"{item['title']} {item['url']}", settings)
+                safe_url = await validate_http_url_async(item["url"])
+            except (ValueError, SSRFError):
+                skipped += 1
+                continue
+
+            queued.append(
+                QueuedTrack(
+                    metadata=TrackMetadata(
+                        track_id=safe_url,
+                        title=item["title"],
+                        artist=item["artist"],
+                        webpage_url=safe_url,
+                        provider=item["provider"],
+                        duration=dur,
+                        thumbnail_url=item["thumbnail_url"],
+                        needs_stream_refresh=True,
+                    ),
+                    requester_id=interaction.user.id,
+                    requester_name=interaction.user.display_name,
+                    request_channel_id=interaction.channel_id or 0,
+                )
+            )
+
+        if not queued:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Import Skipped",
+                    "No tracks in the JSON file passed server URL, moderation, and queue checks.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await player.enqueue_and_play(queued, vc)
+        note = f" *({skipped} skipped by limits/filters.)*" if skipped else ""
+        await interaction.followup.send(
+            embed=success_embed(
+                "Queue Imported",
+                f"Queued **{len(queued)}** track(s) from `{file.filename}`.{note}",
+            )
         )
 
 

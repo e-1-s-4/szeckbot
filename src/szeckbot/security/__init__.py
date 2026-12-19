@@ -1,5 +1,13 @@
 """Security helpers for Szeckbot."""
 
+from szeckbot.security.moderation import (
+    check_blocked_content,
+    find_blocked_term,
+    is_text_channel_allowed,
+    log_audit_event,
+    parse_allowed_channel_ids,
+    parse_blocked_words,
+)
 from szeckbot.security.ratelimit import CooldownResult, UserCooldownLimiter
 from szeckbot.security.redaction import TokenRedactingFilter, redact_secrets
 from szeckbot.security.ssrf import (
@@ -19,7 +27,13 @@ __all__ = [
     "SSRFError",
     "TokenRedactingFilter",
     "UserCooldownLimiter",
+    "check_blocked_content",
+    "find_blocked_term",
     "is_disallowed_ip",
+    "is_text_channel_allowed",
+    "log_audit_event",
+    "parse_allowed_channel_ids",
+    "parse_blocked_words",
     "redact_secrets",
     "safe_fetch_bytes",
     "safe_fetch_json",

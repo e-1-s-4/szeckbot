@@ -120,6 +120,7 @@ class LrclibClient:
         *,
         query: str,
         artist: str | None = None,
+        duration: int | None = None,
         limit: int = 5,
     ) -> list[LyricsResult]:
         clean_title = _clean_search_title(query)
@@ -131,16 +132,19 @@ class LrclibClient:
         )
         if status != 200 or not isinstance(data, list):
             return []
-        results: list[LyricsResult] = []
+        scored: list[tuple[float, LyricsResult]] = []
         for item in data:
             if not isinstance(item, dict):
                 continue
             parsed = self._payload_to_result(item)
-            if parsed is not None:
-                results.append(parsed)
-            if len(results) >= limit:
-                break
-        return results
+            if parsed is None:
+                continue
+            score = 50.0 if parsed.synced_lyrics else 0.0
+            if duration and parsed.duration:
+                score -= abs(float(parsed.duration) - duration)
+            scored.append((score, parsed))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [res for _, res in scored[:limit]]
 
     async def _request_json_with_backoff(
         self, session: aiohttp.ClientSession, url: str

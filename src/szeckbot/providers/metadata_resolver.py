@@ -40,6 +40,10 @@ class MetadataQuery:
     duration: int | None = None
 
     @property
+    def duration_seconds(self) -> int | None:
+        return self.duration
+
+    @property
     def search_query(self) -> str:
         if self.artist:
             return f"{self.artist} - {self.title}"
@@ -56,12 +60,16 @@ class MetadataCollection:
 
 
 def is_metadata_only_url(url: str) -> str | None:
-    """Return 'spotify' or 'apple_music' if URL is a metadata-only external link."""
+    """Return provider key if URL is a metadata-only external link."""
     host = (urlparse(url).hostname or "").lower()
     if host == "open.spotify.com" or host.endswith(".spotify.com"):
         return "spotify"
     if host == "music.apple.com":
         return "apple_music"
+    if host == "deezer.com" or host == "www.deezer.com":
+        return "deezer"
+    if host == "tidal.com" or host == "listen.tidal.com":
+        return "tidal"
     return None
 
 
@@ -103,11 +111,7 @@ def _extract_spotify_embed_tracks(
         return None
 
     entity = (
-        payload.get("props", {})
-        .get("pageProps", {})
-        .get("state", {})
-        .get("data", {})
-        .get("entity")
+        payload.get("props", {}).get("pageProps", {}).get("state", {}).get("data", {}).get("entity")
     )
     if not isinstance(entity, dict):
         return None
@@ -167,7 +171,29 @@ class MetadataResolver:
             return await self._resolve_spotify(session, url, max_items=max_items)
         if provider == "apple_music":
             return await self._resolve_apple_music(session, url)
+        if provider == "deezer":
+            return await self._resolve_deezer(session, url, max_items=max_items)
+        if provider == "tidal":
+            return await self._resolve_tidal(session, url)
         raise TrackNotFoundError("URL is not a supported metadata-only service link.")
+
+    async def resolve_collection(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        *,
+        max_items: int = 50,
+    ) -> MetadataCollection:
+        res = await self.resolve(session, url, max_items=max_items)
+        if isinstance(res, MetadataCollection):
+            return res
+        return MetadataCollection(
+            title=res.title,
+            source_provider=res.source_provider,
+            source_url=url,
+            tracks=[res],
+            truncated=False,
+        )
 
     async def _resolve_spotify(
         self, session: aiohttp.ClientSession, url: str, *, max_items: int
@@ -226,6 +252,121 @@ class MetadataResolver:
         return await self._resolve_opengraph(
             session, url, source_provider="apple_music", allowed_hosts={"music.apple.com"}
         )
+
+    async def _resolve_deezer(
+        self, session: aiohttp.ClientSession, url: str, *, max_items: int
+    ) -> MetadataQuery | MetadataCollection:
+        parts = [p for p in urlparse(url).path.split("/") if p]
+        entity_type: str | None = None
+        entity_id: str | None = None
+        for kind in ("track", "album", "playlist"):
+            if kind in parts:
+                idx = parts.index(kind)
+                if idx + 1 < len(parts) and parts[idx + 1].isdigit():
+                    entity_type = kind
+                    entity_id = parts[idx + 1]
+                    break
+        if entity_type and entity_id:
+            api_url = f"https://api.deezer.com/{entity_type}/{entity_id}"
+            try:
+                status, data = await safe_fetch_json(
+                    session,
+                    api_url,
+                    headers={"User-Agent": self._user_agent},
+                    timeout_seconds=8.0,
+                    allowed_hosts={"api.deezer.com"},
+                )
+                if status == 200 and isinstance(data, dict) and not data.get("error"):
+                    if entity_type == "track":
+                        title = sanitize_input_text(str(data.get("title") or ""), max_length=200)
+                        artist_obj = data.get("artist")
+                        artist = (
+                            sanitize_input_text(str(artist_obj.get("name") or ""), max_length=120)
+                            if isinstance(artist_obj, dict)
+                            else ""
+                        )
+                        dur = (
+                            int(data["duration"]) if isinstance(data.get("duration"), int) else None
+                        )
+                        if title:
+                            return MetadataQuery(
+                                title=title,
+                                artist=artist,
+                                source_provider="deezer",
+                                source_url=url,
+                                duration=dur,
+                            )
+                    else:
+                        col_title = sanitize_input_text(
+                            str(data.get("title") or f"Deezer {entity_type.title()}"),
+                            max_length=200,
+                        )
+                        tracks_obj = data.get("tracks")
+                        raw_list = (
+                            tracks_obj.get("data", []) if isinstance(tracks_obj, dict) else []
+                        )
+                        parsed: list[MetadataQuery] = []
+                        if isinstance(raw_list, list):
+                            for row in raw_list[:max_items]:
+                                if not isinstance(row, dict):
+                                    continue
+                                t_title = sanitize_input_text(
+                                    str(row.get("title") or ""), max_length=200
+                                )
+                                a_obj = row.get("artist")
+                                t_artist = (
+                                    sanitize_input_text(
+                                        str(a_obj.get("name") or ""), max_length=120
+                                    )
+                                    if isinstance(a_obj, dict)
+                                    else ""
+                                )
+                                t_dur = (
+                                    int(row["duration"])
+                                    if isinstance(row.get("duration"), int)
+                                    else None
+                                )
+                                if t_title:
+                                    parsed.append(
+                                        MetadataQuery(
+                                            title=t_title,
+                                            artist=t_artist,
+                                            source_provider="deezer",
+                                            source_url=url,
+                                            duration=t_dur,
+                                        )
+                                    )
+                        if parsed:
+                            return MetadataCollection(
+                                title=col_title or "Deezer Collection",
+                                source_provider="deezer",
+                                source_url=url,
+                                tracks=parsed,
+                                truncated=isinstance(raw_list, list) and len(raw_list) > max_items,
+                            )
+            except Exception as exc:
+                logger.debug("Deezer public API lookup failed: %s", exc)
+
+        return await self._resolve_opengraph(
+            session,
+            url,
+            source_provider="deezer",
+            allowed_hosts={"deezer.com", "www.deezer.com"},
+        )
+
+    async def _resolve_tidal(self, session: aiohttp.ClientSession, url: str) -> MetadataQuery:
+        try:
+            return await self._resolve_opengraph(
+                session,
+                url,
+                source_provider="tidal",
+                allowed_hosts={"tidal.com", "listen.tidal.com"},
+            )
+        except TrackNotFoundError as exc:
+            raise TrackNotFoundError(
+                "Could not extract public metadata from Tidal link (page may require JS). "
+                "Try searching the song title directly."
+            ) from exc
 
     async def _resolve_opengraph(
         self,

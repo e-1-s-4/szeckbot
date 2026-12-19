@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot import __version__
+from szeckbot.audio.ffmpeg import active_ffmpeg_count, get_ffmpeg_cap
 from szeckbot.diagnostics import run_preflight
 from szeckbot.ui.embeds import error_embed, info_embed
 from szeckbot.ui.views import HelpView
@@ -88,6 +89,7 @@ class UtilityCog(commands.Cog):
             icon = {"ok": "OK", "warn": "WARN", "fail": "FAIL"}[check.status]
             lines.append(f"**[{icon}] {check.name}:** {check.detail}")
         lines.append(f"**[OK] SQLite Round-Trip:** {db_ms:.2f}ms")
+        lines.append(f"**[OK] FFmpeg Slots:** `{active_ffmpeg_count()}/{get_ffmpeg_cap()}` active")
         if metrics is not None:
             lines.append(
                 f"**[INFO] Operational Metrics:** played=`{metrics.tracks_played}` "
@@ -98,6 +100,47 @@ class UtilityCog(commands.Cog):
             embed=info_embed("Szeckbot System Diagnostics", "\n".join(lines)),
             ephemeral=True,
         )
+
+    @app_commands.command(
+        name="instances",
+        description="View active orchestra bot instances and invite worker bots for extra voice channels",
+    )
+    async def instances_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+        statuses = self.bot.orchestrator.status_list(guild_id=interaction.guild.id)
+        lines: list[str] = []
+        for st in statuses:
+            vc_txt = f" | VC: <#{st.voice_channel_id}>" if st.voice_channel_id else ""
+            inv_txt = f" | [Invite]({st.invite_url})" if st.invite_url else ""
+            err_txt = f" (`{st.error}`)" if st.error else ""
+            lines.append(
+                f"**#{st.bot_index} {st.role}** — `{st.status}` | Players: `{st.active_players}`{vc_txt}{inv_txt}{err_txt}"
+            )
+        embed = info_embed(
+            f"Bot Orchestra ({len(statuses)} instance(s))",
+            "\n".join(lines) if lines else "Single primary instance configured.",
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="activity",
+        description="Launch the Szeckbot Discord Activity listen-together experience",
+    )
+    async def activity_cmd(self, interaction: discord.Interaction) -> None:
+        activity_url = f"{self.bot.config.public_url}/activity"
+        try:
+            await interaction.response.launch_activity()
+            return
+        except Exception:
+            embed = info_embed(
+                "Szeckbot Companion & Activity",
+                (
+                    "Open the Szeckbot Activity directly from the Voice Channel **Activities** launcher, "
+                    f"or visit the Companion Web Console:\n{activity_url}"
+                ),
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 class StatsCog(
@@ -125,6 +168,7 @@ class StatsCog(
             f"**SQLite Latency:** {db_ms:.2f}ms\n"
             f"**Guilds:** {len(self.bot.guilds)}\n"
             f"**Active Voice Players:** {self.bot.players.active_count()}\n"
+            f"**FFmpeg Slots:** {active_ffmpeg_count()}/{get_ffmpeg_cap()}\n"
             f"**Queued Tracks:** {self.bot.players.total_queued_count()}\n"
             f"**Peak Memory (RSS):** {rss_mb:.1f} MiB",
         )

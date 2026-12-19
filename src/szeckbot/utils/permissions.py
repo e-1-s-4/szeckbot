@@ -1,9 +1,9 @@
-"""Voice channel alignment, DJ role, and democratic vote-skip permission guards."""
+"""Voice channel alignment, orchestra routing checks, DJ role, and democratic vote-skip permission guards."""
 
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 
@@ -47,11 +47,16 @@ def can_control_track(
         return True
     if player.current is not None and player.current.requester_id == member.id:
         return True
-    vc = member.guild.voice_client
-    if isinstance(vc, discord.VoiceClient) and vc.channel is not None:
-        human_members = [m for m in vc.channel.members if not m.bot]
-        if len(human_members) == 1 and human_members[0].id == member.id:
-            return True
+    vc = player.get_voice_client()
+    if vc is None:
+        raw_vc = member.guild.voice_client
+        vc = raw_vc if isinstance(raw_vc, discord.VoiceClient) else None
+    if vc is not None and getattr(vc, "channel", None) is not None:
+        chan = vc.channel
+        if chan is not None:
+            human_members = [m for m in chan.members if not m.bot]
+            if len(human_members) == 1 and human_members[0].id == member.id:
+                return True
     return False
 
 
@@ -60,7 +65,7 @@ async def ensure_same_voice(
     *,
     require_bot_connected: bool = False,
 ) -> discord.VoiceChannel | discord.StageChannel | None:
-    """Validate that the user is in a voice channel (and aligned with the bot's VC)."""
+    """Validate that the user is in a voice channel (and aligned with an orchestra bot when required)."""
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         await _send_ephemeral_error(interaction, "This command can only be used inside a server.")
         return None
@@ -72,6 +77,35 @@ async def ensure_same_voice(
             "Join a voice channel first so Szeckbot knows where to play audio.",
         )
         return None
+
+    orchestrator: Any = getattr(getattr(interaction, "client", None), "orchestrator", None)
+    if orchestrator is not None:
+        user_vc_id = int(user_voice.channel.id)
+        matched_idx = orchestrator.bot_index_in_channel(interaction.guild.id, user_vc_id)
+        if matched_idx is not None:
+            return user_voice.channel
+
+        active_channels = orchestrator.active_voice_channels(interaction.guild.id)
+        if require_bot_connected:
+            if active_channels:
+                first_cid = next(iter(active_channels.values()))
+                await _send_ephemeral_error(
+                    interaction,
+                    f"Join <#{first_cid}> to control Szeckbot's active session.",
+                )
+            else:
+                await _send_ephemeral_error(
+                    interaction, "Szeckbot is not connected to a voice channel."
+                )
+            return None
+
+        # For join/play commands, allow connecting if an idle bot instance is available for this VC.
+        try:
+            orchestrator.select_bot_for_voice(interaction.guild.id, user_vc_id)
+            return user_voice.channel
+        except Exception as exc:
+            await _send_ephemeral_error(interaction, str(exc))
+            return None
 
     bot_vc = interaction.guild.voice_client
     if require_bot_connected and (

@@ -1,4 +1,4 @@
-"""Unified media resolver routing URLs, searches, attachments, metadata links, and discovery."""
+"""Unified media resolver routing URLs, searches, radio, attachments, and metadata links."""
 
 from __future__ import annotations
 
@@ -20,7 +20,11 @@ from szeckbot.providers.models import (
     PlaylistResolution,
     TrackMetadata,
     TrackNotFoundError,
+    TrackUnavailableError,
 )
+from szeckbot.providers.radio_provider import RadioProvider
+from szeckbot.providers.registry import ProviderRegistry
+from szeckbot.providers.resilience import extraction_guild_id
 from szeckbot.providers.ytdlp_provider import YtDlpProvider
 from szeckbot.security.ssrf import sanitize_input_text, validate_http_url_async
 
@@ -43,59 +47,154 @@ class MediaResolver:
         direct: DirectStreamProvider,
         metadata: MetadataResolver,
         http_session: aiohttp.ClientSession,
+        radio: RadioProvider | None = None,
+        registry: ProviderRegistry | None = None,
     ) -> None:
         self._ytdlp = ytdlp
         self._direct = direct
         self._metadata = metadata
         self._http = http_session
+        self._radio = radio
+        self._registry = registry or ProviderRegistry()
+
+    def _assert_source_allowed(
+        self,
+        provider_key: str,
+        *,
+        enabled_sources_csv: str = "",
+        disabled_sources_csv: str = "",
+    ) -> None:
+        if not self._registry.is_source_allowed(
+            provider_key,
+            enabled_sources_csv=enabled_sources_csv,
+            disabled_sources_csv=disabled_sources_csv,
+        ):
+            raise TrackUnavailableError(
+                f"Source '{provider_key}' is disabled by server administrators."
+            )
 
     async def resolve_query(
         self,
         query: str,
         *,
         max_playlist_items: int = 100,
+        guild_id: int | None = None,
+        enabled_sources_csv: str = "",
+        disabled_sources_csv: str = "",
     ) -> TrackMetadata | PlaylistResolution:
         clean = sanitize_input_text(query, max_length=2048)
         if not clean:
             raise TrackNotFoundError("Please provide a song name or URL.")
 
-        if is_http_url(clean):
-            validated = await validate_http_url_async(clean)
-            if is_metadata_only_url(validated):
-                meta = await self._metadata.resolve(
-                    self._http, validated, max_items=min(max_playlist_items, 40)
+        token = extraction_guild_id.set(guild_id) if guild_id is not None else None
+        try:
+            if clean.lower().startswith("radio:") and self._radio is not None:
+                self._assert_source_allowed(
+                    "radio",
+                    enabled_sources_csv=enabled_sources_csv,
+                    disabled_sources_csv=disabled_sources_csv,
                 )
-                if isinstance(meta, MetadataCollection):
-                    return await self._resolve_metadata_collection(meta)
-                best = await self._ytdlp.search_best_match(
-                    title=meta.title,
-                    artist=meta.artist,
-                    target_duration=meta.duration,
-                )
-                return await self._ytdlp.resolve_stream(best)
+                station_q = clean.split(":", 1)[1].strip()
+                station = self._radio.get_curated(station_q)
+                if station is None:
+                    matches = await self._radio.search_stations(self._http, station_q, limit=1)
+                    if not matches:
+                        raise TrackNotFoundError(f"No radio station matched '{station_q}'.")
+                    station = matches[0]
+                return await self._radio.station_to_track(self._http, station)
 
-            if looks_like_direct_audio_url(validated):
-                return await self._direct.resolve_direct_url(self._http, validated)
+            if is_http_url(clean):
+                validated = await validate_http_url_async(clean)
+                matched_key = self._registry.match_url(validated)
+                if matched_key != "ytdlp":
+                    self._assert_source_allowed(
+                        matched_key,
+                        enabled_sources_csv=enabled_sources_csv,
+                        disabled_sources_csv=disabled_sources_csv,
+                    )
 
-            try:
-                return await self._ytdlp.resolve_url(
-                    validated, max_playlist_items=max_playlist_items
-                )
-            except Exception as ytdlp_exc:
-                try:
+                if is_metadata_only_url(validated):
+                    meta = await self._metadata.resolve(
+                        self._http, validated, max_items=min(max_playlist_items, 40)
+                    )
+                    if isinstance(meta, MetadataCollection):
+                        return await self._resolve_metadata_collection(
+                            meta,
+                            enabled_sources_csv=enabled_sources_csv,
+                            disabled_sources_csv=disabled_sources_csv,
+                        )
+                    self._assert_source_allowed(
+                        "youtube",
+                        enabled_sources_csv=enabled_sources_csv,
+                        disabled_sources_csv=disabled_sources_csv,
+                    )
+                    best = await self._ytdlp.search_best_match(
+                        title=meta.title,
+                        artist=meta.artist,
+                        target_duration=meta.duration,
+                    )
+                    return await self._ytdlp.resolve_stream(best)
+
+                if matched_key == "radio" and self._radio is not None:
+                    return await self._radio.resolve_radio_url(self._http, validated)
+
+                if looks_like_direct_audio_url(validated):
                     return await self._direct.resolve_direct_url(self._http, validated)
-                except Exception:
-                    raise ytdlp_exc from None
 
-        best = await self._ytdlp.search_best_match(title=clean)
-        return await self._ytdlp.resolve_stream(best)
+                try:
+                    resolved = await self._ytdlp.resolve_url(
+                        validated, max_playlist_items=max_playlist_items
+                    )
+                    if isinstance(resolved, TrackMetadata):
+                        self._assert_source_allowed(
+                            resolved.provider,
+                            enabled_sources_csv=enabled_sources_csv,
+                            disabled_sources_csv=disabled_sources_csv,
+                        )
+                    return resolved
+                except TrackUnavailableError:
+                    raise
+                except Exception as ytdlp_exc:
+                    try:
+                        self._assert_source_allowed(
+                            "direct",
+                            enabled_sources_csv=enabled_sources_csv,
+                            disabled_sources_csv=disabled_sources_csv,
+                        )
+                        return await self._direct.resolve_direct_url(self._http, validated)
+                    except TrackUnavailableError:
+                        raise
+                    except Exception:
+                        raise ytdlp_exc from None
+
+            self._assert_source_allowed(
+                "youtube",
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
+            best = await self._ytdlp.search_best_match(title=clean)
+            return await self._ytdlp.resolve_stream(best)
+        finally:
+            if token is not None:
+                extraction_guild_id.reset(token)
 
     async def _resolve_metadata_collection(
-        self, collection: MetadataCollection
+        self,
+        collection: MetadataCollection,
+        *,
+        enabled_sources_csv: str = "",
+        disabled_sources_csv: str = "",
     ) -> PlaylistResolution:
+        self._assert_source_allowed(
+            "youtube",
+            enabled_sources_csv=enabled_sources_csv,
+            disabled_sources_csv=disabled_sources_csv,
+        )
         sem = asyncio.Semaphore(3)
 
-        async def _match_one(item_title: str, item_artist: str, item_dur: int | None) -> TrackMetadata | None:
+        async def _match_one(
+            item_title: str, item_artist: str, item_dur: int | None
+        ) -> TrackMetadata | None:
             async with sem:
                 try:
                     return await self._ytdlp.search_best_match(
@@ -107,10 +206,7 @@ class MediaResolver:
                     return None
 
         resolved_list = await asyncio.gather(
-            *[
-                _match_one(item.title, item.artist, item.duration)
-                for item in collection.tracks
-            ]
+            *[_match_one(item.title, item.artist, item.duration) for item in collection.tracks]
         )
         tracks = [t for t in resolved_list if t is not None]
         if not tracks:
@@ -125,14 +221,60 @@ class MediaResolver:
         )
 
     async def search_tracks(
-        self, query: str, *, limit: int = 5, source: str = "youtube"
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        source: str = "youtube",
+        guild_id: int | None = None,
+        enabled_sources_csv: str = "",
+        disabled_sources_csv: str = "",
     ) -> list[TrackMetadata]:
-        return await self._ytdlp.search(query, limit=limit, source=source)
+        self._assert_source_allowed(
+            source,
+            enabled_sources_csv=enabled_sources_csv,
+            disabled_sources_csv=disabled_sources_csv,
+        )
+        token = extraction_guild_id.set(guild_id) if guild_id is not None else None
+        try:
+            if source == "radio" and self._radio is not None:
+                stations = await self._radio.search_stations(self._http, query, limit=limit)
+                return [
+                    await self._radio.station_to_track(self._http, st, probe_title=False)
+                    for st in stations
+                ]
+            return await self._ytdlp.search(query, limit=limit, source=source)
+        finally:
+            if token is not None:
+                extraction_guild_id.reset(token)
 
-    async def ensure_stream_ready(self, track: TrackMetadata) -> TrackMetadata:
-        if track.provider in {"direct", "attachment"} and track.stream_url:
+    async def ensure_stream_ready(
+        self, track: TrackMetadata, *, guild_id: int | None = None
+    ) -> TrackMetadata:
+        if track.provider in {"direct", "attachment", "radio"} and track.stream_url:
+            if track.provider == "radio" and self._radio is not None:
+                icy_name, stream_title = await self._radio.probe_icy_metadata(
+                    self._http, track.stream_url
+                )
+                if stream_title:
+                    return TrackMetadata(
+                        track_id=track.track_id,
+                        title=stream_title,
+                        artist=icy_name or track.artist,
+                        webpage_url=track.webpage_url,
+                        provider="radio",
+                        duration=None,
+                        stream_url=track.stream_url,
+                        is_live=True,
+                        needs_stream_refresh=False,
+                    )
             return track
-        return await self._ytdlp.resolve_stream(track)
+        token = extraction_guild_id.set(guild_id) if guild_id is not None else None
+        try:
+            return await self._ytdlp.resolve_stream(track)
+        finally:
+            if token is not None:
+                extraction_guild_id.reset(token)
 
     async def get_related_tracks(
         self,
@@ -141,7 +283,13 @@ class MediaResolver:
         exclude_urls: set[str],
         limit: int = 5,
         mode: str = "balanced",
+        guild_id: int | None = None,
     ) -> list[TrackMetadata]:
-        return await self._ytdlp.get_related(
-            track, exclude_urls=exclude_urls, limit=limit, mode=mode
-        )
+        token = extraction_guild_id.set(guild_id) if guild_id is not None else None
+        try:
+            return await self._ytdlp.get_related(
+                track, exclude_urls=exclude_urls, limit=limit, mode=mode
+            )
+        finally:
+            if token is not None:
+                extraction_guild_id.reset(token)

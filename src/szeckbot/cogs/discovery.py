@@ -18,7 +18,11 @@ from szeckbot.audio.filters import (
     normalize_eq_bands,
 )
 from szeckbot.audio.queue import QueuedTrack
+from szeckbot.i18n import resolve_locale, translate
 from szeckbot.providers.models import ProviderError, TrackMetadata
+from szeckbot.providers.radio_provider import CURATED_STATIONS
+from szeckbot.providers.smart_dj import plan_smart_dj
+from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import build_lyrics_embed, error_embed, info_embed, success_embed
 from szeckbot.ui.views import LyricsView, SearchSelectView
 from szeckbot.utils.permissions import can_control_track, ensure_same_voice, is_dj_or_admin
@@ -58,6 +62,7 @@ class DiscoveryCog(commands.Cog):
             app_commands.Choice(name="YouTube", value="youtube"),
             app_commands.Choice(name="SoundCloud", value="soundcloud"),
             app_commands.Choice(name="Bandcamp", value="bandcamp"),
+            app_commands.Choice(name="Radio Stations", value="radio"),
         ]
     )
     async def search_cmd(
@@ -77,19 +82,44 @@ class DiscoveryCog(commands.Cog):
             )
             return
 
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(query, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+
         await interaction.response.defer()
+
         if source is not None:
             provider_source = source.value
             await self.bot.user_prefs_repo.update_preferences(
                 interaction.user.id, preferred_source=provider_source
             )
         else:
-            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             provider_source = prefs.preferred_source or "youtube"
 
         try:
             results = await self.bot.media_resolver.search_tracks(
-                query, limit=8, source=provider_source
+                query,
+                limit=8,
+                source=provider_source,
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
             )
         except ProviderError as exc:
             await interaction.followup.send(
@@ -207,6 +237,213 @@ class DiscoveryCog(commands.Cog):
         if synced:
             view.start_sync_loop(msg)
 
+    async def _radio_station_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        needle = current.strip().lower()
+        choices = [
+            app_commands.Choice(name=f"{st.name} ({st.genre})"[:100], value=st.key)
+            for st in CURATED_STATIONS.values()
+            if not needle
+            or needle in st.key
+            or needle in st.name.lower()
+            or needle in st.genre.lower()
+        ]
+        return choices[:25]
+
+    @app_commands.command(
+        name="radio",
+        description="Tune into curated live internet radio or search Radio Browser streams",
+    )
+    @app_commands.describe(station="Curated station (lofi, synthwave, jazz, etc.) or search query")
+    @app_commands.autocomplete(station=_radio_station_autocomplete)
+    async def live_radio_cmd(self, interaction: discord.Interaction, station: str = "lofi") -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                ),
+                ephemeral=True,
+            )
+            return
+        if settings.dj_only_queue and not is_dj_or_admin(interaction.user, settings):
+            await interaction.response.send_message(
+                embed=error_embed("DJ-Only Queue", "Only DJs can start radio streams right now."),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(station, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        try:
+            meta = await self.bot.media_resolver.resolve_query(
+                f"radio:{station}",
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
+        except ProviderError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Radio Unavailable", str(exc)),
+                ephemeral=True,
+            )
+            return
+
+        track_meta = meta.tracks[0] if hasattr(meta, "tracks") else meta  # type: ignore[union-attr]
+        queued = QueuedTrack(
+            metadata=track_meta,
+            requester_id=interaction.user.id,
+            requester_name=interaction.user.display_name,
+            request_channel_id=interaction.channel_id or 0,
+        )
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        started, pos = await player.enqueue_and_play([queued], vc)
+        status_note = "Now streaming live" if started else f"Queued at **#{pos[0] if pos else 1}**"
+        await interaction.followup.send(
+            embed=success_embed(
+                "Live Radio Connected",
+                f"{status_note}: **{track_meta.title}** ({track_meta.artist})",
+            )
+        )
+
+    @app_commands.command(
+        name="dj",
+        description="Describe a mood, genre, or vibe and let Smart DJ queue a matching mix",
+    )
+    @app_commands.describe(
+        prompt="Natural language vibe (e.g. '90s rainy lofi study beats' or 'gym bass hype')",
+        apply_filter="Also apply Smart DJ's recommended FFmpeg audio preset",
+    )
+    async def smart_dj_cmd(
+        self,
+        interaction: discord.Interaction,
+        prompt: str,
+        apply_filter: bool = False,
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                ),
+                ephemeral=True,
+            )
+            return
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed("DJ-Only Queue", "Only DJs can run Smart DJ right now."),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(prompt, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        plan = await plan_smart_dj(
+            prompt,
+            session=self.bot.http_session,
+            endpoint=self.bot.config.dj_llm_endpoint,
+            api_key=self.bot.config.dj_llm_api_key,
+            model=self.bot.config.dj_llm_model,
+        )
+
+        chosen: list[QueuedTrack] = []
+        seen_urls: set[str] = set()
+        for q in plan.search_queries:
+            try:
+                hits = await self.bot.media_resolver.search_tracks(
+                    q,
+                    limit=3,
+                    source="youtube",
+                    guild_id=interaction.guild.id,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+            except ProviderError:
+                continue
+            for meta in hits:
+                if meta.webpage_url in seen_urls:
+                    continue
+                if (
+                    not is_dj
+                    and settings.max_track_duration > 0
+                    and meta.duration
+                    and meta.duration > settings.max_track_duration
+                ):
+                    continue
+                seen_urls.add(meta.webpage_url)
+                chosen.append(
+                    QueuedTrack(
+                        metadata=meta,
+                        requester_id=interaction.user.id,
+                        requester_name=interaction.user.display_name,
+                        request_channel_id=interaction.channel_id or 0,
+                    )
+                )
+                break
+            if len(chosen) >= 4:
+                break
+
+        if not chosen:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Smart DJ Empty", "Could not find playable tracks matching that prompt."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if apply_filter and plan.suggested_filter in FILTER_PRESETS:
+            await player.apply_filter(FILTER_PRESETS[plan.suggested_filter])
+        await player.enqueue_and_play(chosen, vc)
+
+        lines = [f"• **{t.metadata.title}** — {t.metadata.artist}" for t in chosen]
+        filter_note = (
+            f"\nApplied Preset: **{FILTER_PRESETS[plan.suggested_filter].label}**"
+            if apply_filter
+            else f"\nSuggested Preset: `{plan.suggested_filter}`"
+        )
+        await interaction.followup.send(
+            embed=success_embed(
+                f"Smart DJ — {plan.mood_label}",
+                "\n".join(lines) + filter_note,
+            )
+        )
+
 
 class DiscoverRadioCog(
     commands.GroupCog,
@@ -224,6 +461,16 @@ class DiscoverRadioCog(
     async def recommendations_cmd(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
             return
         await interaction.response.defer()
         seeds = await self.bot.history_repo.get_discovery_seeds(
@@ -296,9 +543,7 @@ class DiscoverRadioCog(
         name="radio", description="Start an endless radio mix from a song, artist, or active track"
     )
     @app_commands.describe(seed="Optional song/artist seed (defaults to active track or history)")
-    async def radio_cmd(
-        self, interaction: discord.Interaction, seed: str | None = None
-    ) -> None:
+    async def radio_cmd(self, interaction: discord.Interaction, seed: str | None = None) -> None:
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -308,6 +553,15 @@ class DiscoverRadioCog(
             return
         player = self.bot.players.get(interaction.guild.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
@@ -315,6 +569,15 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        if seed:
+            try:
+                check_blocked_content(seed, settings)
+            except ValueError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Moderation Filter", str(exc)),
+                    ephemeral=True,
+                )
+                return
 
         await interaction.response.defer()
         recent_urls = await self.bot.history_repo.get_recent_track_urls(
@@ -325,7 +588,13 @@ class DiscoverRadioCog(
         seed_track: TrackMetadata
         if seed:
             try:
-                resolved = await self.bot.media_resolver.resolve_query(seed, max_playlist_items=1)
+                resolved = await self.bot.media_resolver.resolve_query(
+                    seed,
+                    max_playlist_items=1,
+                    guild_id=interaction.guild.id,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
                 seed_track = resolved.tracks[0] if hasattr(resolved, "tracks") else resolved  # type: ignore[assignment]
             except ProviderError as exc:
                 await interaction.followup.send(
@@ -414,10 +683,26 @@ class DiscoverRadioCog(
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer()
         query = _MOOD_QUERIES.get(mood.value, mood.name)
         try:
-            results = await self.bot.media_resolver.search_tracks(query, limit=8)
+            results = await self.bot.media_resolver.search_tracks(
+                query,
+                limit=8,
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
         except ProviderError as exc:
             await interaction.followup.send(
                 embed=error_embed("Discovery Failed", str(exc)),
@@ -454,10 +739,26 @@ class DiscoverRadioCog(
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer()
         query = _DECADE_QUERIES.get(decade.value, f"best {decade.value} hits")
         try:
-            results = await self.bot.media_resolver.search_tracks(query, limit=8)
+            results = await self.bot.media_resolver.search_tracks(
+                query,
+                limit=8,
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
         except ProviderError as exc:
             await interaction.followup.send(
                 embed=error_embed("Discovery Failed", str(exc)),
@@ -604,9 +905,7 @@ class FilterCog(
         band_summary = " ".join(
             f"`{lbl}:{val:+.0f}`" for lbl, val in zip(EQ_BAND_LABELS, bands, strict=True)
         )
-        await interaction.followup.send(
-            embed=success_embed("10-Band EQ Applied", band_summary)
-        )
+        await interaction.followup.send(embed=success_embed("10-Band EQ Applied", band_summary))
 
     @app_commands.command(
         name="custom",

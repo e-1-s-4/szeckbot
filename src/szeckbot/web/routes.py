@@ -1,0 +1,1633 @@
+"""REST API route handlers for Szeckbot Web Dashboard and Discord Activity."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+from typing import TYPE_CHECKING, Any, cast
+
+import aiohttp
+import discord
+from aiohttp import web
+
+from szeckbot.audio.filters import (
+    FILTER_PRESETS,
+    FilterProfile,
+    clamp_extended_values,
+    clamp_filter_values,
+    normalize_eq_bands,
+)
+from szeckbot.audio.queue import LoopMode, QueuedTrack
+from szeckbot.audio.state import PlayerState
+from szeckbot.db.repositories import TrackInput
+from szeckbot.orchestra import OrchestraBusyError
+from szeckbot.providers.models import PlaylistResolution, ProviderError
+from szeckbot.security.moderation import (
+    check_blocked_content,
+    log_audit_event,
+    parse_allowed_channel_ids,
+    parse_blocked_words,
+)
+from szeckbot.security.ssrf import (
+    SSRFError,
+    _verify_response_peer_ip,
+    validate_http_url_async,
+)
+from szeckbot.utils.permissions import (
+    can_control_track,
+    compute_vote_skip_threshold,
+    is_dj_or_admin,
+)
+from szeckbot.web.auth import (
+    OAUTH_STATE_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    SessionManager,
+    WebSession,
+    authorize_guild_member,
+    build_discord_authorize_url,
+    exchange_discord_oauth_code,
+    resolve_member_role,
+)
+from szeckbot.web.ws import (
+    WebSocketHub,
+    is_browser_playable,
+    serialize_player_state,
+    serialize_track,
+)
+
+if TYPE_CHECKING:
+    from szeckbot.bot import Szeckbot
+
+logger = logging.getLogger(__name__)
+
+
+def _client_ip(request: web.Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded[:64]
+    return str(request.remote or "unknown")
+
+
+def _extract_token(request: web.Request) -> tuple[str | None, bool]:
+    auth_hdr = request.headers.get("Authorization", "")
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip(), True
+    cookie_tok = request.cookies.get(SESSION_COOKIE_NAME)
+    return cookie_tok, False
+
+
+def _parse_int_param(raw: str, name: str) -> int:
+    if not raw or not raw.isdigit():
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": f"Invalid {name}."}),
+            content_type="application/json",
+        )
+    return int(raw)
+
+
+def _bot_index_param(request: web.Request, body: dict[str, Any] | None = None) -> int:
+    raw: Any = request.query.get("bot_index")
+    if raw is None and body is not None:
+        raw = body.get("botIndex", body.get("bot_index"))
+    if raw is None:
+        return 0
+    try:
+        idx = int(raw)
+        return max(0, min(9, idx))
+    except (TypeError, ValueError):
+        return 0
+
+
+async def _json_body(request: web.Request) -> dict[str, Any]:
+    if not request.can_read_body:
+        return {}
+    try:
+        raw = await request.json()
+    except Exception as exc:
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "Invalid JSON body."}),
+            content_type="application/json",
+        ) from exc
+    if not isinstance(raw, dict):
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "JSON body must be an object."}),
+            content_type="application/json",
+        )
+    return raw
+
+
+class ApiRouter:
+    """Binds authenticated REST endpoints to an aiohttp.web Application."""
+
+    def __init__(self, bot: Szeckbot, sessions: SessionManager, ws_hub: WebSocketHub) -> None:
+        self.bot = bot
+        self.sessions = sessions
+        self.ws_hub = ws_hub
+
+    def register(self, app: web.Application) -> None:
+        app.router.add_get("/api/health", self.health)
+        app.router.add_get("/api/auth/login", self.auth_login)
+        app.router.add_get("/api/auth/callback", self.auth_callback)
+        app.router.add_post("/api/auth/logout", self.auth_logout)
+        app.router.add_get("/api/auth/me", self.auth_me)
+        app.router.add_post("/api/auth/activity", self.auth_activity)
+
+        app.router.add_get("/api/guilds", self.list_guilds)
+        app.router.add_get("/api/guilds/{guild_id}/players", self.guild_players)
+        app.router.add_get("/api/guilds/{guild_id}/state", self.guild_state)
+        app.router.add_get("/api/guilds/{guild_id}/stream", self.guild_stream)
+        app.router.add_get("/api/guilds/{guild_id}/search", self.guild_search)
+        app.router.add_get("/api/guilds/{guild_id}/lyrics", self.guild_lyrics)
+
+        app.router.add_post("/api/guilds/{guild_id}/play", self.guild_play)
+        app.router.add_post("/api/guilds/{guild_id}/player/pause", self.player_pause)
+        app.router.add_post("/api/guilds/{guild_id}/player/resume", self.player_resume)
+        app.router.add_post("/api/guilds/{guild_id}/player/skip", self.player_skip)
+        app.router.add_post("/api/guilds/{guild_id}/player/previous", self.player_previous)
+        app.router.add_post("/api/guilds/{guild_id}/player/stop", self.player_stop)
+        app.router.add_post("/api/guilds/{guild_id}/player/seek", self.player_seek)
+        app.router.add_post("/api/guilds/{guild_id}/player/volume", self.player_volume)
+        app.router.add_post("/api/guilds/{guild_id}/player/loop", self.player_loop)
+        app.router.add_post("/api/guilds/{guild_id}/player/autoplay", self.player_autoplay)
+        app.router.add_post("/api/guilds/{guild_id}/player/filter", self.player_filter)
+
+        app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
+        app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
+        app.router.add_post("/api/guilds/{guild_id}/queue/clear", self.queue_clear)
+        app.router.add_delete("/api/guilds/{guild_id}/queue/{pos}", self.queue_remove)
+
+        app.router.add_get("/api/guilds/{guild_id}/playlists", self.playlists_list)
+        app.router.add_post("/api/guilds/{guild_id}/playlists", self.playlists_create)
+        app.router.add_post("/api/guilds/{guild_id}/playlists/{name}/play", self.playlists_play)
+        app.router.add_delete("/api/guilds/{guild_id}/playlists/{name}", self.playlists_delete)
+
+        app.router.add_get("/api/favorites", self.favorites_list)
+        app.router.add_post("/api/favorites/toggle", self.favorites_toggle)
+        app.router.add_post("/api/guilds/{guild_id}/favorites/play", self.favorites_play)
+
+        app.router.add_get("/api/filter-presets", self.filter_presets_list)
+        app.router.add_post("/api/filter-presets", self.filter_presets_save)
+        app.router.add_delete("/api/filter-presets/{name}", self.filter_presets_delete)
+
+        app.router.add_get("/api/sources", self.sources_list)
+        app.router.add_get("/api/guilds/{guild_id}/settings", self.settings_get)
+        app.router.add_patch("/api/guilds/{guild_id}/settings", self.settings_patch)
+
+    async def sources_list(self, request: web.Request) -> web.Response:
+        _ = self._require_session(request)
+        return web.json_response({"sources": self.bot.provider_registry.health_snapshot()})
+
+    def _check_limit(self, key: str, *, limit: int, window: float) -> None:
+        allowed, retry = self.sessions.rate_limiter.check(key, limit=limit, window_seconds=window)
+        if not allowed:
+            raise web.HTTPTooManyRequests(
+                text=json.dumps({"error": "rate_limited", "retryAfter": round(retry, 1)}),
+                content_type="application/json",
+                headers={"Retry-After": str(max(1, int(retry)))},
+            )
+
+    def _require_session(self, request: web.Request, *, mutation: bool = False) -> WebSession:
+        token, is_bearer = _extract_token(request)
+        sess = self.sessions.get_session_from_token(token)
+        if sess is None:
+            raise web.HTTPUnauthorized(
+                text=json.dumps({"error": "Authentication required."}),
+                content_type="application/json",
+            )
+        if mutation and not is_bearer:
+            csrf = request.headers.get("X-CSRF-Token", "").strip()
+            if not csrf or not hmac.compare_digest(csrf, sess.csrf_token):
+                raise web.HTTPForbidden(
+                    text=json.dumps({"error": "Invalid or missing CSRF token."}),
+                    content_type="application/json",
+                )
+        ip = _client_ip(request)
+        self._check_limit(
+            f"{'m' if mutation else 'r'}:{sess.user_id}:{ip}",
+            limit=40 if mutation else 90,
+            window=15.0,
+        )
+        return sess
+
+    def _oauth_redirect_uri(self) -> str:
+        return f"{self.bot.config.public_url}/api/bot/auth/callback"
+
+    async def health(self, request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "ok": True,
+                "version": self.bot.config.version,
+                "botReady": self.bot.is_ready(),
+            }
+        )
+
+    async def auth_login(self, request: web.Request) -> web.Response:
+        self._check_limit(f"auth:{_client_ip(request)}", limit=15, window=60.0)
+        client_id = self.bot.config.discord_client_id
+        if not client_id or not self.bot.config.discord_client_secret:
+            return web.json_response(
+                {
+                    "error": "oauth_not_configured",
+                    "message": "Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in .env to enable Discord OAuth2 sign-in.",
+                },
+                status=503,
+            )
+        state = self.sessions.issue_oauth_state()
+        url = build_discord_authorize_url(
+            client_id=client_id,
+            redirect_uri=self._oauth_redirect_uri(),
+            state=state,
+        )
+        if request.query.get("format") == "json":
+            resp = web.json_response({"url": url})
+        else:
+            resp = web.HTTPFound(location=url)
+        secure_cookie = self.bot.config.public_url.startswith("https://")
+        resp.set_cookie(
+            OAUTH_STATE_COOKIE_NAME,
+            state,
+            max_age=600,
+            httponly=True,
+            samesite="Lax",
+            secure=secure_cookie,
+            path="/",
+        )
+        return resp
+
+    async def auth_callback(self, request: web.Request) -> web.Response:
+        self._check_limit(f"auth_cb:{_client_ip(request)}", limit=15, window=60.0)
+        code = request.query.get("code", "").strip()
+        state = request.query.get("state", "").strip()
+        cookie_state = request.cookies.get(OAUTH_STATE_COOKIE_NAME)
+        if not code or not self.sessions.consume_oauth_state(state, cookie_state):
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Invalid or expired OAuth state."}),
+                content_type="application/json",
+            )
+        try:
+            uid, username, avatar_url, guilds = await exchange_discord_oauth_code(
+                self.bot.http_session,
+                client_id=self.bot.config.discord_client_id,
+                client_secret=self.bot.config.discord_client_secret,
+                code=code,
+                redirect_uri=self._oauth_redirect_uri(),
+            )
+        except PermissionError as exc:
+            raise web.HTTPUnauthorized(
+                text=json.dumps({"error": str(exc)}),
+                content_type="application/json",
+            ) from exc
+
+        _, signed = self.sessions.create_session(
+            user_id=uid,
+            username=username,
+            avatar_url=avatar_url,
+            guilds=guilds,
+            auth_type="oauth",
+        )
+        redirect_to = f"{self.bot.config.public_url}/"
+        resp = web.HTTPFound(location=redirect_to)
+        secure_cookie = self.bot.config.public_url.startswith("https://")
+        resp.del_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+        resp.set_cookie(
+            SESSION_COOKIE_NAME,
+            signed,
+            max_age=86_400 * 3,
+            httponly=True,
+            samesite="Lax",
+            secure=secure_cookie,
+            path="/",
+        )
+        return resp
+
+    async def auth_logout(self, request: web.Request) -> web.Response:
+        token, is_bearer = _extract_token(request)
+        sess = self.sessions.get_session_from_token(token)
+        if sess is not None and not is_bearer:
+            csrf = request.headers.get("X-CSRF-Token", "").strip()
+            if not csrf or not hmac.compare_digest(csrf, sess.csrf_token):
+                raise web.HTTPForbidden(
+                    text=json.dumps({"error": "Invalid CSRF token."}),
+                    content_type="application/json",
+                )
+        self.sessions.revoke_token(token)
+        resp = web.json_response({"ok": True})
+        resp.del_cookie(SESSION_COOKIE_NAME, path="/")
+        return resp
+
+    async def auth_me(self, request: web.Request) -> web.Response:
+        token, _ = _extract_token(request)
+        sess = self.sessions.get_session_from_token(token)
+        oauth_ready = bool(
+            self.bot.config.discord_client_id and self.bot.config.discord_client_secret
+        )
+        ws_url = self.bot.config.public_ws_url or (
+            f"ws://{self.bot.config.api_host}:{self.bot.config.api_port}/ws"
+        )
+        if sess is None:
+            return web.json_response(
+                {
+                    "authenticated": False,
+                    "oauthConfigured": oauth_ready,
+                    "discordClientId": self.bot.config.discord_client_id or None,
+                    "wsUrl": ws_url,
+                }
+            )
+        return web.json_response(
+            {
+                "authenticated": True,
+                "oauthConfigured": oauth_ready,
+                "discordClientId": self.bot.config.discord_client_id or None,
+                "wsUrl": ws_url,
+                "csrfToken": sess.csrf_token,
+                "user": {
+                    "id": str(sess.user_id),
+                    "username": sess.username,
+                    "avatarUrl": sess.avatar_url,
+                    "authType": sess.auth_type,
+                },
+            }
+        )
+
+    async def auth_activity(self, request: web.Request) -> web.Response:
+        self._check_limit(f"act_auth:{_client_ip(request)}", limit=20, window=60.0)
+        body = await _json_body(request)
+        code = str(body.get("code") or "").strip()
+        if not code:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Missing authorization code."}),
+                content_type="application/json",
+            )
+        client_id = self.bot.config.discord_client_id
+        client_secret = self.bot.config.discord_client_secret
+        if not client_id or not client_secret:
+            return web.json_response(
+                {"error": "Discord OAuth client credentials are not configured on the server."},
+                status=503,
+            )
+        try:
+            uid, username, avatar_url, guilds = await exchange_discord_oauth_code(
+                self.bot.http_session,
+                client_id=client_id,
+                client_secret=client_secret,
+                code=code,
+                redirect_uri=None,
+            )
+        except PermissionError as exc:
+            raise web.HTTPUnauthorized(
+                text=json.dumps({"error": str(exc)}),
+                content_type="application/json",
+            ) from exc
+
+        # Optional guild hint ONLY used after verifying user membership AND Discord member presence.
+        raw_gid = str(body.get("guildId") or body.get("guild_id") or "").strip()
+        bound_gid = int(raw_gid) if raw_gid.isdigit() else None
+        if bound_gid is not None:
+            g = self.bot.get_guild(bound_gid)
+            if g is None or g.get_member(uid) is None:
+                bound_gid = None
+
+        sess, signed = self.sessions.create_session(
+            user_id=uid,
+            username=username,
+            avatar_url=avatar_url,
+            guilds=guilds,
+            auth_type="activity",
+            bound_guild_id=bound_gid,
+        )
+        return web.json_response(
+            {
+                "authenticated": True,
+                "token": signed,
+                "csrfToken": sess.csrf_token,
+                "user": {
+                    "id": str(sess.user_id),
+                    "username": sess.username,
+                    "avatarUrl": sess.avatar_url,
+                    "authType": "activity",
+                },
+            }
+        )
+
+    async def list_guilds(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        items: list[dict[str, Any]] = []
+        for gid, claim in sess.guilds.items():
+            if sess.bound_guild_id is not None and gid != sess.bound_guild_id:
+                continue
+            guild = self.bot.get_guild(gid)
+            if guild is None:
+                continue
+            member = guild.get_member(sess.user_id)
+            if member is None:
+                continue
+            settings = await self.bot.settings_repo.get_settings(gid)
+            role = resolve_member_role(member, settings)
+            active_bots = sum(
+                1 for p in self.bot.players.all_for_guild(gid) if p.current is not None
+            )
+            items.append(
+                {
+                    "id": str(gid),
+                    "name": getattr(guild, "name", claim.name),
+                    "iconUrl": claim.icon,
+                    "role": role,
+                    "activePlayers": active_bots,
+                    "voiceChannels": [
+                        {"id": str(vc.id), "name": vc.name}
+                        for vc in getattr(guild, "voice_channels", [])[:30]
+                    ],
+                }
+            )
+        return web.json_response({"guilds": items})
+
+    async def guild_players(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        players = [
+            await serialize_player_state(self.bot, gid, bot_index=idx, member=member)
+            for idx in range(self.bot.orchestrator.instance_count)
+        ]
+        return web.json_response({"players": players})
+
+    async def guild_state(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        bidx = _bot_index_param(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        state = await serialize_player_state(self.bot, gid, bot_index=bidx, member=member)
+        return web.json_response(state)
+
+    async def guild_stream(self, request: web.Request) -> web.StreamResponse:
+        """Strictly compliant open-source stream proxy for Activity synced listen-along."""
+        token, _ = _extract_token(request)
+        if not token:
+            q_tok = request.query.get("token", "").strip()
+            sess = self.sessions.get_session_from_token(q_tok) if q_tok else None
+            if sess is None:
+                raise web.HTTPUnauthorized(
+                    text=json.dumps({"error": "Authentication required."}),
+                    content_type="application/json",
+                )
+        else:
+            sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        bidx = _bot_index_param(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        player = self.bot.players.get(gid, bot_index=bidx)
+        if player.current is None:
+            return web.json_response({"error": "No track currently playing."}, status=404)
+
+        meta = player.current.metadata
+        if not is_browser_playable(meta):
+            return web.json_response(
+                {
+                    "error": "source_restricted",
+                    "message": (
+                        "Synced browser listen-along is disabled for third-party/yt-dlp sources "
+                        "and strictly allowed only for open Radio, Direct URL, and Discord attachment streams."
+                    ),
+                },
+                status=403,
+            )
+
+        stream_url = meta.stream_url or meta.webpage_url
+        try:
+            validated_url = await validate_http_url_async(stream_url)
+        except SSRFError as exc:
+            return web.json_response({"error": str(exc)}, status=403)
+
+        resp_stream = web.StreamResponse(status=200)
+        try:
+            async with self.bot.http_session.get(
+                validated_url,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=20.0),
+            ) as upstream:
+                _verify_response_peer_ip(upstream)
+                if upstream.status >= 400:
+                    return web.json_response(
+                        {"error": f"Upstream stream returned HTTP {upstream.status}."},
+                        status=502,
+                    )
+                ctype = upstream.headers.get("Content-Type", "audio/mpeg")
+                resp_stream.content_type = ctype.split(";")[0].strip() or "audio/mpeg"
+                resp_stream.headers["Cache-Control"] = "no-store"
+                await resp_stream.prepare(request)
+                async for chunk in upstream.content.iter_chunked(16384):
+                    await resp_stream.write(chunk)
+                await resp_stream.write_eof()
+                return resp_stream
+        except Exception as exc:
+            logger.debug("Stream proxy error for guild %s: %s", gid, exc)
+            return resp_stream
+
+    async def guild_search(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        query = request.query.get("q", "").strip()[:250]
+        if not query:
+            return web.json_response({"results": []})
+        try:
+            check_blocked_content(query, settings)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        source = request.query.get("source", "youtube").strip().lower()
+        if source not in {"youtube", "soundcloud", "bandcamp", "radio"}:
+            source = "youtube"
+        try:
+            results = await self.bot.media_resolver.search_tracks(
+                query,
+                limit=8,
+                source=source,
+                guild_id=gid,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
+        except ProviderError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"results": [serialize_track(t) for t in results]})
+
+    async def guild_lyrics(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        bidx = _bot_index_param(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        player = self.bot.players.get(gid, bot_index=bidx)
+        q = request.query.get("q", "").strip()[:200]
+        artist = request.query.get("artist", "").strip()[:120] or None
+        duration: int | None = None
+        if not q:
+            if player.current is None:
+                return web.json_response(
+                    {"lyrics": None, "message": "Nothing is currently playing."}
+                )
+            q = player.current.metadata.title
+            artist = player.current.metadata.artist
+            duration = player.current.metadata.duration
+
+        res = await self.bot.lyrics_client.get_lyrics(
+            self.bot.http_session, query=q, artist=artist, duration=duration
+        )
+        if res is None:
+            return web.json_response({"lyrics": None})
+        return web.json_response(
+            {
+                "lyrics": {
+                    "title": res.track_name,
+                    "artist": res.artist_name,
+                    "album": res.album_name,
+                    "plainLyrics": res.plain_lyrics,
+                    "syncedLines": [
+                        {"time": ln.timestamp_seconds, "text": ln.text} for ln in res.synced_lyrics
+                    ],
+                    "source": res.source,
+                }
+            }
+        )
+
+    def _resolve_target_voice_channel(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        body: dict[str, Any],
+        bot_index: int,
+    ) -> discord.VoiceChannel | discord.StageChannel:
+        player = self.bot.players.get(guild.id, bot_index=bot_index)
+        vc = player.get_voice_client()
+        if (
+            vc is not None
+            and getattr(vc, "is_connected", lambda: False)()
+            and vc.channel is not None
+        ):
+            return cast(discord.VoiceChannel | discord.StageChannel, vc.channel)
+
+        member_voice = getattr(member, "voice", None)
+        if member_voice is not None and member_voice.channel is not None:
+            return cast(discord.VoiceChannel | discord.StageChannel, member_voice.channel)
+
+        raw_vc_id = str(body.get("voiceChannelId") or body.get("voice_channel_id") or "").strip()
+        if raw_vc_id.isdigit():
+            chan = guild.get_channel(int(raw_vc_id))
+            if isinstance(chan, (discord.VoiceChannel, discord.StageChannel)):
+                return chan
+
+        raise ValueError("Join a voice channel in Discord or select a target voice channel first.")
+
+    async def guild_play(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        query = str(body.get("query") or "").strip()[:400]
+        if not query:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Provide a song title or supported URL."}),
+                content_type="application/json",
+            )
+        play_next = bool(body.get("playNext") or body.get("play_next") or False)
+
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            guild, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        is_dj = is_dj_or_admin(member, settings)
+        if settings.dj_only_queue and not is_dj:
+            return web.json_response(
+                {"error": "This server currently restricts queueing to DJs and admins."},
+                status=403,
+            )
+        try:
+            check_blocked_content(query, settings)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        try:
+            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
+            player = (
+                self.bot.players.get(gid, bot_index=bidx)
+                if "botIndex" in body or "bot_index" in body
+                else self.bot.players.for_voice(gid, vc_channel.id)
+            )
+        except (ValueError, OrchestraBusyError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        try:
+            resolved = await self.bot.media_resolver.resolve_query(
+                query,
+                max_playlist_items=25 if not is_dj else 100,
+                guild_id=gid,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            )
+        except (ProviderError, SSRFError, ValueError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        metas = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
+        queued: list[QueuedTrack] = []
+        for meta in metas:
+            if (
+                not is_dj
+                and settings.max_track_duration > 0
+                and meta.duration
+                and meta.duration > settings.max_track_duration
+            ):
+                continue
+            if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
+                break
+            queued.append(
+                QueuedTrack(
+                    metadata=meta,
+                    requester_id=member.id,
+                    requester_name=member.display_name,
+                    request_channel_id=player.last_text_channel_id or 0,
+                )
+            )
+        if not queued:
+            return web.json_response(
+                {"error": "No tracks fit the server duration or queue limits."},
+                status=400,
+            )
+
+        started_now, positions = await player.enqueue_and_play(
+            queued, vc_channel, play_next=play_next
+        )
+        await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
+        return web.json_response(
+            {
+                "ok": True,
+                "botIndex": player.bot_index,
+                "startedNow": started_now,
+                "queuedCount": len(queued),
+                "positions": positions,
+                "state": await serialize_player_state(
+                    self.bot, gid, bot_index=player.bot_index, member=member
+                ),
+            }
+        )
+
+    async def _control_guard(
+        self, request: web.Request, *, require_dj_only: bool = False
+    ) -> tuple[WebSession, int, int, discord.Member, Any, Any]:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            _, member, _, _ = authorize_guild_member(
+                self.bot, sess, gid, player=player, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        allowed = (
+            is_dj_or_admin(member, settings)
+            if require_dj_only
+            else can_control_track(member, player, settings)
+        )
+        if not allowed:
+            raise web.HTTPForbidden(
+                text=json.dumps(
+                    {"error": "DJ role or active track requester permission required."}
+                ),
+                content_type="application/json",
+            )
+        return sess, gid, bidx, member, player, body
+
+    async def player_pause(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        changed = await player.pause()
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": changed,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_resume(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        changed = await player.resume()
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": changed,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_skip(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            _, member, _, _ = authorize_guild_member(
+                self.bot, sess, gid, player=player, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        if player.current is None:
+            return web.json_response({"ok": False, "error": "Nothing is playing."}, status=400)
+
+        if can_control_track(member, player, settings):
+            await player.skip()
+            await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+            return web.json_response(
+                {
+                    "ok": True,
+                    "skipped": True,
+                    "state": await serialize_player_state(
+                        self.bot, gid, bot_index=bidx, member=member
+                    ),
+                }
+            )
+
+        # Democratic vote-skip for listeners
+        vc = player.get_voice_client()
+        vc_chan = getattr(vc, "channel", None) if vc is not None else None
+        threshold = compute_vote_skip_threshold(vc_chan, settings.vote_skip_ratio)
+        player.vote_skips.add(member.id)
+        if len(player.vote_skips) >= threshold:
+            await player.skip()
+            skipped = True
+        else:
+            skipped = False
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "skipped": skipped,
+                "votes": len(player.vote_skips),
+                "threshold": threshold,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_previous(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        prev = await player.previous()
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": prev is not None,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_stop(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        disconnect = bool(body.get("disconnect", False))
+        await player.stop(disconnect=disconnect)
+        await log_audit_event(
+            self.bot,
+            gid,
+            "Web/Activity Playback Stopped",
+            f"Playback stopped (`disconnect={disconnect}`) from Companion/Activity.",
+            actor_id=member.id,
+        )
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_seek(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        try:
+            pos = float(body.get("position", 0.0))
+        except (TypeError, ValueError) as exc:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Invalid seek position."}),
+                content_type="application/json",
+            ) from exc
+        if player.current is None:
+            return web.json_response({"error": "Nothing is playing."}, status=400)
+        await player.seek(max(0.0, pos))
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_volume(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        try:
+            vol = int(body.get("volume", 80))
+        except (TypeError, ValueError) as exc:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Volume must be an integer 0-200."}),
+                content_type="application/json",
+            ) from exc
+        await player.set_volume(max(0, min(200, vol)))
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_loop(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        raw_mode = str(body.get("mode") or "off").strip().lower()
+        try:
+            mode = LoopMode(raw_mode)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Loop mode must be off, track, or queue."}),
+                content_type="application/json",
+            ) from exc
+        await player.set_loop_mode(mode)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_autoplay(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        enabled = bool(body.get("enabled", not player.autoplay))
+        await player.set_autoplay(enabled)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_filter(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        preset_key = str(body.get("preset") or "").strip().lower()
+        if preset_key and preset_key in FILTER_PRESETS:
+            profile = FILTER_PRESETS[preset_key]
+        else:
+            s, p, b, t = clamp_filter_values(
+                speed=float(body.get("speed", 1.0)),
+                pitch=float(body.get("pitch", 1.0)),
+                bass=float(body.get("bass", 0.0)),
+                treble=float(body.get("treble", 0.0)),
+            )
+            sw, rev = clamp_extended_values(
+                stereo_width=float(body.get("stereoWidth", 1.0)),
+                reverb=float(body.get("reverb", 0.0)),
+            )
+            eq_raw = body.get("eqBands")
+            eq = normalize_eq_bands(eq_raw if isinstance(eq_raw, list) else None)
+            profile = FilterProfile(
+                key=str(body.get("key") or "custom")[:32],
+                label=str(body.get("label") or "Custom Studio")[:64],
+                speed=s,
+                pitch=p,
+                bass=b,
+                treble=t,
+                loudnorm=bool(body.get("loudnorm", False)),
+                compressor=bool(body.get("compressor", False)),
+                stereo_width=sw,
+                mono=bool(body.get("mono", False)),
+                vocal_boost=bool(body.get("vocalBoost", False)),
+                reverb=rev,
+                echo=bool(body.get("echo", False)),
+                eq_bands=eq,
+            )
+
+        if player.state in {PlayerState.PLAYING, PlayerState.PAUSED}:
+            await player.apply_filter(profile)
+        else:
+            async with player.lock:
+                player.filter_profile = profile
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_reorder(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        try:
+            from_pos = int(body.get("fromPos", body.get("from_pos", 0)))
+            to_pos = int(body.get("toPos", body.get("to_pos", 0)))
+        except (TypeError, ValueError) as exc:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Invalid queue positions."}),
+                content_type="application/json",
+            ) from exc
+        async with player.lock:
+            try:
+                player.queue.move(from_pos, to_pos)
+            except IndexError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_shuffle(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        smart = bool(body.get("smart", False))
+        recent = (
+            await self.bot.history_repo.get_recent_track_urls(gid, limit=25) if smart else set()
+        )
+        async with player.lock:
+            if smart:
+                player.queue.smart_shuffle(recent_urls=recent)
+            else:
+                player.queue.shuffle()
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_clear(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        async with player.lock:
+            cleared = player.queue.clear()
+        await log_audit_event(
+            self.bot,
+            gid,
+            "Web/Activity Queue Cleared",
+            f"Cleared **{cleared}** queued track(s) from Companion/Activity.",
+            actor_id=member.id,
+        )
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "cleared": cleared,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_remove(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        pos = _parse_int_param(request.match_info["pos"], "pos")
+        bidx = _bot_index_param(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            _, member, _, _ = authorize_guild_member(
+                self.bot, sess, gid, player=player, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        is_dj = is_dj_or_admin(member, settings)
+        async with player.lock:
+            if pos < 1 or pos > len(player.queue):
+                return web.json_response({"error": "Position out of range."}, status=400)
+            target = player.queue.items[pos - 1]
+            if not is_dj and target.requester_id != member.id:
+                return web.json_response(
+                    {"error": "You can only remove tracks you requested unless you are a DJ."},
+                    status=403,
+                )
+            removed = player.queue.remove(pos)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "removedTitle": removed.metadata.title,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def playlists_list(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        pls = await self.bot.playlist_repo.list_accessible_playlists(gid, sess.user_id)
+        return web.json_response(
+            {
+                "playlists": [
+                    {
+                        "id": pl.id,
+                        "name": pl.name,
+                        "ownerId": str(pl.owner_id),
+                        "isOwner": pl.owner_id == sess.user_id,
+                        "visibility": pl.visibility,
+                        "itemCount": pl.item_count,
+                        "voteScore": pl.vote_score,
+                    }
+                    for pl in pls
+                ]
+            }
+        )
+
+    async def playlists_create(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        name = str(body.get("name") or "").strip()[:60]
+        vis = "shared" if body.get("visibility") == "shared" else "private"
+        from_queue = bool(body.get("fromQueue", False))
+        bidx = _bot_index_param(request, body)
+        try:
+            pl = await self.bot.playlist_repo.create_playlist(
+                gid, sess.user_id, name, visibility=vis
+            )
+            if from_queue:
+                player = self.bot.players.get(gid, bot_index=bidx)
+                async with player.lock:
+                    q_tracks = ([player.current] if player.current else []) + list(
+                        player.queue.items
+                    )
+                if q_tracks:
+                    await self.bot.playlist_repo.add_items(
+                        pl.id,
+                        sess.user_id,
+                        [
+                            TrackInput(
+                                title=t.metadata.title,
+                                url=t.metadata.webpage_url,
+                                artist=t.metadata.artist,
+                                duration=t.metadata.duration,
+                                thumbnail_url=t.metadata.thumbnail_url,
+                                provider=t.metadata.provider,
+                            )
+                            for t in q_tracks
+                        ],
+                    )
+            return web.json_response({"ok": True, "name": pl.name, "visibility": pl.visibility})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def playlists_play(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        name = request.match_info["name"]
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            guild, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
+        if pl is None:
+            return web.json_response({"error": f"Playlist '{name}' not found."}, status=404)
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        if not items:
+            return web.json_response({"error": "Playlist is empty."}, status=400)
+        try:
+            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
+            player = (
+                self.bot.players.get(gid, bot_index=bidx)
+                if "botIndex" in body or "bot_index" in body
+                else self.bot.players.for_voice(gid, vc_channel.id)
+            )
+        except (ValueError, OrchestraBusyError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        from szeckbot.providers.models import TrackMetadata
+
+        queued = [
+            QueuedTrack(
+                metadata=TrackMetadata(
+                    track_id=it.url,
+                    title=it.title,
+                    artist=it.artist,
+                    webpage_url=it.url,
+                    provider=it.provider,
+                    duration=it.duration,
+                    thumbnail_url=it.thumbnail_url,
+                    needs_stream_refresh=True,
+                ),
+                requester_id=member.id,
+                requester_name=member.display_name,
+                request_channel_id=player.last_text_channel_id or 0,
+            )
+            for it in items
+        ]
+        await player.enqueue_and_play(queued, vc_channel)
+        await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
+        return web.json_response({"ok": True, "queuedCount": len(queued)})
+
+    async def playlists_delete(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        name = request.match_info["name"]
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        deleted = await self.bot.playlist_repo.delete_playlist(gid, sess.user_id, name)
+        if not deleted:
+            return web.json_response(
+                {"error": "Playlist not found or not owned by you."}, status=404
+            )
+        return web.json_response({"ok": True})
+
+    async def favorites_list(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        favs = await self.bot.favorites_repo.list_favorites(sess.user_id, limit=50)
+        return web.json_response(
+            {
+                "favorites": [
+                    {
+                        "title": f.title,
+                        "artist": f.artist,
+                        "url": f.url,
+                        "duration": f.duration,
+                        "provider": f.provider,
+                        "thumbnailUrl": f.thumbnail_url,
+                    }
+                    for f in favs
+                ]
+            }
+        )
+
+    async def favorites_toggle(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        body = await _json_body(request)
+        gid_raw = str(body.get("guildId") or body.get("guild_id") or "")
+        bidx = _bot_index_param(request, body)
+
+        url = str(body.get("url") or "").strip()[:500]
+        title = str(body.get("title") or "").strip()[:200]
+        artist = str(body.get("artist") or "Unknown").strip()[:120]
+        provider = str(body.get("provider") or "youtube").strip()[:40]
+        dur = body.get("duration")
+        thumb = str(body.get("thumbnailUrl") or "").strip()[:500] or None
+
+        if not url and gid_raw.isdigit():
+            gid = int(gid_raw)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            if player.current is not None:
+                m = player.current.metadata
+                url = m.webpage_url
+                title = m.title
+                artist = m.artist
+                provider = m.provider
+                dur = m.duration
+                thumb = m.thumbnail_url
+
+        if not url or not title:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "No track specified to favorite."}),
+                content_type="application/json",
+            )
+        added = await self.bot.favorites_repo.add_favorite(
+            sess.user_id,
+            TrackInput(
+                title=title,
+                url=url,
+                artist=artist,
+                duration=int(dur) if isinstance(dur, int) else None,
+                thumbnail_url=thumb,
+                provider=provider,
+            ),
+        )
+        if not added:
+            await self.bot.favorites_repo.remove_favorite(sess.user_id, url)
+        return web.json_response({"ok": True, "favorited": added})
+
+    async def favorites_play(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            guild, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        favs = await self.bot.favorites_repo.list_favorites(sess.user_id, limit=50)
+        if not favs:
+            return web.json_response({"error": "No favorite tracks saved."}, status=400)
+        try:
+            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
+            player = (
+                self.bot.players.get(gid, bot_index=bidx)
+                if "botIndex" in body or "bot_index" in body
+                else self.bot.players.for_voice(gid, vc_channel.id)
+            )
+        except (ValueError, OrchestraBusyError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        from szeckbot.providers.models import TrackMetadata
+
+        queued = [
+            QueuedTrack(
+                metadata=TrackMetadata(
+                    track_id=f.url,
+                    title=f.title,
+                    artist=f.artist,
+                    webpage_url=f.url,
+                    provider=f.provider,
+                    duration=f.duration,
+                    thumbnail_url=f.thumbnail_url,
+                    needs_stream_refresh=True,
+                ),
+                requester_id=member.id,
+                requester_name=member.display_name,
+                request_channel_id=player.last_text_channel_id or 0,
+            )
+            for f in favs
+        ]
+        await player.enqueue_and_play(queued, vc_channel)
+        await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
+        return web.json_response({"ok": True, "queuedCount": len(queued)})
+
+    async def filter_presets_list(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        presets = await self.bot.filter_repo.list_presets(sess.user_id)
+        out: list[dict[str, Any]] = []
+        for p in presets:
+            extra: dict[str, Any] = {}
+            try:
+                parsed = json.loads(p.extra_json or "{}")
+                if isinstance(parsed, dict):
+                    extra = parsed
+            except json.JSONDecodeError:
+                extra = {}
+            out.append(
+                {
+                    "name": p.name,
+                    "key": p.filter_key,
+                    "speed": p.speed,
+                    "pitch": p.pitch,
+                    "bass": p.bass,
+                    "treble": p.treble,
+                    "loudnorm": p.loudnorm,
+                    "compressor": bool(extra.get("compressor", False)),
+                    "stereoWidth": float(extra.get("stereo_width", 1.0)),
+                    "mono": bool(extra.get("mono", False)),
+                    "vocalBoost": bool(extra.get("vocal_boost", False)),
+                    "reverb": float(extra.get("reverb", 0.0)),
+                    "echo": bool(extra.get("echo", False)),
+                    "eqBands": list(normalize_eq_bands(extra.get("eq_bands"))),
+                }
+            )
+        return web.json_response({"presets": out})
+
+    async def filter_presets_save(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        body = await _json_body(request)
+        name = str(body.get("name") or "").strip()[:50]
+        s, p, b, t = clamp_filter_values(
+            speed=float(body.get("speed", 1.0)),
+            pitch=float(body.get("pitch", 1.0)),
+            bass=float(body.get("bass", 0.0)),
+            treble=float(body.get("treble", 0.0)),
+        )
+        sw, rev = clamp_extended_values(
+            stereo_width=float(body.get("stereoWidth", 1.0)),
+            reverb=float(body.get("reverb", 0.0)),
+        )
+        eq = normalize_eq_bands(
+            body.get("eqBands") if isinstance(body.get("eqBands"), list) else None
+        )
+        extra = json.dumps(
+            {
+                "compressor": bool(body.get("compressor", False)),
+                "stereo_width": sw,
+                "mono": bool(body.get("mono", False)),
+                "vocal_boost": bool(body.get("vocalBoost", False)),
+                "reverb": rev,
+                "echo": bool(body.get("echo", False)),
+                "eq_bands": list(eq),
+            }
+        )
+        try:
+            saved = await self.bot.filter_repo.save_preset(
+                user_id=sess.user_id,
+                name=name,
+                filter_key=str(body.get("key") or "custom")[:32],
+                speed=s,
+                pitch=p,
+                bass=b,
+                treble=t,
+                loudnorm=bool(body.get("loudnorm", False)),
+                extra_json=extra,
+            )
+            return web.json_response({"ok": True, "name": saved.name})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def filter_presets_delete(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        name = request.match_info["name"]
+        deleted = await self.bot.filter_repo.delete_preset(sess.user_id, name)
+        if not deleted:
+            return web.json_response({"error": "Preset not found."}, status=404)
+        return web.json_response({"ok": True})
+
+    async def settings_get(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, role, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        return web.json_response(
+            {
+                "role": role,
+                "canEdit": member.guild_permissions.administrator
+                or member.guild_permissions.manage_guild,
+                "settings": {
+                    "defaultVolume": settings.default_volume,
+                    "maxQueueSize": settings.max_queue_size,
+                    "maxUserQueueItems": settings.max_user_queue_items,
+                    "inactivityTimeout": settings.inactivity_timeout,
+                    "voteSkipRatio": settings.vote_skip_ratio,
+                    "autoplayDefault": settings.autoplay_default,
+                    "autoplayMode": settings.autoplay_mode,
+                    "crossfadeSeconds": settings.crossfade_seconds,
+                    "fairQueue": settings.fair_queue,
+                    "stay24_7": settings.stay_24_7,
+                    "loudnorm": settings.loudnorm,
+                    "sponsorblock": settings.sponsorblock,
+                    "djOnlyQueue": settings.dj_only_queue,
+                    "enabledSources": settings.enabled_sources,
+                    "disabledSources": settings.disabled_sources,
+                    "allowedTextChannelIds": settings.allowed_text_channel_ids,
+                    "blockedWords": parse_blocked_words(settings.blocked_words_json),
+                    "auditChannelId": (
+                        str(settings.audit_channel_id) if settings.audit_channel_id else None
+                    ),
+                    "soundboardEnabled": settings.soundboard_enabled,
+                    "locale": settings.locale,
+                },
+            }
+        )
+
+    async def settings_patch(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, _, _ = authorize_guild_member(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        if not (member.guild_permissions.administrator or member.guild_permissions.manage_guild):
+            return web.json_response(
+                {"error": "Manage Server or Administrator permission required to edit settings."},
+                status=403,
+            )
+
+        updates: dict[str, Any] = {}
+        if "defaultVolume" in body:
+            updates["default_volume"] = max(0, min(200, int(body["defaultVolume"])))
+        if "maxQueueSize" in body:
+            updates["max_queue_size"] = max(1, min(1000, int(body["maxQueueSize"])))
+        if "maxUserQueueItems" in body:
+            updates["max_user_queue_items"] = max(0, min(200, int(body["maxUserQueueItems"])))
+        if "inactivityTimeout" in body:
+            updates["inactivity_timeout"] = max(30, min(3600, int(body["inactivityTimeout"])))
+        if "voteSkipRatio" in body:
+            updates["vote_skip_ratio"] = max(0.1, min(1.0, float(body["voteSkipRatio"])))
+        if "autoplayDefault" in body:
+            updates["autoplay_default"] = bool(body["autoplayDefault"])
+        if "autoplayMode" in body and str(body["autoplayMode"]) in {
+            "balanced",
+            "discovery",
+            "artist",
+        }:
+            updates["autoplay_mode"] = str(body["autoplayMode"])
+        if "crossfadeSeconds" in body:
+            updates["crossfade_seconds"] = max(0, min(8, int(body["crossfadeSeconds"])))
+        if "fairQueue" in body:
+            updates["fair_queue"] = bool(body["fairQueue"])
+        if "stay24_7" in body:
+            updates["stay_24_7"] = bool(body["stay24_7"])
+        if "loudnorm" in body:
+            updates["loudnorm"] = bool(body["loudnorm"])
+        if "sponsorblock" in body:
+            updates["sponsorblock"] = bool(body["sponsorblock"])
+        if "djOnlyQueue" in body:
+            updates["dj_only_queue"] = bool(body["djOnlyQueue"])
+        if "enabledSources" in body:
+            updates["enabled_sources"] = str(body["enabledSources"])[:250]
+        if "disabledSources" in body:
+            updates["disabled_sources"] = str(body["disabledSources"])[:250]
+        if "allowedTextChannelIds" in body:
+            parsed_chans = parse_allowed_channel_ids(str(body["allowedTextChannelIds"] or ""))
+            updates["allowed_text_channel_ids"] = ",".join(str(cid) for cid in sorted(parsed_chans))
+        if "blockedWords" in body and isinstance(body["blockedWords"], list):
+            clean_words = parse_blocked_words(json.dumps(body["blockedWords"]))
+            updates["blocked_words_json"] = json.dumps(clean_words)
+        if "auditChannelId" in body:
+            raw_audit = str(body["auditChannelId"] or "").strip()
+            updates["audit_channel_id"] = int(raw_audit) if raw_audit.isdigit() else None
+        if "soundboardEnabled" in body:
+            updates["soundboard_enabled"] = bool(body["soundboardEnabled"])
+        if "locale" in body and str(body["locale"]) in {"en", "es", "pt-BR", "fr", "de"}:
+            updates["locale"] = str(body["locale"])
+
+        if updates:
+            await self.bot.settings_repo.update_settings(gid, **updates)
+            await log_audit_event(
+                self.bot,
+                gid,
+                "Web Settings Updated",
+                f"Updated fields: {', '.join(sorted(updates.keys()))}",
+                actor_id=member.id,
+            )
+        await self.ws_hub.broadcast_state(gid, bot_index=0)
+        return await self.settings_get(request)
