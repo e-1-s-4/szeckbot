@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 _FFMPEG_CAP_LOCK = threading.Lock()
 _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
-_PCM_CHECK_FRAME_LIMIT = 50
+_PCM_CHECK_FRAME_LIMIT = 750
+_PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
 
 
 def _pcm_frame_peak(frame: bytes) -> int:
@@ -225,14 +226,26 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                         peak,
                         len(frame),
                     )
+                elif self._pcm_frames_read in _PCM_SILENCE_WARN_FRAMES:
+                    logger.warning(
+                        "FFmpeg PCM output is silent after %d frames (%.1fs, stderr=%s)",
+                        self._pcm_frames_read,
+                        self._pcm_frames_read * 0.02,
+                        self.stderr_summary or "none",
+                    )
                 elif self._pcm_frames_read >= _PCM_CHECK_FRAME_LIMIT:
                     self._pcm_check_done = True
                     logger.warning(
-                        "FFmpeg PCM output is silent after %d frames (stderr=%s)",
+                        "FFmpeg PCM output remained silent after %d frames (%.1fs, stderr=%s)",
                         self._pcm_frames_read,
+                        self._pcm_frames_read * 0.02,
                         self.stderr_summary or "none",
                     )
         return frame
+
+    @property
+    def pcm_stats(self) -> tuple[int, int]:
+        return self._pcm_frames_read, self._pcm_peak_seen
 
     @property
     def returncode(self) -> int | None:

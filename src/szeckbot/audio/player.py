@@ -767,6 +767,11 @@ class GuildPlayer:
                             err is not None,
                         )
 
+                await self._wait_for_dave_ready(vc, timeout=5.0)
+                if active_gen != self._generation or not vc.is_connected():
+                    self._cleanup_active_source()
+                    return False
+
                 vc.play(transformer, after=after_playing)
                 logger.info(
                     "Started playback: '%s' (provider=%s, backend=%s, volume=%d%%, filter=%s, start=%.1fs)",
@@ -778,7 +783,8 @@ class GuildPlayer:
                     start_seconds,
                     extra={"guild_id": self.guild_id},
                 )
-                self._log_voice_playback_diagnostics(vc)
+                self._log_voice_playback_diagnostics(vc, label="Voice state")
+                self._schedule_voice_diag_followup(vc, active_gen, delay=4.0)
             except Exception as exc:
                 metrics = self._metrics()
                 if metrics is not None:
@@ -1205,7 +1211,60 @@ class GuildPlayer:
         voice = getattr(me, "voice", None) if me is not None else None
         return getattr(voice, "channel", None) is not None
 
-    def _log_voice_playback_diagnostics(self, vc: Any) -> None:
+    async def _wait_for_dave_ready(self, vc: Any, *, timeout: float = 5.0) -> bool:
+        """Wait briefly for Discord DAVE E2EE MLS handshake to finish before sending Opus."""
+        conn = getattr(vc, "_connection", None)
+        if conn is None:
+            return True
+        dave_ver = getattr(conn, "dave_protocol_version", 0)
+        if not dave_ver or dave_ver <= 0:
+            return True
+        can_encrypt_attr = getattr(conn, "can_encrypt", False)
+        if (can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr)):
+            return True
+        deadline = time.monotonic() + max(0.0, timeout)
+        started = time.monotonic()
+        while time.monotonic() < deadline:
+            if not getattr(vc, "is_connected", lambda: False)():
+                return False
+            dave_ver = getattr(conn, "dave_protocol_version", 0)
+            if not dave_ver or dave_ver <= 0:
+                return True
+            can_encrypt_attr = getattr(conn, "can_encrypt", False)
+            if (can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr)):
+                logger.info(
+                    "DAVE E2EE ready after %.2fs (v%s)",
+                    time.monotonic() - started,
+                    dave_ver,
+                    extra={"guild_id": self.guild_id},
+                )
+                return True
+            await asyncio.sleep(0.05)
+        logger.warning(
+            "Timed out waiting %.1fs for DAVE E2EE session (v%s) to become ready.",
+            timeout,
+            dave_ver,
+            extra={"guild_id": self.guild_id},
+        )
+        return False
+
+    def _schedule_voice_diag_followup(self, vc: Any, generation: int, *, delay: float = 4.0) -> None:
+        conn = getattr(vc, "_connection", None)
+        if conn is None:
+            return
+
+        async def _followup() -> None:
+            try:
+                await asyncio.sleep(delay)
+                if generation != self._generation or self.state != PlayerState.PLAYING:
+                    return
+                self._log_voice_playback_diagnostics(vc, label=f"Voice state (+{int(delay)}s)")
+            except asyncio.CancelledError:
+                return
+
+        self.bot.track_task(_followup(), name=f"voice_diag:{self.guild_id}")
+
+    def _log_voice_playback_diagnostics(self, vc: Any, *, label: str = "Voice state") -> None:
         guild = self.bot.get_guild(self.guild_id)
         orchestrator = getattr(self.bot, "orchestrator", None)
         if orchestrator is not None and self.assigned_bot_index != 0:
@@ -1225,18 +1284,41 @@ class GuildPlayer:
         dave_ver = getattr(conn, "dave_protocol_version", None)
         dave_session = getattr(conn, "dave_session", None)
         dave_ready = getattr(dave_session, "ready", None) if dave_session is not None else None
+        dave_epoch = getattr(dave_session, "epoch", None) if dave_session is not None else None
+        dave_status = getattr(dave_session, "status", None) if dave_session is not None else None
         dave_can_encrypt = getattr(conn, "can_encrypt", None)
         if callable(dave_can_encrypt):
             dave_can_encrypt = dave_can_encrypt()
+        dave_enc_summary = "n/a"
+        if dave_session is not None and hasattr(dave_session, "get_encryption_stats"):
+            with contextlib.suppress(Exception):
+                import davey  # type: ignore[import-not-found]
+
+                enc = dave_session.get_encryption_stats(davey.MediaType.audio)
+                dave_enc_summary = (
+                    f"att={getattr(enc, 'attempts', 0)}/"
+                    f"ok={getattr(enc, 'successes', 0)}/"
+                    f"fail={getattr(enc, 'failures', 0)}/"
+                    f"miss={getattr(enc, 'missing_keys', 0)}"
+                )
+        pcm_frames, pcm_peak = (0, 0)
+        if self._active_source is not None and hasattr(self._active_source, "pcm_stats"):
+            pcm_frames, pcm_peak = self._active_source.pcm_stats
         opus_loaded = bool(discord.opus.is_loaded()) if hasattr(discord, "opus") else None
         logger.info(
-            "Voice state: channel=%s connected=%s mode=%s dave_ver=%s dave_ready=%s dave_encrypt=%s opus=%s mute=%s self_mute=%s self_deaf=%s suppress=%s",
+            "%s: channel=%s connected=%s mode=%s dave_ver=%s dave_ready=%s dave_encrypt=%s epoch=%s status=%s enc=%s pcm_frames=%d pcm_peak=%d opus=%s mute=%s self_mute=%s self_deaf=%s suppress=%s",
+            label,
             chan_type,
             getattr(vc, "is_connected", lambda: None)(),
             mode,
             dave_ver,
             dave_ready,
             dave_can_encrypt,
+            dave_epoch,
+            dave_status,
+            dave_enc_summary,
+            pcm_frames,
+            pcm_peak,
             opus_loaded,
             server_mute,
             self_mute,
@@ -1256,9 +1338,11 @@ class GuildPlayer:
             )
         if dave_ver and dave_ver > 0 and not dave_can_encrypt:
             logger.warning(
-                "DAVE E2EE is active (v%s) but session is not ready to encrypt yet (ready=%s); Discord may drop audio packets.",
+                "DAVE E2EE is active (v%s) but session is not ready to encrypt yet (ready=%s, status=%s, epoch=%s); Discord may drop audio packets.",
                 dave_ver,
                 dave_ready,
+                dave_status,
+                dave_epoch,
                 extra={"guild_id": self.guild_id},
             )
 

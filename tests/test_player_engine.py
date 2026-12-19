@@ -507,3 +507,52 @@ async def test_real_disconnect_stops_playback_and_clears_queue(
 
     await bot.drain_tasks()
 
+
+async def test_wait_for_dave_ready_before_play(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    bot = FakeBot(bot_config, db_manager, FakeResolver())
+    guild = FakeGuild(45)
+    vc_chan = FakeVoiceChannel(guild)
+    vc = FakeVoiceClient(vc_chan)
+
+    class FakeConn:
+        def __init__(self) -> None:
+            self.dave_protocol_version = 1
+            self.dave_session = type(
+                "DS", (), {"ready": False, "epoch": 1, "status": "pending"}
+            )()
+
+        @property
+        def can_encrypt(self) -> bool:
+            return bool(self.dave_session.ready)
+
+    conn = FakeConn()
+    vc._connection = conn  # type: ignore[attr-defined]
+    guild.voice_client = vc
+    bot.guilds[45] = guild
+
+    player = bot.players.get(45)
+
+    async def flip_ready() -> None:
+        await asyncio.sleep(0.08)
+        conn.dave_session.ready = True
+        conn.dave_session.status = "active"
+
+    flipper = asyncio.create_task(flip_ready())
+    started, _ = await player.enqueue_and_play([_make_queued(1)], vc_chan)  # type: ignore[arg-type]
+    await flipper
+
+    assert started is True
+    assert conn.can_encrypt is True
+    assert player.state == PlayerState.PLAYING
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
