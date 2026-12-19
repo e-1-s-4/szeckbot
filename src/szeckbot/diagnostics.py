@@ -378,8 +378,14 @@ def ensure_opus_loaded() -> tuple[bool, str]:
             f"Found Opus DLL candidate(s) but failed to load libopus: {'; '.join(errors)}",
         )
 
-    # Linux and macOS behavior preserved
+    # Linux, macOS, and MSYS2/Cygwin POSIX Python support
     candidates: list[str] = []
+    if sys.platform in {"msys", "cygwin"}:
+        for msys_dir in ("/ucrt64/bin", "/mingw64/bin", "/clang64/bin", "/usr/bin"):
+            for dll_name in WINDOWS_OPUS_DLL_NAMES:
+                msys_path = f"{msys_dir}/{dll_name}"
+                if os.path.isfile(msys_path):
+                    candidates.append(msys_path)
     found = ctypes.util.find_library("opus")
     if found:
         candidates.append(found)
@@ -393,9 +399,19 @@ def ensure_opus_loaded() -> tuple[bool, str]:
             discord.opus.load_opus(candidate)
             if discord.opus.is_loaded():
                 discord_lib = getattr(discord.opus, "_lib", None)
+                version: str | None = None
+                if discord_lib is not None and callable(
+                    getattr(discord_lib, "opus_get_version_string", None)
+                ):
+                    try:
+                        version = _get_opus_version_string(discord_lib)
+                    except Exception:
+                        version = None
                 _LOADED_DISCORD_OPUS_LIB = discord_lib
                 _LOADED_OPUS_PATH = candidate
-                _LOADED_OPUS_VERSION = None
+                _LOADED_OPUS_VERSION = version
+                if version:
+                    return True, f"Loaded {candidate} ({version})"
                 return True, f"Loaded {candidate}"
         except OSError:
             continue

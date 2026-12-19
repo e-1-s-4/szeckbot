@@ -344,4 +344,70 @@ def test_ensure_opus_loaded_windows_without_add_dll_directory(
     assert diagnostics._LOADED_DISCORD_OPUS_LIB is discord_lib
 
 
+def test_ensure_opus_loaded_msys_posix_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from szeckbot import diagnostics
+
+    msys_dll = "/ucrt64/bin/libopus-0.dll"
+
+    class _FakeFunc:
+        restype: object = None
+
+        def __call__(self) -> bytes:
+            return b"libopus 1.6.1"
+
+    discord_lib = types.SimpleNamespace(opus_get_version_string=_FakeFunc())
+    state = {"loaded": False}
+
+    fake_opus = types.ModuleType("discord.opus")
+    fake_opus.is_loaded = lambda: state["loaded"]  # type: ignore[attr-defined]
+    fake_opus._lib = None  # type: ignore[attr-defined]
+
+    def _fake_load(candidate: str) -> None:
+        if candidate == msys_dll:
+            state["loaded"] = True
+            fake_opus._lib = discord_lib  # type: ignore[attr-defined]
+            return
+        raise OSError("missing")
+
+    fake_opus.load_opus = _fake_load  # type: ignore[attr-defined]
+    fake_discord = types.ModuleType("discord")
+    fake_discord.opus = fake_opus  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "discord", fake_discord)
+    monkeypatch.setitem(sys.modules, "discord.opus", fake_opus)
+    monkeypatch.setattr(diagnostics.sys, "platform", "msys")
+    monkeypatch.setattr(diagnostics.os, "name", "posix")
+    monkeypatch.setattr(diagnostics.os.path, "isfile", lambda p: p == msys_dll)
+    monkeypatch.setattr(diagnostics.ctypes.util, "find_library", lambda _: None)
+    monkeypatch.setattr(diagnostics, "_LOADED_OPUS_HANDLE", None)
+    monkeypatch.setattr(diagnostics, "_LOADED_DISCORD_OPUS_LIB", None)
+    monkeypatch.setattr(diagnostics, "_LOADED_OPUS_PATH", None)
+    monkeypatch.setattr(diagnostics, "_LOADED_OPUS_VERSION", None)
+
+    ok, detail = diagnostics.ensure_opus_loaded()
+    assert ok is True
+    assert detail == f"Loaded {msys_dll} (libopus 1.6.1)"
+
+
+def test_opus_encoder_and_decoder_round_trip() -> None:
+    import discord.opus
+
+    from szeckbot.diagnostics import ensure_opus_loaded
+
+    ok, detail = ensure_opus_loaded()
+    assert ok is True
+    assert "libopus" in detail.lower()
+    encoder = discord.opus.Encoder()
+    decoder = discord.opus.Decoder()
+    silence = bytes(discord.opus.Encoder.FRAME_SIZE)
+    packet = encoder.encode(silence, discord.opus.Encoder.SAMPLES_PER_FRAME)
+    decoded = decoder.decode(packet)
+    assert len(packet) > 0
+    assert len(decoded) == discord.opus.Encoder.FRAME_SIZE
+
+
+
 

@@ -396,6 +396,34 @@ class LibopusDiagnosticsTests(unittest.TestCase):
         self.assertIn("ensure_opus_loaded()", bot_src)
         self.assertIn("ensure_opus_loaded()", player_src)
 
+    def test_msys_posix_python_finds_ucrt64_libopus(self) -> None:
+        msys_dll = "/ucrt64/bin/libopus-0.dll"
+        discord_lib = _make_fake_lib(b"libopus 1.6.1")
+        fake_opus = _FakeDiscordOpus()
+
+        def _fake_load(candidate: str) -> None:
+            fake_opus.loaded_paths.append(candidate)
+            if candidate == msys_dll:
+                fake_opus._loaded = True
+                fake_opus._lib = discord_lib
+                return
+            raise OSError("missing")
+
+        fake_opus.load_opus = _fake_load  # type: ignore[method-assign]
+
+        with (
+            mock.patch.dict(sys.modules, _fake_discord_modules(fake_opus)),
+            mock.patch.object(diagnostics.sys, "platform", "msys"),
+            mock.patch.object(diagnostics.os, "name", "posix"),
+            mock.patch.object(diagnostics.os.path, "isfile", side_effect=lambda p: p == msys_dll),
+            mock.patch.object(diagnostics.ctypes.util, "find_library", return_value=None),
+        ):
+            ok, detail = diagnostics.ensure_opus_loaded()
+
+        self.assertTrue(ok)
+        self.assertEqual(detail, f"Loaded {msys_dll} (libopus 1.6.1)")
+        self.assertEqual(fake_opus.loaded_paths, [msys_dll])
+
 
 if __name__ == "__main__":
     unittest.main()
