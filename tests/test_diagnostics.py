@@ -409,5 +409,72 @@ def test_opus_encoder_and_decoder_round_trip() -> None:
     assert len(decoded) == discord.opus.Encoder.FRAME_SIZE
 
 
+def test_windows_end_to_end_find_library_none_loads_ucrt64_dll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from szeckbot import diagnostics
+
+    dll_path = r"C:\msys64\ucrt64\bin\libopus-0.dll"
+
+    class _FakeFunc:
+        restype: object = None
+
+        def __call__(self) -> bytes:
+            return b"libopus 1.6.1"
+
+    direct_lib = types.SimpleNamespace(opus_get_version_string=_FakeFunc())
+    discord_lib = types.SimpleNamespace(opus_get_version_string=_FakeFunc())
+    state = {"loaded": False}
+    loaded_cdll: list[str] = []
+    loaded_discord: list[str] = []
+
+    fake_opus = types.ModuleType("discord.opus")
+    fake_opus.is_loaded = lambda: state["loaded"]  # type: ignore[attr-defined]
+    fake_opus._lib = None  # type: ignore[attr-defined]
+
+    def _fake_load(path: str) -> None:
+        loaded_discord.append(path)
+        state["loaded"] = True
+        fake_opus._lib = discord_lib  # type: ignore[attr-defined]
+
+    fake_opus.load_opus = _fake_load  # type: ignore[attr-defined]
+    fake_discord = types.ModuleType("discord")
+    fake_discord.opus = fake_opus  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "discord", fake_discord)
+    monkeypatch.setitem(sys.modules, "discord.opus", fake_opus)
+    monkeypatch.setenv("PATH", r"C:\Windows\System32")
+    monkeypatch.delenv("MSYSTEM_PREFIX", raising=False)
+    monkeypatch.delenv("MSYS2_ROOT", raising=False)
+    monkeypatch.setattr(diagnostics.sys, "platform", "win32")
+    monkeypatch.setattr(diagnostics.shutil, "which", lambda _: None)
+    monkeypatch.setattr(diagnostics.ctypes.util, "find_library", lambda _: None)
+    monkeypatch.setattr(diagnostics.os.path, "isfile", lambda p: p == dll_path)
+    monkeypatch.setattr(
+        diagnostics.ctypes,
+        "CDLL",
+        lambda p: (loaded_cdll.append(p), direct_lib)[1],
+    )
+    monkeypatch.setattr(diagnostics, "_DLL_DIRECTORY_HANDLES", {})
+    monkeypatch.setattr(diagnostics, "_LOADED_OPUS_HANDLE", None)
+    monkeypatch.setattr(diagnostics, "_LOADED_DISCORD_OPUS_LIB", None)
+    monkeypatch.setattr(diagnostics, "_LOADED_OPUS_PATH", None)
+    monkeypatch.setattr(diagnostics, "_LOADED_OPUS_VERSION", None)
+
+    ok, detail = diagnostics.ensure_opus_loaded()
+    assert ok is True
+    assert detail == r"Loaded C:\msys64\ucrt64\bin\libopus-0.dll (libopus 1.6.1)"
+    assert loaded_cdll == [dll_path]
+    assert loaded_discord == [dll_path]
+    assert direct_lib.opus_get_version_string.restype is diagnostics.ctypes.c_char_p
+    assert discord_lib.opus_get_version_string.restype is diagnostics.ctypes.c_char_p
+    assert diagnostics._LOADED_OPUS_HANDLE is direct_lib
+    assert diagnostics._LOADED_DISCORD_OPUS_LIB is discord_lib
+
+
+
 
 

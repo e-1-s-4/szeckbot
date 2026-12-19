@@ -424,6 +424,54 @@ class LibopusDiagnosticsTests(unittest.TestCase):
         self.assertEqual(detail, f"Loaded {msys_dll} (libopus 1.6.1)")
         self.assertEqual(fake_opus.loaded_paths, [msys_dll])
 
+    def test_windows_end_to_end_when_find_library_returns_none(self) -> None:
+        for dll_path in (
+            r"C:\msys64\ucrt64\bin\libopus-0.dll",
+            r"C:\msys64\mingw64\bin\libopus-0.dll",
+        ):
+            with self.subTest(dll_path=dll_path):
+                diagnostics._DLL_DIRECTORY_HANDLES.clear()
+                diagnostics._LOADED_OPUS_HANDLE = None
+                diagnostics._LOADED_DISCORD_OPUS_LIB = None
+                diagnostics._LOADED_OPUS_PATH = None
+                diagnostics._LOADED_OPUS_VERSION = None
+
+                direct_lib = _make_fake_lib(b"libopus 1.6.1")
+                discord_lib = _make_fake_lib(b"libopus 1.6.1")
+                fake_opus = _FakeDiscordOpus()
+                loaded_cdll: list[str] = []
+
+                def _fake_cdll(path: str, _lib: object = direct_lib, _log: list[str] = loaded_cdll) -> object:
+                    _log.append(path)
+                    return _lib
+
+                def _fake_load(path: str, _opus: _FakeDiscordOpus = fake_opus, _dlib: object = discord_lib) -> None:
+                    _opus.loaded_paths.append(path)
+                    _opus._loaded = True
+                    _opus._lib = _dlib
+
+                fake_opus.load_opus = _fake_load  # type: ignore[method-assign]
+
+                with (
+                    mock.patch.dict(sys.modules, _fake_discord_modules(fake_opus)),
+                    mock.patch.dict(diagnostics.os.environ, {"PATH": r"C:\Windows\System32"}, clear=True),
+                    mock.patch.object(diagnostics.sys, "platform", "win32"),
+                    mock.patch.object(diagnostics.shutil, "which", return_value=None),
+                    mock.patch.object(diagnostics.ctypes.util, "find_library", return_value=None),
+                    mock.patch.object(diagnostics.os.path, "isfile", side_effect=lambda p, _t=dll_path: p == _t),
+                    mock.patch.object(diagnostics.ctypes, "CDLL", side_effect=_fake_cdll),
+                ):
+                    ok, detail = diagnostics.ensure_opus_loaded()
+
+                self.assertTrue(ok)
+                self.assertEqual(detail, f"Loaded {dll_path} (libopus 1.6.1)")
+                self.assertEqual(loaded_cdll, [dll_path])
+                self.assertEqual(fake_opus.loaded_paths, [dll_path])
+                self.assertIs(direct_lib.opus_get_version_string.restype, diagnostics.ctypes.c_char_p)
+                self.assertIs(discord_lib.opus_get_version_string.restype, diagnostics.ctypes.c_char_p)
+                self.assertIs(diagnostics._LOADED_OPUS_HANDLE, direct_lib)
+                self.assertIs(diagnostics._LOADED_DISCORD_OPUS_LIB, discord_lib)
+
 
 if __name__ == "__main__":
     unittest.main()
