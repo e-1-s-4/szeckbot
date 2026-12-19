@@ -34,7 +34,7 @@ from szeckbot.db import (
     SoundboardRepository,
     UserPreferencesRepository,
 )
-from szeckbot.diagnostics import OperationalMetrics
+from szeckbot.diagnostics import OperationalMetrics, ensure_opus_loaded
 from szeckbot.executors import ExecutorPool
 from szeckbot.orchestra import BotOrchestrator
 from szeckbot.providers import (
@@ -226,6 +226,12 @@ class Szeckbot(commands.AutoShardedBot):
         )
 
     async def setup_hook(self) -> None:
+        if (self.config.audio_backend or "ffmpeg").strip().lower() != "lavalink":
+            opus_ok, opus_detail = ensure_opus_loaded()
+            if opus_ok:
+                logger.info("Opus ready for voice playback: %s", opus_detail)
+            else:
+                logger.warning("Opus could not be loaded during startup: %s", opus_detail)
         await self.db.connect()
         _ = self.http_session
 

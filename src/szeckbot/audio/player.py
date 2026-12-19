@@ -189,6 +189,15 @@ class GuildPlayer:
             return voice_client
 
         last_exc: Exception | None = None
+        opus_ok = True
+        opus_detail = ""
+        if not want_lavalink:
+            from szeckbot.diagnostics import ensure_opus_loaded
+
+            opus_ok, opus_detail = ensure_opus_loaded()
+            if not opus_ok:
+                logger.warning("libopus unavailable before voice connect: %s", opus_detail)
+
         for attempt in range(3):
             try:
                 existing_vc = self.get_voice_client() or getattr(guild, "voice_client", None)
@@ -210,6 +219,13 @@ class GuildPlayer:
                     timeout=25.0,
                 )
                 if getattr(vc, "is_connected", lambda: False)():
+                    if not want_lavalink and not opus_ok and isinstance(vc, discord.VoiceClient):
+                        with contextlib.suppress(Exception):
+                            await vc.disconnect(force=True)
+                        last_exc = RuntimeError(
+                            f"Cannot play voice audio without libopus: {opus_detail}"
+                        )
+                        break
                     return vc
             except Exception as exc:
                 last_exc = exc
