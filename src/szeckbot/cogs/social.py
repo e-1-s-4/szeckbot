@@ -7,11 +7,9 @@ import contextlib
 import io
 import json
 import logging
-import random
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,6 +17,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from szeckbot.quiz import (
+    STARTER_QUIZ_POOL,
+    QuizGame,
+    QuizManager,
+    QuizQuestion,
+    build_quiz_questions,
+)
 from szeckbot.security.moderation import is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.ui.wrapped import render_wrapped_card
@@ -34,21 +39,17 @@ MAX_SOUNDBOARD_BYTES = 1_048_576  # 1 MiB
 MAX_SOUNDBOARD_SECONDS = 10.0
 ALLOWED_SOUNDBOARD_EXTS = frozenset({".mp3", ".wav", ".ogg", ".m4a", ".opus", ".flac"})
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
-
-STARTER_QUIZ_POOL: tuple[tuple[str, str], ...] = (
-    ("Around the World", "Daft Punk"),
-    ("Midnight City", "M83"),
-    ("Resonance", "HOME"),
-    ("Nightcall", "Kavinsky"),
-    ("Bohemian Rhapsody", "Queen"),
-    ("Blinding Lights", "The Weeknd"),
-    ("Feel Good Inc.", "Gorillaz"),
-    ("Take On Me", "a-ha"),
-    ("Mr. Brightside", "The Killers"),
-    ("Dreams", "Fleetwood Mac"),
-    ("Redbone", "Childish Gambino"),
-    ("Electric Feel", "MGMT"),
-)
+__all__ = [
+    "ALLOWED_SOUNDBOARD_EXTS",
+    "MAX_SOUNDBOARD_BYTES",
+    "MAX_SOUNDBOARD_SECONDS",
+    "STARTER_QUIZ_POOL",
+    "QuizGame",
+    "QuizQuestion",
+    "build_quiz_questions",
+    "sanitize_clip_slug",
+    "validate_soundboard_bytes",
+]
 
 
 def sanitize_clip_slug(name: str) -> str:
@@ -135,81 +136,6 @@ def unlink_clip_sync(file_path: str) -> None:
         Path(file_path).unlink(missing_ok=True)
 
 
-@dataclass(slots=True)
-class QuizQuestion:
-    prompt: str
-    correct_answer: str
-    options: list[str]
-    correct_index: int
-
-
-@dataclass(slots=True)
-class QuizGame:
-    guild_id: int
-    questions: list[QuizQuestion]
-    scores: dict[int, int] = field(default_factory=dict)
-    names: dict[int, str] = field(default_factory=dict)
-
-
-def build_quiz_questions(
-    pool: list[tuple[str, str]],
-    *,
-    rounds: int,
-) -> list[QuizQuestion]:
-    deduped: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for title, artist in pool:
-        clean_title = title.strip()
-        clean_artist = artist.strip()
-        if not clean_title or not clean_artist or clean_artist.lower() == "unknown":
-            continue
-        key = f"{clean_title.lower()}|{clean_artist.lower()}"
-        if key not in seen:
-            seen.add(key)
-            deduped.append((clean_title, clean_artist))
-
-    for item in STARTER_QUIZ_POOL:
-        if len(deduped) >= max(8, rounds + 4):
-            break
-        key = f"{item[0].lower()}|{item[1].lower()}"
-        if key not in seen:
-            seen.add(key)
-            deduped.append(item)
-
-    if len(deduped) < 4:
-        deduped = list(STARTER_QUIZ_POOL)
-
-    chosen = random.sample(deduped, k=min(rounds, len(deduped)))
-    questions: list[QuizQuestion] = []
-    all_artists = list({a for _, a in deduped})
-    all_titles = list({t for t, _ in deduped})
-
-    for idx, (title, artist) in enumerate(chosen):
-        ask_artist = idx % 2 == 0 and len(all_artists) >= 4
-        if ask_artist:
-            wrong_pool = [a for a in all_artists if a.lower() != artist.lower()]
-            distractors = random.sample(wrong_pool, k=min(3, len(wrong_pool)))
-            options = [artist, *distractors]
-            prompt = f"Which artist recorded **{title}**?"
-            correct = artist
-        else:
-            wrong_pool = [t for t in all_titles if t.lower() != title.lower()]
-            distractors = random.sample(wrong_pool, k=min(3, len(wrong_pool)))
-            options = [title, *distractors]
-            prompt = f"Which track is performed by **{artist}**?"
-            correct = title
-        random.shuffle(options)
-        questions.append(
-            QuizQuestion(
-                prompt=prompt,
-                correct_answer=correct,
-                options=options,
-                correct_index=options.index(correct),
-            )
-        )
-    return questions
-
-
 class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
     def __init__(self, idx: int, label_text: str) -> None:
         super().__init__(
@@ -224,6 +150,41 @@ class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
         if view is None:
             return
         uid = interaction.user.id
+        if view.quiz_manager is not None:
+            try:
+                result = await view.quiz_manager.submit_answer(
+                    view.game.guild_id,
+                    uid,
+                    interaction.user.display_name,
+                    self._idx,
+                )
+            except LookupError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Round Closed", str(exc)),
+                    ephemeral=True,
+                )
+                return
+            except ValueError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Already Answered", str(exc)),
+                    ephemeral=True,
+                )
+                return
+            if result.correct:
+                await interaction.response.send_message(
+                    embed=success_embed("Correct!", f"+**{result.points_awarded}** points!"),
+                    ephemeral=True,
+                )
+            else:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Incorrect",
+                        f"Correct answer: **{result.correct_answer}**.",
+                    ),
+                    ephemeral=True,
+                )
+            return
+
         if uid in view.answered_users:
             await interaction.response.send_message(
                 embed=error_embed("Already Answered", "Wait for the next round!"),
@@ -252,10 +213,17 @@ class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
 
 
 class QuizRoundView(discord.ui.View):
-    def __init__(self, question: QuizQuestion, game: QuizGame) -> None:
+    def __init__(
+        self,
+        question: QuizQuestion,
+        game: QuizGame,
+        *,
+        quiz_manager: QuizManager | None = None,
+    ) -> None:
         super().__init__(timeout=16.0)
         self.question = question
         self.game = game
+        self.quiz_manager = quiz_manager
         self.answered_users: set[int] = set()
         self.first_winner_id: int | None = None
         labels = ("A", "B", "C", "D")
@@ -307,7 +275,6 @@ class PrivacyDeleteConfirmView(discord.ui.View):
 class SocialCog(commands.Cog):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
-        self._active_quizzes: set[int] = set()
 
     @app_commands.command(
         name="wrapped",
@@ -442,7 +409,7 @@ class SocialCog(commands.Cog):
     ) -> None:
         if interaction.guild is None:
             return
-        if interaction.guild.id in self._active_quizzes:
+        if self.bot.quiz_manager.is_active(interaction.guild.id):
             await interaction.response.send_message(
                 embed=error_embed(
                     "Quiz Active", "A Music Trivia game is already running in this server!"
@@ -451,20 +418,23 @@ class SocialCog(commands.Cog):
             )
             return
 
-        self._active_quizzes.add(interaction.guild.id)
         await interaction.response.defer()
         try:
-            history = await self.bot.history_repo.get_guild_history(interaction.guild.id, limit=40)
-            pool: list[tuple[str, str]] = [(h.title, h.artist) for h in history]
-            playlists = await self.bot.playlist_repo.list_accessible_playlists(
-                interaction.guild.id, interaction.user.id
+            sess = await self.bot.quiz_manager.create_session(
+                interaction.guild.id,
+                interaction.user.id,
+                rounds=rounds,
             )
-            for pl in playlists[:5]:
-                items = await self.bot.playlist_repo.get_items(pl.id)
-                pool.extend((it.title, it.artist) for it in items)
+        except RuntimeError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Quiz Active", str(exc)),
+                ephemeral=True,
+            )
+            return
 
-            questions = build_quiz_questions(pool, rounds=rounds)
-            game = QuizGame(guild_id=interaction.guild.id, questions=questions)
+        try:
+            game = sess.game
+            questions = game.questions
 
             await interaction.followup.send(
                 embed=info_embed(
@@ -476,36 +446,9 @@ class SocialCog(commands.Cog):
             if not isinstance(channel, discord.abc.Messageable):
                 return
 
-            prev_winner_id: int | None = None
             for r_idx, q in enumerate(questions, start=1):
-                view = QuizRoundView(q, game)
-                scores_map = {
-                    game.names.get(uid, str(uid)): pts
-                    for uid, pts in sorted(game.scores.items(), key=lambda kv: kv[1], reverse=True)
-                }
-                last_winner_name = game.names.get(prev_winner_id) if prev_winner_id else None
-                if hasattr(self.bot, "web_server"):
-                    with contextlib.suppress(Exception):
-                        await self.bot.web_server.ws_hub.broadcast_guild_event(
-                            interaction.guild.id,
-                            {
-                                "type": "quiz_update",
-                                "round": r_idx,
-                                "totalRounds": len(questions),
-                                "prompt": q.prompt,
-                                "options": q.options,
-                                "quiz": {
-                                    "active": True,
-                                    "round": r_idx,
-                                    "totalRounds": len(questions),
-                                    "question": q.prompt,
-                                    "prompt": q.prompt,
-                                    "options": q.options,
-                                    "scores": scores_map,
-                                    "lastWinner": last_winner_name,
-                                },
-                            },
-                        )
+                await self.bot.quiz_manager.begin_round(interaction.guild.id, r_idx)
+                view = QuizRoundView(q, game, quiz_manager=self.bot.quiz_manager)
                 msg = await channel.send(
                     embed=info_embed(f"Round {r_idx}/{len(questions)}", q.prompt),
                     view=view,
@@ -514,10 +457,10 @@ class SocialCog(commands.Cog):
                 for child in view.children:
                     if isinstance(child, discord.ui.Button):
                         child.disabled = True
-                prev_winner_id = view.first_winner_id
+                _, fastest_uid = await self.bot.quiz_manager.reveal_round(interaction.guild.id)
                 winner_note = (
-                    f"Fastest: <@{view.first_winner_id}>"
-                    if view.first_winner_id
+                    f"Fastest: <@{fastest_uid}>"
+                    if fastest_uid
                     else "No one answered correctly this round."
                 )
                 with contextlib.suppress(Exception):
@@ -529,36 +472,8 @@ class SocialCog(commands.Cog):
                         view=view,
                     )
 
-            standings = sorted(game.scores.items(), key=lambda kv: kv[1], reverse=True)
-            final_scores = {game.names.get(uid, str(uid)): pts for uid, pts in standings}
-            top_winner_name = game.names.get(standings[0][0]) if standings else None
-            if hasattr(self.bot, "web_server"):
-                with contextlib.suppress(Exception):
-                    await self.bot.web_server.ws_hub.broadcast_guild_event(
-                        interaction.guild.id,
-                        {
-                            "type": "quiz_update",
-                            "quiz": {
-                                "active": False,
-                                "round": len(questions),
-                                "totalRounds": len(questions),
-                                "question": None,
-                                "prompt": None,
-                                "options": [],
-                                "scores": final_scores,
-                                "lastWinner": top_winner_name,
-                            },
-                        },
-                    )
+            standings = await self.bot.quiz_manager.finish_session(interaction.guild.id)
             if standings:
-                top_uid = standings[0][0]
-                for uid, pts in standings:
-                    await self.bot.quiz_repo.record_result(
-                        guild_id=interaction.guild.id,
-                        user_id=uid,
-                        points_delta=pts,
-                        won=(uid == top_uid),
-                    )
                 board = "\n".join(
                     f"`#{i}` {game.names.get(uid, f'<@{uid}>')} — **{pts} pts**"
                     for i, (uid, pts) in enumerate(standings[:10], start=1)
@@ -568,7 +483,7 @@ class SocialCog(commands.Cog):
 
             await channel.send(embed=success_embed("Music Trivia Finished!", board))
         finally:
-            self._active_quizzes.discard(interaction.guild.id)
+            self.bot.quiz_manager.cleanup_session(interaction.guild.id)
 
 
 class PrivacyCog(
@@ -642,6 +557,27 @@ class SoundboardCog(
     def _soundboard_dir(self) -> Path:
         return self.bot.config.db_path.parent / "soundboard"
 
+    async def _soundboard_clip_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        clips = await self.bot.soundboard_repo.list_clips(interaction.guild.id)
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for clip in clips:
+            if needle and needle not in clip.name.lower():
+                continue
+            choices.append(
+                app_commands.Choice(
+                    name=f"{clip.name} ({clip.duration_seconds:.1f}s)"[:100],
+                    value=clip.name,
+                )
+            )
+            if len(choices) >= 25:
+                break
+        return choices
+
     @app_commands.command(
         name="add",
         description="Upload a short audio clip (<= 1 MiB, <= 10s) to the server soundboard",
@@ -709,6 +645,7 @@ class SoundboardCog(
     @app_commands.command(
         name="play", description="Play a saved soundboard clip without disturbing the queue"
     )
+    @app_commands.autocomplete(name=_soundboard_clip_autocomplete)
     async def play_cmd(self, interaction: discord.Interaction, name: str) -> None:
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
@@ -786,6 +723,7 @@ class SoundboardCog(
         )
 
     @app_commands.command(name="remove", description="Remove a soundboard clip")
+    @app_commands.autocomplete(name=_soundboard_clip_autocomplete)
     async def remove_cmd(self, interaction: discord.Interaction, name: str) -> None:
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return

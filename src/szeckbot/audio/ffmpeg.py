@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import audioop
 import contextlib
 import logging
 import queue
@@ -9,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import warnings
 from array import array
 from collections import deque
 from typing import Any, cast
@@ -20,21 +23,33 @@ from szeckbot.security.ssrf import sanitize_header_value
 
 logger = logging.getLogger(__name__)
 
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", DeprecationWarning)
+    try:
+        _AUDIOOP: Any = audioop
+    except Exception:  # pragma: no cover - fallback for runtimes without audioop
+        _AUDIOOP = None
+
 _FFMPEG_CAP_LOCK = threading.Lock()
 _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
-_PCM_BUFFER_FRAMES = 50  # 1.0s of 20ms 48kHz stereo s16le frames (~192 KB)
+_PCM_BUFFER_FRAMES = 200  # 4.0s of 20ms 48kHz stereo s16le frames (~768 KB)
+_PCM_PREFILL_FRAMES = 10  # 200ms startup cushion before voice thread starts reading
+_PCM_PREFILL_MAX_WAIT_SECONDS = 0.25
+_PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
 
 
 def _pcm_frame_peak(frame: bytes) -> int:
-    """Return peak absolute amplitude for s16le PCM bytes without using removed audioop."""
+    """Return peak absolute amplitude for s16le PCM bytes using C audioop when available."""
     if not frame:
         return 0
     usable = len(frame) - (len(frame) % 2)
     if usable <= 0:
         return 0
+    if _AUDIOOP is not None:
+        return int(_AUDIOOP.max(frame[:usable], 2))
     samples = array("h")
     samples.frombytes(frame[:usable])
     if sys.byteorder != "little":
@@ -134,7 +149,10 @@ def build_ffmpeg_options(
     before_parts: list[str] = []
 
     if stream_url.startswith(("http://", "https://")):
-        before_parts.append("-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5")
+        before_parts.append(
+            "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
+            "-reconnect_on_network_error 1 -fflags +discardcorrupt -thread_queue_size 1024"
+        )
 
     if http_headers:
         safe_pairs: list[str] = []
@@ -185,6 +203,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         self._pcm_frames_read = 0
         self._pcm_peak_seen = 0
         self._pcm_check_done = False
+        self._pcm_prefilled = False
+        self._consecutive_underruns = 0
         self._pcm_queue: queue.Queue[bytes] = queue.Queue(maxsize=max(1, int(buffer_frames)))
         self._pcm_stop = threading.Event()
         self._pcm_eof = False
@@ -289,31 +309,80 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         with contextlib.suppress(queue.Full):
             pcm_queue.put_nowait(b"")
 
+    def _wait_initial_prefill(self) -> None:
+        if self._pcm_prefilled:
+            return
+        self._pcm_prefilled = True
+        target = min(_PCM_PREFILL_FRAMES, max(1, self._pcm_queue.maxsize // 4))
+        deadline = time.monotonic() + _PCM_PREFILL_MAX_WAIT_SECONDS
+        while not self._pcm_stop.is_set():
+            if self._pcm_queue.qsize() >= target:
+                return
+            reader = self._pcm_reader_thread
+            if reader is None or not reader.is_alive():
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.01)
+
     def _read_buffered_frame(self) -> bytes:
         if self._pcm_eof or self._pcm_stop.is_set():
             return b""
-        while not self._pcm_stop.is_set():
-            try:
-                frame = self._pcm_queue.get(timeout=0.1)
-            except queue.Empty:
-                reader = self._pcm_reader_thread
-                if reader is None or not reader.is_alive():
-                    try:
-                        frame = self._pcm_queue.get_nowait()
-                    except queue.Empty:
-                        self._pcm_eof = True
-                        return b""
-                else:
-                    continue
+        if not self._pcm_prefilled and self._pcm_frames_read == 0:
+            self._wait_initial_prefill()
+
+        try:
+            frame = self._pcm_queue.get_nowait()
+        except queue.Empty:
+            frame = b""
+        else:
             if not frame:
                 self._pcm_eof = True
                 return b""
+            self._consecutive_underruns = 0
+            return frame
+
+        while not self._pcm_stop.is_set():
+            reader = self._pcm_reader_thread
+            if reader is None or not reader.is_alive():
+                try:
+                    frame = self._pcm_queue.get_nowait()
+                except queue.Empty:
+                    self._pcm_eof = True
+                    return b""
+                if not frame:
+                    self._pcm_eof = True
+                    return b""
+                self._consecutive_underruns = 0
+                return frame
+            try:
+                frame = self._pcm_queue.get(timeout=0.025)
+            except queue.Empty:
+                reader = self._pcm_reader_thread
+                if reader is None or not reader.is_alive():
+                    continue
+                if self._pcm_frames_read > 0 and self._consecutive_underruns < _PCM_UNDERRUN_LIMIT:
+                    self._consecutive_underruns += 1
+                    if self._consecutive_underruns in {5, 50}:
+                        logger.debug(
+                            "FFmpeg PCM buffer underrun; padding 20ms silence (%d/%d)",
+                            self._consecutive_underruns,
+                            _PCM_UNDERRUN_LIMIT,
+                        )
+                    return b"\x00" * discord.opus.Encoder.FRAME_SIZE
+                continue
+            if not frame:
+                self._pcm_eof = True
+                return b""
+            self._consecutive_underruns = 0
             return frame
         self._pcm_eof = True
         return b""
 
     def read(self) -> bytes:
         frame = self._read_buffered_frame()
+        if frame:
+            self._pcm_frames_read += 1
         if not self._pcm_check_done:
             if not frame:
                 self._pcm_check_done = True
@@ -324,7 +393,6 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                     self.stderr_summary or "none",
                 )
             else:
-                self._pcm_frames_read += 1
                 peak = _pcm_frame_peak(frame)
                 if peak > self._pcm_peak_seen:
                     self._pcm_peak_seen = peak

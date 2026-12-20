@@ -166,6 +166,43 @@ export interface UserFilterPreset {
   eqBands: number[];
 }
 
+export interface QuizLeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  points: number;
+  wins: number;
+  gamesPlayed: number;
+}
+
+export interface QuizRevealInfo {
+  round: number;
+  correctAnswer: string;
+  correctIndex: number;
+  fastestUser?: string | null;
+}
+
+export interface QuizStatePayload {
+  active: boolean;
+  phase?: "idle" | "question" | "reveal" | "finished";
+  question?: string | null;
+  prompt?: string | null;
+  hint?: string;
+  round?: number;
+  totalRounds?: number;
+  options?: string[];
+  roundDeadlineMs?: number | null;
+  answeredUserIds?: string[];
+  scores?: Record<string, number> | Array<{ name: string; score: number }>;
+  lastWinner?: string | null;
+  lastReveal?: QuizRevealInfo | null;
+}
+
+export interface QuizSnapshotResponse {
+  quiz: QuizStatePayload;
+  leaderboard: QuizLeaderboardEntry[];
+}
+
 export interface GuildSettingsPayload {
   defaultVolume: number;
   maxQueueSize: number;

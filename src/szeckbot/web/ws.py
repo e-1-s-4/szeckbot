@@ -67,14 +67,13 @@ def serialize_track(meta: TrackMetadata) -> dict[str, Any]:
     }
 
 
-async def serialize_player_state(
+async def _serialize_base_guild_state(
     bot: Szeckbot,
     guild_id: int,
     *,
     bot_index: int = 0,
-    member: discord.Member | None = None,
-) -> dict[str, Any]:
-    """Serialize live GuildPlayer state + permissions for Web/Activity clients."""
+) -> tuple[dict[str, Any], GuildPlayer, Any]:
+    """Build shared guild playback snapshot once before applying per-member permission overlays."""
     player: GuildPlayer = bot.players.get(guild_id, bot_index=bot_index)
     settings = await bot.settings_repo.get_settings(guild_id)
     vc = player.get_voice_client()
@@ -101,10 +100,6 @@ async def serialize_player_state(
             )
 
     threshold = compute_vote_skip_threshold(vc_chan, settings.vote_skip_ratio)
-    role = resolve_member_role(member, settings) if member is not None else "listener"
-    can_ctrl = can_control_track(member, player, settings) if member is not None else False
-    user_voted = bool(member is not None and member.id in player.vote_skips)
-
     fp = player.filter_profile
     current_payload: dict[str, Any] | None = None
     if player.current is not None:
@@ -144,7 +139,7 @@ async def serialize_player_state(
         for st in bot.orchestrator.status_list(guild_id=guild_id)
     ]
 
-    return {
+    base_state = {
         "guildId": str(guild_id),
         "botIndex": bot_index,
         "state": player.state.value,
@@ -179,7 +174,7 @@ async def serialize_player_state(
         "voteSkips": {
             "count": len(player.vote_skips),
             "threshold": threshold,
-            "userVoted": user_voted,
+            "userVoted": False,
         },
         "voiceChannel": (
             {
@@ -191,13 +186,42 @@ async def serialize_player_state(
             else None
         ),
         "orchestra": orchestra,
-        "permissions": {
-            "role": role,
-            "canControl": can_ctrl,
-            "isDj": role in {"dj", "admin"},
-            "isAdmin": role == "admin",
-        },
     }
+    return base_state, player, settings
+
+
+def _apply_member_overlay(
+    base_state: dict[str, Any],
+    player: GuildPlayer,
+    settings: Any,
+    member: discord.Member | None,
+) -> dict[str, Any]:
+    role = resolve_member_role(member, settings) if member is not None else "listener"
+    can_ctrl = can_control_track(member, player, settings) if member is not None else False
+    user_voted = bool(member is not None and member.id in player.vote_skips)
+    out = dict(base_state)
+    out["voteSkips"] = {**base_state["voteSkips"], "userVoted": user_voted}
+    out["permissions"] = {
+        "role": role,
+        "canControl": can_ctrl,
+        "isDj": role in {"dj", "admin"},
+        "isAdmin": role == "admin",
+    }
+    return out
+
+
+async def serialize_player_state(
+    bot: Szeckbot,
+    guild_id: int,
+    *,
+    bot_index: int = 0,
+    member: discord.Member | None = None,
+) -> dict[str, Any]:
+    """Serialize live GuildPlayer state + permissions for Web/Activity clients."""
+    base_state, player, settings = await _serialize_base_guild_state(
+        bot, guild_id, bot_index=bot_index
+    )
+    return _apply_member_overlay(base_state, player, settings, member)
 
 
 @dataclass(slots=True)
@@ -329,11 +353,21 @@ class WebSocketHub:
         with contextlib.suppress(Exception):
             await sub.ws.send_json({"type": "state_update", "data": state})
 
-    async def _push_state_to_sub(self, sub: _Subscriber) -> None:
+    async def _push_state_to_sub(
+        self,
+        sub: _Subscriber,
+        *,
+        base_snapshot: tuple[dict[str, Any], GuildPlayer, Any] | None = None,
+    ) -> None:
         if sub.guild_id is None or sub.ws.closed:
             return
         try:
-            settings = await self.bot.settings_repo.get_settings(sub.guild_id)
+            if base_snapshot is not None:
+                base_state, player, settings = base_snapshot
+            else:
+                base_state, player, settings = await _serialize_base_guild_state(
+                    self.bot, sub.guild_id, bot_index=sub.bot_index
+                )
             _, member, _, _ = await authorize_guild_member_async(
                 self.bot, sub.session, sub.guild_id, settings=settings
             )
@@ -343,9 +377,7 @@ class WebSocketHub:
                 await sub.ws.send_json({"type": "error", "error": str(exc)})
             return
 
-        state = await serialize_player_state(
-            self.bot, sub.guild_id, bot_index=sub.bot_index, member=member
-        )
+        state = _apply_member_overlay(base_state, player, settings, member)
         with contextlib.suppress(Exception):
             await asyncio.wait_for(
                 sub.ws.send_json({"type": "state_update", "data": state}),
@@ -360,8 +392,14 @@ class WebSocketHub:
                 if s.guild_id == guild_id and s.bot_index == bot_index and not s.ws.closed
             ]
         if targets:
+            base_snapshot = await _serialize_base_guild_state(
+                self.bot, guild_id, bot_index=bot_index
+            )
             await asyncio.gather(
-                *(self._push_state_to_sub(sub) for sub in targets),
+                *(
+                    self._push_state_to_sub(sub, base_snapshot=base_snapshot)
+                    for sub in targets
+                ),
                 return_exceptions=True,
             )
 

@@ -8,6 +8,7 @@ export interface ActivityBootstrapResult {
   guildId: string | null;
   wsUrl: string;
   discordClientId: string | null;
+  userId: string | null;
   username: string | null;
   avatarUrl: string | null;
   error?: string;
@@ -40,6 +41,7 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
       guildId: null,
       wsUrl: "",
       discordClientId: null,
+      userId: null,
       username: null,
       avatarUrl: null,
       error: "Szeckbot API is offline. Start the bot with SZECKBOT_API_ENABLED=true.",
@@ -91,6 +93,7 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
         guildId: discordSdk.guildId ?? null,
         wsUrl: me.wsUrl,
         discordClientId: clientId,
+        userId: exchanged.user.id ?? null,
         username: exchanged.user.username,
         avatarUrl: exchanged.user.avatarUrl,
       };
@@ -103,6 +106,7 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
         guildId: null,
         wsUrl: me.wsUrl,
         discordClientId: clientId,
+        userId: null,
         username: null,
         avatarUrl: null,
         error:
@@ -123,6 +127,7 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
       guildId: params?.get("guild_id") ?? null,
       wsUrl: me.wsUrl,
       discordClientId: me.discordClientId,
+      userId: me.user.id ?? null,
       username: me.user.username,
       avatarUrl: me.user.avatarUrl,
     };
@@ -136,6 +141,7 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
     guildId: null,
     wsUrl: me.wsUrl,
     discordClientId: clientId,
+    userId: null,
     username: null,
     avatarUrl: null,
     error: clientId

@@ -43,6 +43,15 @@ export interface UiDictionary {
     add: string;
     upcomingTracks: string;
     smartShuffle: string;
+    shuffleQueue: string;
+    reverseQueue: string;
+    dedupeQueue: string;
+    clearQueue: string;
+    libraryTitle: string;
+    voiceTarget: string;
+    volumeLabel: string;
+    startTrivia: string;
+    roundsLabel: string;
     queueEmpty: string;
     noLyrics: string;
     startForLyrics: string;
@@ -88,6 +97,15 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       add: "Add",
       upcomingTracks: "Upcoming Tracks",
       smartShuffle: "Smart Shuffle",
+      shuffleQueue: "Shuffle",
+      reverseQueue: "Reverse",
+      dedupeQueue: "Dedupe",
+      clearQueue: "Clear",
+      libraryTitle: "Playlists & Favorites",
+      voiceTarget: "Voice Channel",
+      volumeLabel: "Volume",
+      startTrivia: "Start Trivia",
+      roundsLabel: "Rounds",
       queueEmpty: "Queue is empty.",
       noLyrics: "No synced lyrics found for this track.",
       startForLyrics: "Start a track to follow lyrics.",
@@ -131,6 +149,15 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       add: "Añadir",
       upcomingTracks: "Próximas canciones",
       smartShuffle: "Mezcla inteligente",
+      shuffleQueue: "Aleatorio",
+      reverseQueue: "Invertir",
+      dedupeQueue: "Sin duplicados",
+      clearQueue: "Limpiar",
+      libraryTitle: "Listas y Favoritos",
+      voiceTarget: "Canal de voz",
+      volumeLabel: "Volumen",
+      startTrivia: "Iniciar Trivia",
+      roundsLabel: "Rondas",
       queueEmpty: "La cola está vacía.",
       noLyrics: "No se encontraron letras sincronizadas.",
       startForLyrics: "Reproduce una pista para ver las letras.",
@@ -174,6 +201,15 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       add: "Adicionar",
       upcomingTracks: "Próximas faixas",
       smartShuffle: "Aleatório inteligente",
+      shuffleQueue: "Embaralhar",
+      reverseQueue: "Inverter",
+      dedupeQueue: "Deduplicar",
+      clearQueue: "Limpar",
+      libraryTitle: "Playlists e Favoritos",
+      voiceTarget: "Canal de voz",
+      volumeLabel: "Volume",
+      startTrivia: "Iniciar Trivia",
+      roundsLabel: "Rodadas",
       queueEmpty: "A fila está vazia.",
       noLyrics: "Nenhuma letra sincronizada encontrada.",
       startForLyrics: "Inicie uma faixa para acompanhar a letra.",
@@ -217,6 +253,15 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       add: "Ajouter",
       upcomingTracks: "Titres à suivre",
       smartShuffle: "Lecture aléatoire",
+      shuffleQueue: "Mélanger",
+      reverseQueue: "Inverser",
+      dedupeQueue: "Dédupliquer",
+      clearQueue: "Vider",
+      libraryTitle: "Playlists et Favoris",
+      voiceTarget: "Salon vocal",
+      volumeLabel: "Volume",
+      startTrivia: "Lancer le Quiz",
+      roundsLabel: "Manches",
       queueEmpty: "La file d'attente est vide.",
       noLyrics: "Aucune parole synchronisée trouvée.",
       startForLyrics: "Lancez un titre pour afficher les paroles.",
@@ -260,6 +305,15 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       add: "Hinzufügen",
       upcomingTracks: "Nächste Titel",
       smartShuffle: "Smart Shuffle",
+      shuffleQueue: "Zufall",
+      reverseQueue: "Umkehren",
+      dedupeQueue: "Duplikate",
+      clearQueue: "Leeren",
+      libraryTitle: "Playlists & Favoriten",
+      voiceTarget: "Sprachkanal",
+      volumeLabel: "Lautstärke",
+      startTrivia: "Quiz starten",
+      roundsLabel: "Runden",
       queueEmpty: "Die Warteschlange ist leer.",
       noLyrics: "Keine synchronisierten Songtexte gefunden.",
       startForLyrics: "Starte einen Titel für Songtexte.",

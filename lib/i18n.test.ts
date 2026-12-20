@@ -29,6 +29,19 @@ test("every supported locale provides complete non-empty UI translations", () =>
     assert.ok(dict.tabs.commands.length > 0);
     assert.ok(dict.tabs.deploy.length > 0);
     assert.ok(dict.activity.tabs.queue.length > 0);
+    assert.ok(dict.activity.tabs.lyrics.length > 0);
+    assert.ok(dict.activity.tabs.trivia.length > 0);
+    assert.ok(dict.activity.tabs.room.length > 0);
+    assert.ok(dict.activity.smartShuffle.length > 0);
+    assert.ok(dict.activity.shuffleQueue.length > 0);
+    assert.ok(dict.activity.reverseQueue.length > 0);
+    assert.ok(dict.activity.dedupeQueue.length > 0);
+    assert.ok(dict.activity.clearQueue.length > 0);
+    assert.ok(dict.activity.libraryTitle.length > 0);
+    assert.ok(dict.activity.voiceTarget.length > 0);
+    assert.ok(dict.activity.volumeLabel.length > 0);
+    assert.ok(dict.activity.startTrivia.length > 0);
+    assert.ok(dict.activity.roundsLabel.length > 0);
     assert.ok(dict.activity.listenBrowser.length > 0);
     assert.deepEqual(getUiDictionary(locale), dict);
   }

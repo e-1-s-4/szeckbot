@@ -96,13 +96,28 @@ def _clip(value: str, max_len: int) -> str:
 
 
 class SettingsRepository:
-    """Per-guild settings repository."""
+    """Per-guild settings repository with bounded write-through memory cache."""
 
     def __init__(self, db: DatabaseManager) -> None:
         self._db = db
+        self._cache: dict[int, GuildSettings] = {}
+
+    def _cache_put(self, guild_id: int, settings: GuildSettings) -> GuildSettings:
+        if guild_id not in self._cache and len(self._cache) >= 5000:
+            self._cache.pop(next(iter(self._cache)))
+        self._cache[guild_id] = settings
+        return settings
 
     async def get_settings(self, guild_id: int) -> GuildSettings:
+        cached = self._cache.get(guild_id)
+        if cached is not None:
+            return cached
+
         async with self._db.lock:
+            cached = self._cache.get(guild_id)
+            if cached is not None:
+                return cached
+
             cursor = await self._db.conn.execute(
                 "SELECT * FROM guild_settings WHERE guild_id = ?",
                 (guild_id,),
@@ -114,10 +129,10 @@ class SettingsRepository:
                     (guild_id,),
                 )
                 await self._db.conn.commit()
-                return GuildSettings(guild_id=guild_id)
+                return self._cache_put(guild_id, GuildSettings(guild_id=guild_id))
 
             keys = set(row.keys())
-            return GuildSettings(
+            settings = GuildSettings(
                 guild_id=int(row["guild_id"]),
                 dj_role_id=int(row["dj_role_id"]) if row["dj_role_id"] is not None else None,
                 request_channel_id=(
@@ -175,6 +190,7 @@ class SettingsRepository:
                 ),
                 locale=str(row["locale"]) if "locale" in keys else "en",
             )
+            return self._cache_put(guild_id, settings)
 
     async def update_settings(self, guild_id: int, **updates: Any) -> GuildSettings:
         invalid = set(updates.keys()) - _SETTINGS_COLUMNS
@@ -201,6 +217,7 @@ class SettingsRepository:
         async with self._db.lock:
             await self._db.conn.execute(sql, tuple(values))
             await self._db.conn.commit()
+            self._cache.pop(guild_id, None)
         return await self.get_settings(guild_id)
 
     async def set_now_playing_message(

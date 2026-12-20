@@ -28,6 +28,26 @@ logger = logging.getLogger(__name__)
 
 PanelCallback = Callable[[int], Awaitable[None]]
 
+_ORIGINAL_PCM_VOLUME_TRANSFORMER = discord.PCMVolumeTransformer
+
+
+class FastPCMVolumeTransformer(discord.PCMVolumeTransformer):
+    """Zero-copy passthrough at 100% volume to avoid unnecessary per-frame PCM scaling."""
+
+    def read(self) -> bytes:
+        if self._volume == 1.0:
+            return cast(bytes, self.original.read())
+        return super().read()
+
+
+def _create_volume_transformer(
+    source: ManagedFFmpegAudio,
+    volume: float,
+) -> discord.PCMVolumeTransformer:
+    if discord.PCMVolumeTransformer is _ORIGINAL_PCM_VOLUME_TRANSFORMER:
+        return FastPCMVolumeTransformer(source, volume=volume)
+    return discord.PCMVolumeTransformer(source, volume=volume)
+
 
 class GuildPlayer:
     """Isolated per-guild playback controller guarded by an async lock."""
@@ -268,8 +288,6 @@ class GuildPlayer:
                             f"Cannot play voice audio without libopus: {opus_detail}"
                         )
                         break
-                    if not want_lavalink:
-                        await asyncio.sleep(0.15)
                     return vc
             except Exception as exc:
                 last_exc = exc
@@ -787,7 +805,7 @@ class GuildPlayer:
                     before_options=ffmpeg_opts.get("before_options", ""),
                     options=ffmpeg_opts.get("options", "-vn"),
                 )
-                transformer = discord.PCMVolumeTransformer(source, volume=self.volume / 100.0)
+                transformer = _create_volume_transformer(source, self.volume / 100.0)
                 self._active_source = source
                 self._transformer = transformer
 
@@ -824,6 +842,7 @@ class GuildPlayer:
                     return False
 
                 vc.play(transformer, after=after_playing)
+                self._tune_voice_encoder(vc)
                 logger.info(
                     "Started playback: '%s' (provider=%s, backend=%s, volume=%d%%, filter=%s, start=%.1fs)",
                     ready_meta.title,
@@ -1058,21 +1077,45 @@ class GuildPlayer:
         self._schedule_inactivity_check_locked(settings)
         await self._refresh_panel_soon(force=True)
 
-    def _schedule_preresolve_locked(self) -> None:
-        upcoming = self.queue.peek_next()
-        if upcoming is None:
+    def _tune_voice_encoder(self, vc: Any) -> None:
+        """Align Opus encoder bitrate with voice channel capability and enable packet-loss FEC."""
+        encoder = getattr(vc, "encoder", None)
+        if encoder is None:
             return
-        if upcoming.metadata.stream_url and not upcoming.metadata.needs_stream_refresh:
+        channel = getattr(vc, "channel", None)
+        raw_bitrate = getattr(channel, "bitrate", 96000) or 96000
+        target_kbps = max(64, min(128, int(raw_bitrate) // 1000))
+        with contextlib.suppress(Exception):
+            if hasattr(encoder, "set_bitrate"):
+                encoder.set_bitrate(target_kbps)
+            if hasattr(encoder, "set_fec"):
+                encoder.set_fec(True)
+            if hasattr(encoder, "set_expected_packet_loss_percent"):
+                encoder.set_expected_packet_loss_percent(0.05)
+
+    def _schedule_preresolve_locked(self) -> None:
+        candidates = [
+            track
+            for track in self.queue.items[:2]
+            if not track.metadata.stream_url or track.metadata.needs_stream_refresh
+        ]
+        if not candidates:
             return
         if self._pre_resolve_task and not self._pre_resolve_task.done():
             return
 
         async def _worker() -> None:
-            try:
-                resolved = await self.bot.media_resolver.ensure_stream_ready(upcoming.metadata)
-                upcoming.metadata = resolved
-            except Exception as exc:
-                logger.debug("Background pre-resolve skipped: %s", exc)
+            for track in candidates:
+                try:
+                    if not track.metadata.stream_url or track.metadata.needs_stream_refresh:
+                        resolved = await self.bot.media_resolver.ensure_stream_ready(
+                            track.metadata
+                        )
+                        track.metadata = resolved
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    logger.debug("Background pre-resolve skipped: %s", exc)
 
         self._pre_resolve_task = self.bot.track_task(_worker(), name=f"preresolve:{self.guild_id}")
 
@@ -1292,7 +1335,7 @@ class GuildPlayer:
                     extra={"guild_id": self.guild_id},
                 )
                 return True
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.02)
         logger.warning(
             "Timed out waiting %.1fs for DAVE E2EE session (v%s) to become ready.",
             timeout,
@@ -1514,7 +1557,7 @@ class GuildPlayer:
                 before_options=opts.get("before_options", ""),
                 options=opts.get("options", "-vn"),
             )
-            clip_tx = discord.PCMVolumeTransformer(clip_source, volume=self.volume / 100.0)
+            clip_tx = _create_volume_transformer(clip_source, self.volume / 100.0)
             self._active_source = clip_source
             self._transformer = clip_tx
 
@@ -1525,6 +1568,7 @@ class GuildPlayer:
                 loop.call_soon_threadsafe(done.set)
 
             vc.play(clip_tx, after=_after_clip)
+            self._tune_voice_encoder(vc)
 
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(done.wait(), timeout=12.0)

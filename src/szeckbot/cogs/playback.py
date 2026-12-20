@@ -112,6 +112,23 @@ class PlaybackCog(commands.Cog):
                 break
         return choices
 
+    async def _queue_int_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[int]]:
+        if interaction.guild is None:
+            return []
+        player = self.bot.players.for_interaction(interaction)
+        needle = current.strip().lower()
+        choices: list[app_commands.Choice[int]] = []
+        for idx, track in enumerate(player.queue.items, start=1):
+            label = f"{idx}. {track.metadata.title}"
+            if needle and needle not in label.lower():
+                continue
+            choices.append(app_commands.Choice(name=label[:100], value=idx))
+            if len(choices) >= 25:
+                break
+        return choices
+
     async def _enqueue_from_source(
         self,
         *,
@@ -200,6 +217,7 @@ class PlaybackCog(commands.Cog):
 
         accepted: list[QueuedTrack] = []
         rejected_count = 0
+        blocked_count = 0
         user_limit_capped = 0
         queue_full_capped = 0
         max_add_for_user = (
@@ -213,6 +231,15 @@ class PlaybackCog(commands.Cog):
             else None
         )
         for meta in tracks_meta:
+            candidate_text = f"{meta.title} {meta.artist} {meta.webpage_url}".strip()
+            if len(tracks_meta) == 1:
+                check_blocked_content(candidate_text, settings)
+            else:
+                try:
+                    check_blocked_content(candidate_text, settings)
+                except ValueError:
+                    blocked_count += 1
+                    continue
             if (
                 not is_dj
                 and settings.max_track_duration > 0
@@ -237,6 +264,11 @@ class PlaybackCog(commands.Cog):
             )
 
         if not accepted:
+            if blocked_count > 0 and rejected_count == 0 and user_limit_capped == 0:
+                return error_embed(
+                    "Blocked Content",
+                    "All matching tracks contained blocked keywords configured for this server.",
+                )
             if queue_full_capped > 0 and rejected_count == 0 and user_limit_capped == 0:
                 return error_embed(
                     "Queue Full",
@@ -263,6 +295,8 @@ class PlaybackCog(commands.Cog):
                 msg += " *(Playlist capped by queue limits.)*"
             if rejected_count:
                 msg += f" *({rejected_count} skipped for exceeding max track duration.)*"
+            if blocked_count:
+                msg += f" *({blocked_count} skipped due to server blocklist.)*"
             return success_embed("Playlist Queued", msg)
 
         first = accepted[0].metadata
@@ -462,6 +496,9 @@ class PlaybackCog(commands.Cog):
                 )
             )
         else:
+            await self.bot.refresh_now_playing_panel(
+                interaction.guild.id, bot_index=player.bot_index
+            )
             await interaction.response.send_message(
                 embed=info_embed(
                     "Vote Skip Recorded",
@@ -861,6 +898,7 @@ class PlaybackCog(commands.Cog):
         name="skipto", description="Jump directly to a specific track position in the queue"
     )
     @app_commands.describe(position="1-based queue position to jump to")
+    @app_commands.autocomplete(position=_queue_int_autocomplete)
     async def skipto_cmd(
         self,
         interaction: discord.Interaction,

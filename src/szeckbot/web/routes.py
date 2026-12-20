@@ -217,6 +217,10 @@ class ApiRouter:
         app.router.add_post("/api/filter-presets", self.filter_presets_save)
         app.router.add_delete("/api/filter-presets/{name}", self.filter_presets_delete)
 
+        app.router.add_get("/api/guilds/{guild_id}/quiz", self.quiz_get)
+        app.router.add_post("/api/guilds/{guild_id}/quiz/start", self.quiz_start)
+        app.router.add_post("/api/guilds/{guild_id}/quiz/answer", self.quiz_answer)
+
         app.router.add_get("/api/sources", self.sources_list)
         app.router.add_get("/api/lavalink", self.lavalink_status)
         app.router.add_get("/api/guilds/{guild_id}/settings", self.settings_get)
@@ -896,6 +900,13 @@ class ApiRouter:
         queued: list[QueuedTrack] = []
         existing_user_count = player.queue.count_for_requester(member.id)
         for meta in metas:
+            candidate_text = f"{meta.title} {meta.artist} {meta.webpage_url}".strip()
+            try:
+                check_blocked_content(candidate_text, settings)
+            except ValueError as exc:
+                if len(metas) == 1:
+                    return web.json_response({"error": str(exc)}, status=400)
+                continue
             if (
                 not is_dj
                 and settings.max_track_duration > 0
@@ -921,7 +932,7 @@ class ApiRouter:
             )
         if not queued:
             return web.json_response(
-                {"error": "No tracks fit the server duration or queue limits."},
+                {"error": "No tracks fit the server duration, blocklist, or queue limits."},
                 status=400,
             )
 
@@ -1975,3 +1986,132 @@ class ApiRouter:
             )
         await self.ws_hub.broadcast_state(gid, bot_index=0)
         return await self.settings_get(request)
+
+    async def quiz_get(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            guild, _, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        rows = await self.bot.quiz_repo.get_leaderboard(gid, limit=10)
+        leaderboard: list[dict[str, Any]] = []
+        for idx, row in enumerate(rows, start=1):
+            m_obj = guild.get_member(row.user_id)
+            display_name = (
+                getattr(m_obj, "display_name", None)
+                or f"Listener #{str(row.user_id)[-4:]}"
+            )
+            leaderboard.append(
+                {
+                    "rank": idx,
+                    "userId": str(row.user_id),
+                    "name": display_name,
+                    "points": row.points,
+                    "wins": row.wins,
+                    "gamesPlayed": row.games_played,
+                }
+            )
+        return web.json_response(
+            {
+                "quiz": self.bot.quiz_manager.get_snapshot(gid),
+                "leaderboard": leaderboard,
+            }
+        )
+
+    async def quiz_start(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        rounds = max(1, min(10, _safe_int(body.get("rounds"), "rounds", default=5)))
+        try:
+            await self.bot.quiz_manager.start_background_game(
+                gid,
+                member.id,
+                rounds=rounds,
+            )
+        except RuntimeError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+
+        return web.json_response(
+            {
+                "ok": True,
+                "quiz": self.bot.quiz_manager.get_snapshot(gid),
+            }
+        )
+
+    async def quiz_answer(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        if "optionIndex" in body:
+            raw_idx = body.get("optionIndex")
+        elif "option_index" in body:
+            raw_idx = body.get("option_index")
+        else:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Missing optionIndex."}),
+                content_type="application/json",
+            )
+        opt_idx = _safe_int(raw_idx, "optionIndex")
+        try:
+            result = await self.bot.quiz_manager.submit_answer(
+                gid,
+                member.id,
+                member.display_name,
+                opt_idx,
+            )
+        except LookupError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        return web.json_response(
+            {
+                "ok": True,
+                "correct": result.correct,
+                "pointsAwarded": result.points_awarded,
+                "totalPoints": result.total_points,
+                "correctAnswer": result.correct_answer,
+                "isFastest": result.is_fastest,
+                "quiz": self.bot.quiz_manager.get_snapshot(gid),
+            }
+        )

@@ -49,6 +49,7 @@ from szeckbot.providers import (
     YtDlpProvider,
 )
 from szeckbot.providers.resilience import BreakerRegistry
+from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.security.ssrf import validate_http_url_async
 from szeckbot.ui.embeds import build_now_playing_embed, error_embed
@@ -136,6 +137,7 @@ class Szeckbot(commands.AutoShardedBot):
         self.lyrics_client = LrclibClient(user_agent=config.user_agent)
         self.sponsorblock_client = SponsorBlockClient(user_agent=config.user_agent)
         self._media_resolver: MediaResolver | None = None
+        self.quiz_manager = QuizManager(self)
         self.web_server = WebServerManager(self)
 
         self._background_tasks: set[asyncio.Task[Any]] = set()
