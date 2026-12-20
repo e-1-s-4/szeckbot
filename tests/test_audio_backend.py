@@ -307,6 +307,13 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertTrue(snap["configured"])
         self.assertNotIn("top-secret-password", str(snap))
 
+    def test_lavalink_application_yml_pins_current_youtube_plugin(self) -> None:
+        yml_path = Path(__file__).resolve().parents[1] / "lavalink" / "application.yml"
+        raw = yml_path.read_text(encoding="utf-8")
+        self.assertIn("dev.lavalink.youtube:youtube-plugin:1.18.2", raw)
+        self.assertNotIn("youtube-plugin:1.13.4", raw)
+        self.assertIn("- ANDROID_VR", raw)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -686,6 +686,7 @@ class GuildPlayer:
         if want_lavalink and ll is not None:
             try:
                 encoded = ready_meta.encoded_track
+                ll_err: str | None = None
                 if not encoded:
                     lookup = ready_meta.webpage_url
                     if not lookup or lookup.startswith("lavalink://"):
@@ -703,8 +704,15 @@ class GuildPlayer:
                                 ready_meta.isrc = loaded.isrc
                             if not ready_meta.thumbnail_url and loaded.thumbnail_url:
                                 ready_meta.thumbnail_url = loaded.thumbnail_url
+                    elif ll_res.error_message:
+                        ll_err = f"{ll_res.load_type}: {ll_res.error_message}"
                 if not encoded:
-                    raise RuntimeError("No Lavalink encoded track available.")
+                    detail = (
+                        f"No Lavalink encoded track available ({ll_err})."
+                        if ll_err
+                        else "No Lavalink encoded track available."
+                    )
+                    raise RuntimeError(detail)
 
                 if not isinstance(vc, LavalinkVoiceClient) and vc.channel is not None:
                     vc = await self.ensure_voice_connected(vc.channel, use_lavalink=True)
@@ -723,6 +731,16 @@ class GuildPlayer:
                 self._active_backend = "lavalink"
                 track.metadata = ready_meta
                 started_via_lavalink = True
+                logger.info(
+                    "Started playback: '%s' (provider=%s, backend=%s, volume=%d%%, filter=%s, start=%.1fs)",
+                    ready_meta.title,
+                    ready_meta.provider,
+                    self._active_backend,
+                    self.volume,
+                    self.filter_profile.key,
+                    start_seconds,
+                    extra={"guild_id": self.guild_id},
+                )
             except Exception as ll_exc:
                 logger.warning(
                     "Lavalink playback failed for %s (%s); falling back to FFmpeg.",
@@ -993,6 +1011,7 @@ class GuildPlayer:
                     self.current.retry_count += 1
                     self.current.metadata.needs_stream_refresh = True
                     self.current.metadata.stream_url = None
+                    self.current.metadata.encoded_track = None
                     duration = self.current.metadata.duration
                     if duration and duration > 2:
                         resume_pos = min(resume_pos, float(duration - 2))
