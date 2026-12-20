@@ -175,13 +175,28 @@ class Szeckbot(commands.AutoShardedBot):
         player = self.players.get(guild_id)
         if getattr(player, "active_backend", "ffmpeg") != "lavalink":
             return
+        gen = player._generation
+        active_encoded = getattr(player, "_lavalink_active_encoded", None)
+        payload_track = payload.get("track")
+        evt_encoded = (
+            str(payload_track.get("encoded") or "").strip()
+            if isinstance(payload_track, dict)
+            else ""
+        )
+        if evt_encoded and active_encoded != evt_encoded:
+            return
         if event_type == "TrackEndEvent":
             reason = str(payload.get("reason") or "").lower()
             if reason in {"replaced", "stopped"}:
                 return
             had_error = reason in {"loadfailed", "load_failed"}
-            self.schedule_track_end(guild_id, player._generation, had_error)
+            if had_error and getattr(player, "_lavalink_exception_gen", None) == gen:
+                return
+            player._lavalink_active_encoded = None
+            self.schedule_track_end(guild_id, gen, had_error)
         elif event_type == "TrackExceptionEvent":
+            player._lavalink_active_encoded = None
+            player._lavalink_exception_gen = gen
             raw_exc = payload.get("exception")
             exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
             exc_msg = str(exc_info.get("message") or payload)
@@ -200,8 +215,10 @@ class Szeckbot(commands.AutoShardedBot):
                     ),
                     name=f"alert-ll-exc-{guild_id}",
                 )
-            self.schedule_track_end(guild_id, player._generation, True)
+            self.schedule_track_end(guild_id, gen, True)
         elif event_type == "TrackStuckEvent":
+            player._lavalink_active_encoded = None
+            player._lavalink_exception_gen = gen
             threshold = payload.get("thresholdMs")
             logger.warning(
                 "Lavalink TrackStuckEvent in guild %s (thresholdMs=%s)",
@@ -218,7 +235,7 @@ class Szeckbot(commands.AutoShardedBot):
                     ),
                     name=f"alert-ll-stuck-{guild_id}",
                 )
-            self.schedule_track_end(guild_id, player._generation, True)
+            self.schedule_track_end(guild_id, gen, True)
 
     async def send_alert(
         self,

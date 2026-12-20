@@ -552,3 +552,92 @@ async def test_wait_for_dave_ready_before_play(
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()
+
+
+async def test_lavalink_stream_exception_falls_back_to_ffmpeg_and_dedupes_track_end(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    class FakeLavalink:
+        available = True
+
+        def __init__(self) -> None:
+            self.play_calls = 0
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id, kwargs
+            self.play_calls += 1
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 1.5
+
+    import dataclasses
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    bot = FakeBot(ll_config, db_manager, FakeResolver())
+    bot.lavalink = FakeLavalink()  # type: ignore[attr-defined]
+    guild = FakeGuild(46)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[46] = guild
+
+    player = bot.players.get(46)
+    q_track = _make_queued(9)
+    q_track.metadata.encoded_track = "ENCODED_YT_1"
+    started, _ = await player.enqueue_and_play([q_track], vc_chan)  # type: ignore[arg-type]
+
+    assert started is True
+    assert player.active_backend == "lavalink"
+    assert player._lavalink_active_encoded == "ENCODED_YT_1"
+    assert bot.lavalink.play_calls == 1  # type: ignore[attr-defined]
+
+    # Simulate Lavalink TrackExceptionEvent triggering recovery retry
+    failed_gen = player._generation
+    await player.handle_track_end(failed_gen, had_error=True)
+
+    assert player.state == PlayerState.PLAYING
+    assert player.active_backend == "ffmpeg"
+    assert player._lavalink_active_encoded is None
+    assert len(sources) == 1
+    assert bot.lavalink.play_calls == 1  # type: ignore[attr-defined]
+    assert q_track.metadata.encoded_track is None
+
+    # Verify Szeckbot._handle_lavalink_event deduplicates paired TrackEndEvent after TrackExceptionEvent
+    from szeckbot.bot import Szeckbot
+
+    class FakeLavalinkHost:
+        def __init__(self) -> None:
+            self.players = bot.players
+            self.config = bot.config
+            self.scheduled: list[tuple[int, int, bool]] = []
+
+        def schedule_track_end(self, guild_id: int, gen: int, had_error: bool) -> None:
+            self.scheduled.append((guild_id, gen, had_error))
+
+        def track_task(self, coro: Any, *, name: str | None = None) -> None:
+            del coro, name
+
+    host = FakeLavalinkHost()
+    player._active_backend = "lavalink"
+    player._lavalink_active_encoded = "ENCODED_YT_2"
+    exc_payload = {
+        "track": {"encoded": "ENCODED_YT_2"},
+        "exception": {"message": "All clients failed"},
+    }
+    end_payload = {"track": {"encoded": "ENCODED_YT_2"}, "reason": "loadFailed"}
+
+    await Szeckbot._handle_lavalink_event(host, "TrackExceptionEvent", 46, exc_payload)  # type: ignore[arg-type]
+    await Szeckbot._handle_lavalink_event(host, "TrackEndEvent", 46, end_payload)  # type: ignore[arg-type]
+    assert len(host.scheduled) == 1
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()

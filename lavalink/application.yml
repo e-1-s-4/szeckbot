@@ -20,6 +20,8 @@ plugins:
       - WEB
       - WEBEMBEDDED
     oauth:
+      # Set enabled: true (using a secondary YouTube account) if YouTube rejects
+      # anonymous Lavalink streams with "This video requires login."
       enabled: false
 
 lavalink:

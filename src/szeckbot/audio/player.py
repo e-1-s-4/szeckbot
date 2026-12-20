@@ -89,6 +89,8 @@ class GuildPlayer:
         self._pending_filter_reapply: bool = False
         self._active_backend: str = "ffmpeg"
         self._voice_generation: int = 0
+        self._lavalink_active_encoded: str | None = None
+        self._lavalink_exception_gen: int | None = None
 
         self._pre_resolve_task: asyncio.Task[None] | None = None
         self._inactivity_task: asyncio.Task[None] | None = None
@@ -644,6 +646,8 @@ class GuildPlayer:
         self._started_monotonic = None
         self._track_wall_started = None
         self._pending_filter_reapply = False
+        self._lavalink_active_encoded = None
+        self._lavalink_exception_gen = None
         self.transition(PlayerState.IDLE)
 
     def _cleanup_active_source(self) -> None:
@@ -659,10 +663,13 @@ class GuildPlayer:
         start_seconds: float = 0.0,
         settings: GuildSettings,
         record_history: bool = True,
+        force_ffmpeg: bool = False,
     ) -> bool:
         self._generation += 1
         active_gen = self._generation
         self._pending_filter_reapply = False
+        self._lavalink_active_encoded = None
+        self._lavalink_exception_gen = None
 
         vc = self._get_voice_client()
         if vc is None or not vc.is_connected():
@@ -679,7 +686,9 @@ class GuildPlayer:
         crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
         decision = self._resolve_backend_decision(self.filter_profile, fade_in_seconds=crossfade)
         ll = self._lavalink_manager()
-        want_lavalink = decision.target_backend == "lavalink" and ll is not None
+        want_lavalink = (
+            (not force_ffmpeg) and decision.target_backend == "lavalink" and ll is not None
+        )
         ready_meta = track.metadata
         started_via_lavalink = False
 
@@ -729,6 +738,7 @@ class GuildPlayer:
                     paused=False,
                 )
                 self._active_backend = "lavalink"
+                self._lavalink_active_encoded = encoded
                 track.metadata = ready_meta
                 started_via_lavalink = True
                 logger.info(
@@ -756,6 +766,7 @@ class GuildPlayer:
 
         if not started_via_lavalink:
             self._active_backend = "ffmpeg"
+            self._lavalink_active_encoded = None
             try:
                 if isinstance(vc, LavalinkVoiceClient) and isinstance(
                     vc.channel, (discord.VoiceChannel, discord.StageChannel)
@@ -1008,6 +1019,7 @@ class GuildPlayer:
                     and self.current.retry_count == 0
                     and self.current.metadata.provider not in {"direct", "attachment"}
                 ):
+                    failed_backend = self._active_backend
                     self.current.retry_count += 1
                     self.current.metadata.needs_stream_refresh = True
                     self.current.metadata.stream_url = None
@@ -1015,8 +1027,16 @@ class GuildPlayer:
                     duration = self.current.metadata.duration
                     if duration and duration > 2:
                         resume_pos = min(resume_pos, float(duration - 2))
-                    if self.current.metadata.is_live:
+                    if self.current.metadata.is_live or (
+                        failed_backend == "lavalink" and wall_played < 5.0
+                    ):
                         resume_pos = 0.0
+                    if failed_backend == "lavalink":
+                        logger.info(
+                            "Retrying '%s' via FFmpeg fallback after Lavalink stream error.",
+                            self.current.metadata.title,
+                            extra={"guild_id": self.guild_id},
+                        )
                     if metrics is not None:
                         metrics.stream_recoveries += 1
                     settings = await self.sync_defaults()
@@ -1025,6 +1045,7 @@ class GuildPlayer:
                         start_seconds=max(0.0, resume_pos),
                         settings=settings,
                         record_history=False,
+                        force_ffmpeg=failed_backend == "lavalink",
                     )
                     return
                 self._consecutive_failures += 1
