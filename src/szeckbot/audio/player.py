@@ -90,6 +90,8 @@ class GuildPlayer:
         self._active_backend: str = "ffmpeg"
         self._voice_generation: int = 0
         self._lavalink_active_encoded: str | None = None
+        self._lavalink_ended_encoded: str | None = None
+        self._lavalink_ended_gen: int | None = None
         self._lavalink_exception_gen: int | None = None
         self._lavalink_used_http_bridge: bool = False
 
@@ -98,6 +100,7 @@ class GuildPlayer:
         self._sleep_task: asyncio.Task[None] | None = None
         self._panel_task: asyncio.Task[None] | None = None
         self._sponsor_task: asyncio.Task[None] | None = None
+        self._lavalink_watchdog_task: asyncio.Task[None] | None = None
         self._last_panel_update: float = 0.0
 
     @property
@@ -643,12 +646,15 @@ class GuildPlayer:
                 vc.stop()
         self._cleanup_active_source()
         self._cancel_sponsor_task()
+        self._cancel_lavalink_watchdog_task()
         self._cancel_panel_task()
         self._base_position = 0.0
         self._started_monotonic = None
         self._track_wall_started = None
         self._pending_filter_reapply = False
         self._lavalink_active_encoded = None
+        self._lavalink_ended_encoded = None
+        self._lavalink_ended_gen = None
         self._lavalink_exception_gen = None
         self.transition(PlayerState.IDLE)
 
@@ -700,11 +706,21 @@ class GuildPlayer:
         active_gen = self._generation
         self._pending_filter_reapply = False
         self._lavalink_active_encoded = None
+        self._lavalink_ended_encoded = None
+        self._lavalink_ended_gen = None
         self._lavalink_exception_gen = None
         self._lavalink_used_http_bridge = False
 
         vc = self._get_voice_client()
+        if vc is not None and not vc.is_connected() and getattr(vc, "channel", None) is not None:
+            with contextlib.suppress(Exception):
+                vc = await self.ensure_voice_connected(vc.channel)
         if vc is None or not vc.is_connected():
+            logger.warning(
+                "Cannot start '%s': voice client is disconnected.",
+                track.metadata.title,
+                extra={"guild_id": self.guild_id},
+            )
             self._stop_playback_locked()
             return False
 
@@ -712,6 +728,7 @@ class GuildPlayer:
             vc.stop()
         self._cleanup_active_source()
         self._cancel_sponsor_task()
+        self._cancel_lavalink_watchdog_task()
         self.transition(PlayerState.LOADING)
         self.vote_skips.clear()
 
@@ -789,6 +806,9 @@ class GuildPlayer:
 
                 if not isinstance(vc, LavalinkVoiceClient) and vc.channel is not None:
                     vc = await self.ensure_voice_connected(vc.channel, use_lavalink=True)
+
+                if not getattr(vc, "is_connected", lambda: False)():
+                    raise RuntimeError("Lavalink voice client is not connected after handshake.")
 
                 if active_gen != self._generation:
                     return False
@@ -1000,6 +1020,8 @@ class GuildPlayer:
         self._track_wall_started = now
         self.transition(PlayerState.PLAYING)
         self._cancel_inactivity_task()
+        if started_via_lavalink:
+            self._schedule_lavalink_watchdog_locked(track, active_gen)
         self._schedule_preresolve_locked()
         self._schedule_panel_refresh_locked()
 
@@ -1059,6 +1081,7 @@ class GuildPlayer:
             resume_pos = self.playback_position()
             self._cleanup_active_source()
             self._cancel_sponsor_task()
+            self._cancel_lavalink_watchdog_task()
 
             premature_window = 5.0 if self._active_backend == "lavalink" else 3.0
             premature_eof = (
@@ -1385,6 +1408,153 @@ class GuildPlayer:
         if self._sponsor_task and not self._sponsor_task.done():
             self._sponsor_task.cancel()
         self._sponsor_task = None
+
+    def _schedule_lavalink_watchdog_locked(self, track: QueuedTrack, generation: int) -> None:
+        """Guard against a dropped/missed Lavalink TrackEndEvent so the queue never stalls."""
+        self._cancel_lavalink_watchdog_task()
+        if track.metadata.is_live:
+            return
+        duration = track.metadata.duration
+        duration_ms = int(duration * 1000) if duration and duration > 0 else None
+
+        async def _check_remote_done(ll: Any) -> tuple[bool, int | None]:
+            fetch_fn = getattr(ll, "fetch_player", None)
+            if not callable(fetch_fn):
+                return False, None
+            remote = await fetch_fn(self.guild_id)
+            if not isinstance(remote, dict):
+                return True, None
+            if remote.get("track") is None:
+                return True, None
+            state = remote.get("state")
+            if isinstance(state, dict) and state.get("paused"):
+                return False, None
+            pos_raw = state.get("position") if isinstance(state, dict) else None
+            pos_ms = int(pos_raw) if isinstance(pos_raw, (int, float)) else None
+            return False, pos_ms
+
+        def _trigger_missed_end() -> None:
+            self._lavalink_ended_encoded = self._lavalink_active_encoded
+            self._lavalink_ended_gen = generation
+            self._lavalink_active_encoded = None
+            sched = getattr(self.bot, "schedule_track_end", None)
+            if callable(sched):
+                if self.assigned_bot_index != 0:
+                    sched(self.guild_id, generation, False, bot_index=self.assigned_bot_index)
+                else:
+                    sched(self.guild_id, generation, False)
+            else:
+                self.bot.track_task(
+                    self.handle_track_end(generation, False),
+                    name=f"track_end:{self.guild_id}:{self.assigned_bot_index}:{generation}",
+                )
+
+        async def _worker() -> None:
+            last_remote_pos: int | None = None
+            stalled_checks = 0
+            try:
+                while True:
+                    sleep_for = 4.0
+                    if self.state == PlayerState.PLAYING and duration is not None:
+                        speed = max(0.25, self.filter_profile.effective_speed)
+                        remaining = max(0.0, (duration - self.playback_position()) / speed)
+                        if remaining > 12.0:
+                            sleep_for = min(10.0, remaining - 4.0)
+                    await asyncio.sleep(sleep_for)
+
+                    if generation != self._generation or self._active_backend != "lavalink":
+                        return
+                    if self.state == PlayerState.IDLE or self.current is not track:
+                        return
+                    if self.state == PlayerState.PAUSED:
+                        last_remote_pos = None
+                        stalled_checks = 0
+                        continue
+
+                    ll = self._lavalink_manager()
+                    if ll is None:
+                        return
+
+                    cached_fn = getattr(ll, "cached_player_state", None)
+                    cached = cached_fn(self.guild_id) if callable(cached_fn) else None
+                    should_probe = False
+                    if cached is not None and cached.get("encoded_track") is None:
+                        should_probe = True
+                    elif duration_ms is not None:
+                        speed = max(0.25, self.filter_profile.effective_speed)
+                        local_elapsed = self._base_position
+                        if self._started_monotonic is not None:
+                            local_elapsed += (
+                                max(0.0, time.monotonic() - self._started_monotonic) * speed
+                            )
+                        cached_pos = cached.get("position_ms") if cached else None
+                        if cached_pos is not None and cached_pos >= duration_ms - 1500:
+                            updated_at = float(cached.get("updated_at") or 0.0)
+                            if updated_at > 0 and time.monotonic() - updated_at >= 5.0:
+                                should_probe = True
+                        elif local_elapsed >= duration + 6.0:
+                            should_probe = True
+
+                    if not should_probe:
+                        continue
+
+                    remote_done, remote_pos = await _check_remote_done(ll)
+                    if generation != self._generation or self._active_backend != "lavalink":
+                        return
+                    if self.state != PlayerState.PLAYING or self.current is not track:
+                        return
+                    if remote_done:
+                        # One extra brief grace moment for a legitimate TrackEndEvent to arrive.
+                        await asyncio.sleep(2.0)
+                        if (
+                            generation != self._generation
+                            or self._active_backend != "lavalink"
+                            or self.state != PlayerState.PLAYING
+                            or self.current is not track
+                            or self._lavalink_ended_gen == generation
+                        ):
+                            return
+                        logger.warning(
+                            "Lavalink TrackEndEvent missed for '%s' (gen=%d remote_pos=%s); advancing queue.",
+                            track.metadata.title,
+                            generation,
+                            remote_pos,
+                            extra={"guild_id": self.guild_id},
+                        )
+                        _trigger_missed_end()
+                        return
+
+                    if remote_pos is not None and duration_ms is not None:
+                        if last_remote_pos is not None and remote_pos == last_remote_pos:
+                            stalled_checks += 1
+                        else:
+                            stalled_checks = 0
+                        last_remote_pos = remote_pos
+                        if stalled_checks >= 2 and remote_pos >= duration_ms - 5000:
+                            if self._lavalink_ended_gen == generation:
+                                return
+                            logger.warning(
+                                "Lavalink track '%s' stalled near end (pos=%dms/%dms); advancing queue.",
+                                track.metadata.title,
+                                remote_pos,
+                                duration_ms,
+                                extra={"guild_id": self.guild_id},
+                            )
+                            _trigger_missed_end()
+                            return
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                logger.debug("Lavalink watchdog ended for guild %s: %s", self.guild_id, exc)
+
+        self._lavalink_watchdog_task = self.bot.track_task(
+            _worker(), name=f"ll_watchdog:{self.guild_id}:{generation}"
+        )
+
+    def _cancel_lavalink_watchdog_task(self) -> None:
+        if self._lavalink_watchdog_task and not self._lavalink_watchdog_task.done():
+            self._lavalink_watchdog_task.cancel()
+        self._lavalink_watchdog_task = None
 
     def _schedule_inactivity_check_locked(self, settings: GuildSettings) -> None:
         self._cancel_inactivity_task()

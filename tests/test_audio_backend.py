@@ -324,19 +324,20 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertFalse(mgr.record_provider_failure("youtube", "transient error"))
         self.assertFalse(mgr.is_provider_cooled_down("youtube"))
 
-        # Second consecutive failure trips cooldown
+        # Second consecutive failure trips cooldown (300s default for non-systemic)
         self.assertTrue(mgr.record_provider_failure("youtube", "transient error"))
         self.assertTrue(mgr.is_provider_cooled_down("youtube"))
         snap = mgr.snapshot()
         self.assertIn("youtube", snap["providerCooldowns"])
         self.assertGreater(snap["providerCooldowns"]["youtube"], 0)
+        self.assertLessEqual(snap["providerCooldowns"]["youtube"], 300)
 
         # Success resets cooldown & failure count
         mgr.record_provider_success("youtube")
         self.assertFalse(mgr.is_provider_cooled_down("youtube"))
         self.assertEqual(mgr.provider_cooldowns(), {})
 
-        # Systemic YouTube cipher failure trips immediately on first error
+        # Systemic YouTube cipher failure trips immediately on first error for 30 min (1800s)
         self.assertTrue(
             mgr.record_provider_failure(
                 "youtube",
@@ -344,6 +345,17 @@ class TestAudioBackendContracts(unittest.TestCase):
             )
         )
         self.assertTrue(mgr.is_provider_cooled_down("youtube"))
+        self.assertGreaterEqual(mgr.provider_cooldowns()["youtube"], 1790)
+
+        # cached_player_state returns None when absent and a snapshot dict when present
+        self.assertIsNone(mgr.cached_player_state(999))
+        st = mgr._state(999)
+        st.encoded_track = "ENC_123"
+        st.position_ms = 42000
+        cached = mgr.cached_player_state(999)
+        self.assertEqual(cached["encoded_track"], "ENC_123")
+        self.assertEqual(cached["position_ms"], 42000)
+        self.assertFalse(cached["paused"])
 
     def test_ffmpeg_options_include_reconnect_and_low_latency_flags(self) -> None:
         try:

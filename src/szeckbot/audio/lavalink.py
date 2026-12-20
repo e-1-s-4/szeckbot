@@ -742,11 +742,12 @@ class LavalinkManager:
         *,
         threshold: int = 2,
         cooldown_seconds: float = 300.0,
+        systemic_cooldown_seconds: float = 1800.0,
     ) -> bool:
         """Record a Lavalink playback failure for a provider and trip cooldown if systemic.
 
         Returns ``True`` when the provider enters cooldown (so callers can route directly
-        to FFmpeg without reconnecting voice back and forth on every track).
+        through the yt-dlp HTTP bridge or FFmpeg without retrying broken native sources).
         """
         key = (provider or "unknown").strip().lower()
         msg_low = (error_message or "").lower()
@@ -760,7 +761,8 @@ class LavalinkManager:
         count = self._provider_failures.get(key, 0) + 1
         self._provider_failures[key] = count
         if is_systemic or count >= max(1, threshold):
-            effective_cooldown = max(30.0, cooldown_seconds)
+            chosen_cooldown = systemic_cooldown_seconds if is_systemic else cooldown_seconds
+            effective_cooldown = max(30.0, chosen_cooldown)
             self._provider_cooldown_until[key] = time.monotonic() + effective_cooldown
             log.warning(
                 "Cooling down native Lavalink '%s' source for %.0fs (%s); preferring yt-dlp HTTP stream bridge on Lavalink before FFmpeg fallback.",
@@ -1073,6 +1075,25 @@ class LavalinkManager:
         self._cached_players.pop(guild_id, None)
         if node is not None and node.is_ready:
             await node.destroy_player(guild_id)
+
+    async def fetch_player(self, guild_id: int) -> dict[str, Any] | None:
+        node = self.get_guild_node(guild_id, assign=False)
+        if node is None or not node.is_ready:
+            return None
+        return await node.fetch_player(guild_id)
+
+    def cached_player_state(self, guild_id: int) -> dict[str, Any] | None:
+        """Return a read-only snapshot of the cached Lavalink player state for a guild."""
+        st = self._cached_players.get(guild_id)
+        if st is None:
+            return None
+        return {
+            "encoded_track": st.encoded_track,
+            "identifier": st.identifier,
+            "position_ms": st.position_ms,
+            "paused": st.paused,
+            "updated_at": st.updated_at,
+        }
 
     def position_seconds(self, guild_id: int) -> float:
         st = self._cached_players.get(guild_id)

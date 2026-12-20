@@ -863,3 +863,127 @@ async def test_lavalink_http_bridge_keeps_playback_on_lavalink_when_youtube_plug
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()
+
+
+async def test_lavalink_event_uri_fallback_and_late_exception_and_dedup() -> None:
+    from types import SimpleNamespace
+
+    from szeckbot.bot import Szeckbot
+
+    scheduled: list[tuple[int, int, bool]] = []
+    recorded_failures: list[tuple[str, str]] = []
+
+    class _StubPlayers:
+        def __init__(self, player: Any) -> None:
+            self._player = player
+
+        def get(self, guild_id: int) -> Any:
+            del guild_id
+            return self._player
+
+    class _StubLavalink:
+        def record_provider_failure(self, provider: str, msg: str = "") -> bool:
+            recorded_failures.append((provider, msg))
+            return True
+
+    def _make_stub_bot(player: Any) -> Any:
+        bot = SimpleNamespace(
+            players=_StubPlayers(player),
+            lavalink=_StubLavalink(),
+            config=SimpleNamespace(alert_webhook_url=""),
+            _lavalink_event_matches_player=Szeckbot._lavalink_event_matches_player,
+        )
+        bot._record_lavalink_exception = lambda gid, p, g, pay: Szeckbot._record_lavalink_exception(
+            bot, gid, p, g, pay
+        )
+        bot.schedule_track_end = lambda gid, g, err: scheduled.append((gid, g, err))
+        return bot
+
+    # 1. Mismatched encoded string with matching URI still advances (and duplicate end is ignored)
+    track = _make_queued(20, duration=180)
+    track.metadata.stream_url = "https://rr1.googlevideo.com/videoplayback?id=abc"
+    player = SimpleNamespace(
+        active_backend="lavalink",
+        _generation=7,
+        _lavalink_active_encoded="ORIG_ENC",
+        _lavalink_ended_encoded=None,
+        _lavalink_ended_gen=None,
+        _lavalink_exception_gen=None,
+        _lavalink_used_http_bridge=False,
+        intentional_disconnect=False,
+        state=PlayerState.PLAYING,
+        current=track,
+    )
+    bot = _make_stub_bot(player)
+    payload_end = {
+        "reason": "finished",
+        "track": {
+            "encoded": "REENCODED_BY_LAVALINK",
+            "info": {"uri": track.metadata.stream_url, "identifier": "other"},
+        },
+    }
+    await Szeckbot._handle_lavalink_event(bot, "TrackEndEvent", 99, payload_end)
+    assert scheduled == [(99, 7, False)]
+
+    # Duplicate TrackEndEvent for same gen must not double-advance
+    await Szeckbot._handle_lavalink_event(bot, "TrackEndEvent", 99, payload_end)
+    assert len(scheduled) == 1
+
+    # 2. Late TrackExceptionEvent arriving after TrackEndEvent cleared active_encoded still records cooldown
+    scheduled.clear()
+    recorded_failures.clear()
+    player2 = SimpleNamespace(
+        active_backend="lavalink",
+        _generation=8,
+        _lavalink_active_encoded="YT_ENC",
+        _lavalink_ended_encoded=None,
+        _lavalink_ended_gen=None,
+        _lavalink_exception_gen=None,
+        _lavalink_used_http_bridge=False,
+        intentional_disconnect=False,
+        state=PlayerState.PLAYING,
+        current=_make_queued(21, duration=180),
+    )
+    bot2 = _make_stub_bot(player2)
+    await Szeckbot._handle_lavalink_event(
+        bot2,
+        "TrackEndEvent",
+        99,
+        {"reason": "loadFailed", "track": {"encoded": "YT_ENC", "info": {}}},
+    )
+    await Szeckbot._handle_lavalink_event(
+        bot2,
+        "TrackExceptionEvent",
+        99,
+        {
+            "track": {"encoded": "YT_ENC", "info": {}},
+            "exception": {"message": "All clients failed to load the item"},
+        },
+    )
+    assert scheduled == [(99, 8, True)]
+    assert len(recorded_failures) == 1
+    assert "All clients failed" in recorded_failures[0][1]
+
+    # 3. Fatal WebSocketClosedEvent triggers recovery once
+    scheduled.clear()
+    player3 = SimpleNamespace(
+        active_backend="lavalink",
+        _generation=9,
+        _lavalink_active_encoded="WS_ENC",
+        _lavalink_ended_encoded=None,
+        _lavalink_ended_gen=None,
+        _lavalink_exception_gen=None,
+        _lavalink_used_http_bridge=True,
+        intentional_disconnect=False,
+        state=PlayerState.PLAYING,
+        current=_make_queued(22, duration=180),
+    )
+    bot3 = _make_stub_bot(player3)
+    await Szeckbot._handle_lavalink_event(
+        bot3,
+        "WebSocketClosedEvent",
+        99,
+        {"code": 4006, "byRemote": True, "reason": "Session is no longer valid."},
+    )
+    assert scheduled == [(99, 9, True)]
+

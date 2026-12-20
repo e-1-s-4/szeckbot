@@ -169,6 +169,85 @@ class Szeckbot(commands.AutoShardedBot):
             )
         return self._media_resolver
 
+    @staticmethod
+    def _lavalink_event_matches_player(player: Any, payload_track: Any) -> bool:
+        """Match a Lavalink track event against the active track with URI/identifier fallback."""
+        active_encoded = getattr(player, "_lavalink_active_encoded", None)
+        if not isinstance(payload_track, dict):
+            return True
+        evt_encoded = str(payload_track.get("encoded") or "").strip()
+        if not evt_encoded:
+            return True
+        if active_encoded and active_encoded == evt_encoded:
+            return True
+        info = payload_track.get("info")
+        if active_encoded and isinstance(info, dict):
+            current_track = getattr(player, "current", None)
+            meta = getattr(current_track, "metadata", None) if current_track is not None else None
+            if meta is not None:
+                evt_uri = str(info.get("uri") or "").strip()
+                evt_id = str(info.get("identifier") or "").strip()
+                known_refs = {
+                    str(getattr(meta, "stream_url", "") or "").strip(),
+                    str(getattr(meta, "webpage_url", "") or "").strip(),
+                    str(getattr(meta, "track_id", "") or "").strip(),
+                }
+                known_refs.discard("")
+                if (evt_uri and evt_uri in known_refs) or (evt_id and evt_id in known_refs):
+                    logger.debug(
+                        "Matched Lavalink event by track URI/identifier after encoded mismatch"
+                    )
+                    return True
+        return False
+
+    def _record_lavalink_exception(
+        self,
+        guild_id: int,
+        player: Any,
+        gen: int,
+        payload: dict[str, Any],
+    ) -> None:
+        player._lavalink_exception_gen = gen
+        raw_exc = payload.get("exception")
+        exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
+        exc_msg = str(exc_info.get("message") or payload)
+        current_track = getattr(player, "current", None)
+        provider = (
+            getattr(getattr(current_track, "metadata", None), "provider", "youtube")
+            if current_track is not None
+            else "youtube"
+        )
+        used_bridge = bool(getattr(player, "_lavalink_used_http_bridge", False))
+        tripped = False
+        if not used_bridge:
+            record_fail = getattr(self.lavalink, "record_provider_failure", None)
+            tripped = bool(record_fail(provider, exc_msg)) if callable(record_fail) else False
+        hint = ""
+        low_msg = exc_msg.lower()
+        if "must find sig function" in low_msg or "script extraction failed" in low_msg:
+            hint = " (YouTube updated its player script; enable remoteCipher/yt-cipher in lavalink/application.yml or update youtube-plugin.)"
+        elif "all clients failed" in low_msg:
+            hint = " (All Lavalink YouTube clients failed; configure remoteCipher/yt-cipher or update OAuth/clients in lavalink/application.yml.)"
+        logger.warning(
+            "Lavalink TrackExceptionEvent in guild %s (provider=%s bridge=%s cooldown=%s): %s%s",
+            guild_id,
+            provider,
+            used_bridge,
+            tripped,
+            exc_msg,
+            hint,
+        )
+        if self.config.alert_webhook_url:
+            self.track_task(
+                self.send_alert(
+                    "Lavalink Track Exception",
+                    f"Guild `{guild_id}`: {exc_msg}",
+                    key=f"ll_exc:{guild_id}",
+                    cooldown_seconds=120.0,
+                ),
+                name=f"alert-ll-exc-{guild_id}",
+            )
+
     async def _handle_lavalink_event(
         self, event_type: str, guild_id: int, payload: dict[str, Any]
     ) -> None:
@@ -176,64 +255,95 @@ class Szeckbot(commands.AutoShardedBot):
         if getattr(player, "active_backend", "ffmpeg") != "lavalink":
             return
         gen = player._generation
-        active_encoded = getattr(player, "_lavalink_active_encoded", None)
+        if event_type == "WebSocketClosedEvent":
+            code = payload.get("code")
+            reason = str(payload.get("reason") or "")
+            by_remote = bool(payload.get("byRemote", False))
+            logger.warning(
+                "Lavalink WebSocketClosedEvent in guild %s (code=%s byRemote=%s reason=%s)",
+                guild_id,
+                code,
+                by_remote,
+                reason,
+            )
+            if (
+                by_remote
+                and code in {4006, 4009, 4015}
+                and not getattr(player, "intentional_disconnect", False)
+                and getattr(player, "current", None) is not None
+                and str(getattr(player, "state", "")) == "playing"
+                and getattr(player, "_lavalink_ended_gen", None) != gen
+            ):
+                player._lavalink_ended_encoded = getattr(player, "_lavalink_active_encoded", None)
+                player._lavalink_ended_gen = gen
+                player._lavalink_active_encoded = None
+                self.schedule_track_end(guild_id, gen, True)
+            return
+
         payload_track = payload.get("track")
         evt_encoded = (
             str(payload_track.get("encoded") or "").strip()
             if isinstance(payload_track, dict)
             else ""
         )
-        if evt_encoded and active_encoded != evt_encoded:
+        active_encoded = getattr(player, "_lavalink_active_encoded", None)
+        matches_active = self._lavalink_event_matches_player(player, payload_track)
+
+        if not matches_active:
+            # Lavalink can emit TrackExceptionEvent right after TrackEndEvent cleared active_encoded.
+            ended_encoded = getattr(player, "_lavalink_ended_encoded", None)
+            ended_gen = getattr(player, "_lavalink_ended_gen", None)
+            if (
+                event_type == "TrackExceptionEvent"
+                and evt_encoded
+                and ended_encoded == evt_encoded
+                and ended_gen == gen
+                and getattr(player, "_lavalink_exception_gen", None) != gen
+            ):
+                self._record_lavalink_exception(guild_id, player, gen, payload)
+                return
+            logger.debug(
+                "Ignoring unmatched Lavalink %s in guild %s (gen=%s active=%s event=%s)",
+                event_type,
+                guild_id,
+                gen,
+                bool(active_encoded),
+                bool(evt_encoded),
+            )
             return
+
         if event_type == "TrackEndEvent":
             reason = str(payload.get("reason") or "").lower()
             if reason in {"replaced", "stopped"}:
+                logger.debug(
+                    "Ignoring Lavalink TrackEndEvent reason=%s in guild %s (gen=%s)",
+                    reason,
+                    guild_id,
+                    gen,
+                )
                 return
             had_error = reason in {"loadfailed", "load_failed", "cleanup"}
             if had_error and getattr(player, "_lavalink_exception_gen", None) == gen:
                 return
+            if getattr(player, "_lavalink_ended_gen", None) == gen:
+                return
+            player._lavalink_ended_encoded = active_encoded or evt_encoded or None
+            player._lavalink_ended_gen = gen
             player._lavalink_active_encoded = None
             self.schedule_track_end(guild_id, gen, had_error)
         elif event_type == "TrackExceptionEvent":
+            already_ended = getattr(player, "_lavalink_ended_gen", None) == gen
+            player._lavalink_ended_encoded = active_encoded or evt_encoded or None
+            player._lavalink_ended_gen = gen
             player._lavalink_active_encoded = None
-            player._lavalink_exception_gen = gen
-            raw_exc = payload.get("exception")
-            exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
-            exc_msg = str(exc_info.get("message") or payload)
-            current_track = getattr(player, "current", None)
-            provider = (
-                getattr(getattr(current_track, "metadata", None), "provider", "youtube")
-                if current_track is not None
-                else "youtube"
-            )
-            record_fail = getattr(self.lavalink, "record_provider_failure", None)
-            tripped = bool(record_fail(provider, exc_msg)) if callable(record_fail) else False
-            hint = ""
-            low_msg = exc_msg.lower()
-            if "must find sig function" in low_msg or "script extraction failed" in low_msg:
-                hint = " (YouTube updated its player script; enable remoteCipher/yt-cipher in lavalink/application.yml or update youtube-plugin.)"
-            elif "all clients failed" in low_msg:
-                hint = " (All Lavalink YouTube clients failed; configure remoteCipher/yt-cipher or update OAuth/clients in lavalink/application.yml.)"
-            logger.warning(
-                "Lavalink TrackExceptionEvent in guild %s (provider=%s cooldown=%s): %s%s",
-                guild_id,
-                provider,
-                tripped,
-                exc_msg,
-                hint,
-            )
-            if self.config.alert_webhook_url:
-                self.track_task(
-                    self.send_alert(
-                        "Lavalink Track Exception",
-                        f"Guild `{guild_id}`: {exc_msg}",
-                        key=f"ll_exc:{guild_id}",
-                        cooldown_seconds=120.0,
-                    ),
-                    name=f"alert-ll-exc-{guild_id}",
-                )
-            self.schedule_track_end(guild_id, gen, True)
+            self._record_lavalink_exception(guild_id, player, gen, payload)
+            if not already_ended:
+                self.schedule_track_end(guild_id, gen, True)
         elif event_type == "TrackStuckEvent":
+            if getattr(player, "_lavalink_ended_gen", None) == gen:
+                return
+            player._lavalink_ended_encoded = active_encoded or evt_encoded or None
+            player._lavalink_ended_gen = gen
             player._lavalink_active_encoded = None
             player._lavalink_exception_gen = gen
             threshold = payload.get("thresholdMs")
