@@ -8,7 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Coroutine
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 import discord
@@ -314,6 +314,60 @@ class Szeckbot(commands.AutoShardedBot):
             await self.web_server.start()
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
 
+    async def _sync_global_preserving_entry_points(self) -> int:
+        app_id = self.application_id
+        if app_id is None:
+            app_info = await self.application_info()
+            app_id = app_info.id
+
+        commands = self.tree._get_all_commands(guild=None)
+        translator = self.tree.translator
+        if translator:
+            payload: list[dict[str, Any]] = [
+                await cmd.get_translated_payload(self.tree, translator) for cmd in commands
+            ]
+        else:
+            payload = [cmd.to_dict(self.tree) for cmd in commands]
+
+        existing = await self.http.get_global_commands(app_id)
+        existing_keys = {(str(item.get("name", "")), int(item.get("type", 1))) for item in payload}
+        preserved_fields = (
+            "id",
+            "name",
+            "type",
+            "description",
+            "handler",
+            "contexts",
+            "integration_types",
+            "default_member_permissions",
+            "dm_permission",
+            "nsfw",
+        )
+        preserved = 0
+        for raw in existing:
+            raw_map = cast(dict[str, Any], raw)
+            if int(raw_map.get("type", 1)) != 4:
+                continue
+            key = (str(raw_map.get("name", "")), 4)
+            if key in existing_keys:
+                continue
+            entry_payload = {
+                field: raw_map[field]
+                for field in preserved_fields
+                if field in raw_map and raw_map[field] is not None
+            }
+            payload.append(entry_payload)
+            existing_keys.add(key)
+            preserved += 1
+
+        data = await self.http.bulk_upsert_global_commands(app_id, payload=payload)
+        logger.info(
+            "Synced %d global slash commands (preserved %d Activity entry point command(s))",
+            len(data),
+            preserved,
+        )
+        return len(data)
+
     async def _sync_slash_commands(self) -> None:
         if self._commands_synced:
             return
@@ -327,9 +381,15 @@ class Szeckbot(commands.AutoShardedBot):
                     len(synced_dev),
                     self.config.dev_guild_id,
                 )
-            synced_global = await self.tree.sync()
+            try:
+                synced_global = await self.tree.sync()
+                logger.info("Synced %d global slash commands", len(synced_global))
+            except discord.HTTPException as exc:
+                if exc.code == 50240:
+                    await self._sync_global_preserving_entry_points()
+                else:
+                    raise
             self._commands_synced = True
-            logger.info("Synced %d global slash commands", len(synced_global))
         except Exception as exc:
             logger.warning("Slash command sync failed: %s", exc)
 

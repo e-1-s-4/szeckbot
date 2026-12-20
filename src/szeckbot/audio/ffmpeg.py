@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import audioop
 import contextlib
 import logging
 import queue
@@ -26,8 +25,10 @@ logger = logging.getLogger(__name__)
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
     try:
-        _AUDIOOP: Any = audioop
-    except Exception:  # pragma: no cover - fallback for runtimes without audioop
+        import audioop as _audioop_mod
+
+        _AUDIOOP: Any = _audioop_mod
+    except Exception:  # pragma: no cover - fallback for Python 3.13+ without audioop
         _AUDIOOP = None
 
 _FFMPEG_CAP_LOCK = threading.Lock()
@@ -151,7 +152,7 @@ def build_ffmpeg_options(
     if stream_url.startswith(("http://", "https://")):
         before_parts.append(
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-            "-reconnect_on_network_error 1 -fflags +discardcorrupt -thread_queue_size 1024"
+            "-reconnect_on_network_error 1 -fflags +discardcorrupt"
         )
 
     if http_headers:

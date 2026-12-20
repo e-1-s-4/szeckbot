@@ -33,7 +33,7 @@ def test_ffmpeg_options_and_pcm_peak() -> None:
     opts_http = build_ffmpeg_options("https://cdn.example.com/audio.webm")
     assert "-reconnect_on_network_error 1" in opts_http["before_options"]
     assert "-fflags +discardcorrupt" in opts_http["before_options"]
-    assert "-thread_queue_size 1024" in opts_http["before_options"]
+    assert "-thread_queue_size" not in opts_http["before_options"]
     assert "-probesize" not in opts_http["before_options"]
 
     silence = b"\x00\x00" * 10
@@ -283,4 +283,60 @@ async def test_quiz_api_lifecycle_and_duplicate_answer_guard(bot_config: BotConf
         if (sess_obj := bot.quiz_manager.get_active_session(4200)) and sess_obj.task:
             sess_obj.task.cancel()
         await client.close()
+        await bot.close()
+
+
+async def test_sync_slash_commands_preserves_entry_point_on_50240(bot_config: BotConfig) -> None:
+    bot = Szeckbot(bot_config)
+    await bot.db.connect()
+    try:
+        from discord import app_commands
+
+        @app_commands.command(name="pingtest", description="Test ping")
+        async def _ping(interaction: discord.Interaction) -> None:
+            return None
+
+        bot.tree.add_command(_ping)
+
+        async def _raise_50240(*args: Any, **kwargs: Any) -> list[Any]:
+            resp = SimpleNamespace(status=400, reason="Bad Request")
+            raise discord.HTTPException(
+                resp,  # type: ignore[arg-type]
+                {"code": 50240, "message": "You cannot remove this app's Entry Point command"},
+            )
+
+        captured_payloads: list[list[dict[str, Any]]] = []
+
+        async def _get_global(app_id: int) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": "999",
+                    "application_id": str(app_id),
+                    "name": "launch",
+                    "description": "",
+                    "type": 4,
+                    "handler": 2,
+                    "contexts": [0, 1, 2],
+                    "integration_types": [0, 1],
+                }
+            ]
+
+        async def _bulk_upsert(
+            app_id: int, *, payload: list[dict[str, Any]]
+        ) -> list[dict[str, Any]]:
+            captured_payloads.append(payload)
+            return payload
+
+        bot._connection.application_id = 123456789  # type: ignore[attr-defined]
+        bot.tree.sync = _raise_50240  # type: ignore[method-assign]
+        bot.http.get_global_commands = _get_global  # type: ignore[method-assign]
+        bot.http.bulk_upsert_global_commands = _bulk_upsert  # type: ignore[method-assign]
+
+        await bot._sync_slash_commands()
+        assert bot._commands_synced is True
+        assert len(captured_payloads) == 1
+        names_and_types = {(item["name"], item.get("type", 1)) for item in captured_payloads[0]}
+        assert ("pingtest", 1) in names_and_types
+        assert ("launch", 4) in names_and_types
+    finally:
         await bot.close()

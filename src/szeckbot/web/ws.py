@@ -396,10 +396,7 @@ class WebSocketHub:
                 self.bot, guild_id, bot_index=bot_index
             )
             await asyncio.gather(
-                *(
-                    self._push_state_to_sub(sub, base_snapshot=base_snapshot)
-                    for sub in targets
-                ),
+                *(self._push_state_to_sub(sub, base_snapshot=base_snapshot) for sub in targets),
                 return_exceptions=True,
             )
 

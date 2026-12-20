@@ -1108,9 +1108,7 @@ class GuildPlayer:
             for track in candidates:
                 try:
                     if not track.metadata.stream_url or track.metadata.needs_stream_refresh:
-                        resolved = await self.bot.media_resolver.ensure_stream_ready(
-                            track.metadata
-                        )
+                        resolved = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
                         track.metadata = resolved
                 except asyncio.CancelledError:
                     return

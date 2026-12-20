@@ -2009,8 +2009,7 @@ class ApiRouter:
         for idx, row in enumerate(rows, start=1):
             m_obj = guild.get_member(row.user_id)
             display_name = (
-                getattr(m_obj, "display_name", None)
-                or f"Listener #{str(row.user_id)[-4:]}"
+                getattr(m_obj, "display_name", None) or f"Listener #{str(row.user_id)[-4:]}"
             )
             leaderboard.append(
                 {
