@@ -310,7 +310,7 @@ class MediaResolver:
             enabled_sources_csv=enabled_sources_csv,
             disabled_sources_csv=disabled_sources_csv,
         )
-        sem = asyncio.Semaphore(3)
+        sem = asyncio.Semaphore(4)
 
         sc_allowed = self._registry.is_source_allowed(
             "soundcloud",

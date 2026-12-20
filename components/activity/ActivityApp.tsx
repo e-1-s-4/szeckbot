@@ -121,6 +121,12 @@ export function ActivityApp() {
     "youtube",
   );
   const [searchResults, setSearchResults] = useState<TrackItem[]>([]);
+  const [playlistInfo, setPlaylistInfo] = useState<{
+    title: string;
+    count: number;
+    url: string;
+    truncated: boolean;
+  } | null>(null);
   const [searching, setSearching] = useState(false);
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
 
@@ -892,17 +898,31 @@ export function ActivityApp() {
     setSearching(true);
     setNotice(null);
     try {
-      const res = await apiRequest<{ results: TrackItem[] }>(
+      const res = await apiRequest<{
+        results: TrackItem[];
+        playlist?: { title: string; url: string; count: number; truncated: boolean };
+      }>(
         `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=${searchSource}`,
         { method: "GET" },
         apiOpts,
       );
       setSearchResults(res.results ?? []);
+      setPlaylistInfo(res.playlist ?? null);
     } catch (err) {
+      setSearchResults([]);
+      setPlaylistInfo(null);
       setNotice(err instanceof Error ? err.message : "Search failed.");
     } finally {
       setSearching(false);
     }
+  };
+
+  const handlePlayQuery = async (queryOverride?: string) => {
+    const query = (queryOverride ?? searchQuery).trim();
+    if (!selectedGuildId || !query) {
+      return;
+    }
+    await postAction(`/guilds/${selectedGuildId}/play`, { query });
   };
 
   const handleToggleFav = async () => {
@@ -1506,8 +1526,40 @@ export function ActivityApp() {
                     <Search className="h-3.5 w-3.5" />
                     {searching ? "..." : dict.activity.find}
                   </button>
+                  <button
+                    type="button"
+                    disabled={busy || !searchQuery.trim()}
+                    onClick={() => void handlePlayQuery()}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-md border border-indigo-400/60 bg-indigo-500/15 px-3.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {dict.activity.playNow}
+                  </button>
                 </form>
               </div>
+
+              {playlistInfo && (
+                <div className="flex items-center justify-between gap-2 rounded border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-indigo-100">
+                      {playlistInfo.title}
+                    </div>
+                    <div className="font-mono text-[11px] text-indigo-300/80">
+                      {playlistInfo.count} tracks
+                      {playlistInfo.truncated ? " (shortened)" : ""}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePlayQuery(playlistInfo.url)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/20 px-2.5 text-[11px] font-medium text-indigo-100 cursor-pointer"
+                  >
+                    <Play className="h-3 w-3" />
+                    {dict.activity.playNow}
+                  </button>
+                </div>
+              )}
 
               {searchResults.length > 0 && (
                 <ul className="space-y-1.5 max-h-44 overflow-y-auto">

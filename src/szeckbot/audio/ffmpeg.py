@@ -62,7 +62,8 @@ _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
 _PCM_BUFFER_FRAMES = 500  # 10.0s of 20ms 48kHz stereo s16le frames (~1.92 MB)
 _PCM_PREFILL_FRAMES = 30  # 600ms startup cushion before voice thread starts reading
-_PCM_PREFILL_MAX_WAIT_SECONDS = 2.5  # Wait for slow YouTube TLS handshakes before vc.play()
+_PCM_PREFILL_MAX_WAIT_SECONDS = 1.5  # Wait for slow YouTube TLS handshakes before vc.play()
+_PCM_PREFILL_QUIET_SECONDS = 0.12  # Start once frames arrive and the stream pauses
 _PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
 
 
@@ -177,8 +178,8 @@ def build_ffmpeg_options(
         before_parts.append(
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
             "-reconnect_on_network_error 1 -reconnect_on_http_error 408,429,500,502,503,504 "
-            "-rw_timeout 10000000 "
-            "-probesize 262144 -analyzeduration 1500000 -fflags +discardcorrupt"
+            "-rw_timeout 5000000 -http_persistent 1 "
+            "-probesize 65536 -analyzeduration 300000 -fflags +discardcorrupt"
         )
 
     if http_headers:
@@ -293,7 +294,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         """Put a PCM frame (or EOF sentinel) into the bounded queue without deadlocking stop."""
         while not self._pcm_stop.is_set():
             try:
-                self._pcm_queue.put(item, timeout=0.05)
+                self._pcm_queue.put(item, timeout=0.1)
                 return True
             except queue.Full:
                 continue
@@ -356,20 +357,31 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         self._wait_initial_prefill()
 
     def _wait_initial_prefill(self) -> None:
+        """Buffer a short startup cushion, but start as soon as frames flow and stall."""
         if self._pcm_prefilled:
             return
         self._pcm_prefilled = True
         target = min(_PCM_PREFILL_FRAMES, max(1, self._pcm_queue.maxsize // 4))
-        deadline = time.monotonic() + _PCM_PREFILL_MAX_WAIT_SECONDS
+        started = time.monotonic()
+        deadline = started + _PCM_PREFILL_MAX_WAIT_SECONDS
+        last_progress = started
+        last_size = self._pcm_queue.qsize()
         while not self._pcm_stop.is_set():
-            if self._pcm_queue.qsize() >= target:
+            size = self._pcm_queue.qsize()
+            now = time.monotonic()
+            if size >= target:
                 return
+            if size > last_size:
+                last_size = size
+                last_progress = now
             reader = self._pcm_reader_thread
             if reader is None or not reader.is_alive():
                 return
-            if time.monotonic() >= deadline:
+            if now >= deadline:
                 return
-            time.sleep(0.01)
+            if size > 0 and now - last_progress >= _PCM_PREFILL_QUIET_SECONDS:
+                return
+            time.sleep(0.005)
 
     def _read_buffered_frame(self) -> bytes:
         if self._pcm_eof or self._pcm_stop.is_set():
@@ -410,7 +422,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                     continue
                 if self._pcm_frames_read > 0 and self._consecutive_underruns < _PCM_UNDERRUN_LIMIT:
                     self._consecutive_underruns += 1
-                    self._underrun_count += 1
+                    self._underrun_count = getattr(self, "_underrun_count", 0) + 1
                     if self._consecutive_underruns in {5, 50}:
                         logger.debug(
                             "FFmpeg PCM buffer underrun; padding 20ms silence (%d/%d)",
@@ -475,11 +487,11 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
 
     @property
     def underrun_count(self) -> int:
-        return self._underrun_count
+        return int(getattr(self, "_underrun_count", 0))
 
     @property
     def pcm_buffer_stats(self) -> tuple[int, int]:
-        return self._pcm_queue.qsize(), self._underrun_count
+        return self._pcm_queue.qsize(), int(getattr(self, "_underrun_count", 0))
 
     @property
     def returncode(self) -> int | None:

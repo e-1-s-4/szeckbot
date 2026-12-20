@@ -27,6 +27,7 @@ from szeckbot.providers.sponsorblock import extract_youtube_video_id
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
     from szeckbot.diagnostics import OperationalMetrics
+    from szeckbot.providers.models import TrackMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -1040,16 +1041,17 @@ class GuildPlayer:
                     prefs = await prefs_repo.get_preferences(track.requester_id)
                     if prefs.analytics_opt_out:
                         return
-                await self.bot.history_repo.record_play(
-                    guild_id=self.guild_id,
-                    user_id=track.requester_id,
-                    track_key=ready_meta.webpage_url or ready_meta.track_id,
-                    title=ready_meta.title,
-                    url=ready_meta.webpage_url,
-                    artist=ready_meta.artist,
-                    duration=ready_meta.duration,
-                    provider=ready_meta.provider,
-                )
+                with contextlib.suppress(Exception):
+                    await self.bot.history_repo.record_play(
+                        guild_id=self.guild_id,
+                        user_id=track.requester_id,
+                        track_key=ready_meta.webpage_url or ready_meta.track_id,
+                        title=ready_meta.title,
+                        url=ready_meta.webpage_url,
+                        artist=ready_meta.artist,
+                        duration=ready_meta.duration,
+                        provider=ready_meta.provider,
+                    )
 
             self.bot.track_task(
                 _record_history_if_opted_in(),
@@ -1291,7 +1293,7 @@ class GuildPlayer:
             if hasattr(encoder, "set_fec"):
                 encoder.set_fec(True)
             if hasattr(encoder, "set_expected_packet_loss_percent"):
-                encoder.set_expected_packet_loss_percent(0.05)
+                encoder.set_expected_packet_loss_percent(0.01)
             if hasattr(encoder, "set_bandwidth") and hasattr(discord.opus, "BANDWIDTH_FULL"):
                 encoder.set_bandwidth(discord.opus.BANDWIDTH_FULL)
             if hasattr(encoder, "set_signal_type") and hasattr(discord.opus, "SIGNAL_MUSIC"):

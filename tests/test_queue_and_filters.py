@@ -169,7 +169,7 @@ def test_ffmpeg_options_and_extended_filtergraph() -> None:
     )
     assert "-reconnect 1" in opts_http["before_options"]
     assert "-ss 42.500" in opts_http["before_options"]
-    assert "-probesize" not in opts_http["before_options"]
+    assert "-probesize 65536" in opts_http["before_options"]
     assert "-b:a" not in opts_http["options"]
     assert "-af " in opts_http["options"]
     import shlex

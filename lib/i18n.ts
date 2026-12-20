@@ -41,6 +41,7 @@ export interface UiDictionary {
     searchPlaceholder: string;
     find: string;
     add: string;
+    playNow: string;
     upcomingTracks: string;
     smartShuffle: string;
     shuffleQueue: string;
@@ -95,6 +96,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       searchPlaceholder: "Search songs or paste URL...",
       find: "Find",
       add: "Add",
+      playNow: "Play",
       upcomingTracks: "Upcoming Tracks",
       smartShuffle: "Smart Shuffle",
       shuffleQueue: "Shuffle",
@@ -147,6 +149,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       searchPlaceholder: "Buscar canciones o pegar enlace...",
       find: "Buscar",
       add: "Añadir",
+      playNow: "Reproducir",
       upcomingTracks: "Próximas canciones",
       smartShuffle: "Mezcla inteligente",
       shuffleQueue: "Aleatorio",
@@ -199,6 +202,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       searchPlaceholder: "Buscar músicas ou colar link...",
       find: "Buscar",
       add: "Adicionar",
+      playNow: "Tocar",
       upcomingTracks: "Próximas faixas",
       smartShuffle: "Aleatório inteligente",
       shuffleQueue: "Embaralhar",
@@ -251,6 +255,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       searchPlaceholder: "Rechercher un titre ou coller un lien...",
       find: "Chercher",
       add: "Ajouter",
+      playNow: "Lire",
       upcomingTracks: "Titres à suivre",
       smartShuffle: "Lecture aléatoire",
       shuffleQueue: "Mélanger",
@@ -303,6 +308,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       searchPlaceholder: "Titel suchen oder Link einfügen...",
       find: "Suchen",
       add: "Hinzufügen",
+      playNow: "Abspielen",
       upcomingTracks: "Nächste Titel",
       smartShuffle: "Smart Shuffle",
       shuffleQueue: "Zufall",
