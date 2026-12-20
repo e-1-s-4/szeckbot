@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
+import ctypes
 import logging
 import queue
 import shutil
@@ -21,6 +23,28 @@ from szeckbot.audio.filters import FilterProfile, build_ffmpeg_filtergraph
 from szeckbot.security.ssrf import sanitize_header_value
 
 logger = logging.getLogger(__name__)
+_WIN_TIMER_LOCK = threading.Lock()
+_WIN_TIMER_ENABLED = False
+
+
+def ensure_windows_high_res_timer() -> None:
+    """Request 1ms Windows multimedia timer granularity so 20ms voice frames stay jitter-free."""
+    global _WIN_TIMER_ENABLED
+    if sys.platform != "win32":
+        return
+    with _WIN_TIMER_LOCK:
+        if _WIN_TIMER_ENABLED:
+            return
+        try:
+            winmm = getattr(ctypes, "windll", None)
+            if winmm is None:
+                return
+            if winmm.winmm.timeBeginPeriod(1) == 0:
+                _WIN_TIMER_ENABLED = True
+                atexit.register(lambda: winmm.winmm.timeEndPeriod(1))
+        except Exception:
+            logger.debug("Unable to enable 1ms Windows timer resolution", exc_info=True)
+
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
@@ -36,9 +60,9 @@ _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
-_PCM_BUFFER_FRAMES = 200  # 4.0s of 20ms 48kHz stereo s16le frames (~768 KB)
-_PCM_PREFILL_FRAMES = 10  # 200ms startup cushion before voice thread starts reading
-_PCM_PREFILL_MAX_WAIT_SECONDS = 0.25
+_PCM_BUFFER_FRAMES = 250  # 5.0s of 20ms 48kHz stereo s16le frames (~960 KB)
+_PCM_PREFILL_FRAMES = 15  # 300ms startup cushion before voice thread starts reading
+_PCM_PREFILL_MAX_WAIT_SECONDS = 0.45
 _PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
 
 
@@ -310,6 +334,10 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         with contextlib.suppress(queue.Full):
             pcm_queue.put_nowait(b"")
 
+    def ensure_prefilled(self) -> None:
+        """Pre-buffer startup PCM frames outside discord.py's AudioPlayer clock."""
+        self._wait_initial_prefill()
+
     def _wait_initial_prefill(self) -> None:
         if self._pcm_prefilled:
             return
@@ -357,7 +385,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 self._consecutive_underruns = 0
                 return frame
             try:
-                frame = self._pcm_queue.get(timeout=0.025)
+                frame = self._pcm_queue.get(timeout=0.012)
             except queue.Empty:
                 reader = self._pcm_reader_thread
                 if reader is None or not reader.is_alive():

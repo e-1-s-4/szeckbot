@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any, cast
 import discord
 
 from szeckbot.audio.backend import select_backend_for_profile
-from szeckbot.audio.ffmpeg import ManagedFFmpegAudio, build_ffmpeg_options
+from szeckbot.audio.ffmpeg import (
+    ManagedFFmpegAudio,
+    build_ffmpeg_options,
+    ensure_windows_high_res_timer,
+)
 from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile
 from szeckbot.audio.lavalink import LavalinkVoiceClient
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
@@ -393,6 +397,10 @@ class GuildPlayer:
                 if not vc.is_paused():
                     return False
                 vc.resume()
+                vc_player = getattr(vc, "_player", None)
+                if vc_player is not None and hasattr(vc_player, "_start"):
+                    vc_player.loops = 0
+                    vc_player._start = time.perf_counter()
             self._started_monotonic = time.monotonic()
             self.transition(PlayerState.PLAYING)
             self._cancel_inactivity_task()
@@ -836,7 +844,15 @@ class GuildPlayer:
                             err is not None,
                         )
 
-                await self._wait_for_dave_ready(vc, timeout=5.0)
+                ensure_windows_high_res_timer()
+                prefill_fn = getattr(source, "ensure_prefilled", None)
+                if callable(prefill_fn):
+                    await asyncio.gather(
+                        self._wait_for_dave_ready(vc, timeout=5.0),
+                        asyncio.to_thread(prefill_fn),
+                    )
+                else:
+                    await self._wait_for_dave_ready(vc, timeout=5.0)
                 if active_gen != self._generation or not vc.is_connected():
                     self._cleanup_active_source()
                     return False
