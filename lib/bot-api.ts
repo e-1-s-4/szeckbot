@@ -28,6 +28,7 @@ export interface TrackItem {
   title: string;
   artist: string;
   webpageUrl: string;
+  playQuery?: string;
   provider: string;
   duration: number | null;
   thumbnailUrl: string | null;
@@ -37,6 +38,25 @@ export interface TrackItem {
   requesterId?: string;
   requesterName?: string;
   chapters?: Array<{ title: string; startTime: number; endTime: number | null }>;
+}
+
+export interface RadioStationItem {
+  key: string;
+  name: string;
+  genre: string;
+  streamUrl: string;
+  homepageUrl: string;
+  bitrate: number;
+}
+
+export interface SmartDjResponse {
+  ok: boolean;
+  moodLabel: string;
+  suggestedFilter: string;
+  startedNow: boolean;
+  queuedCount: number;
+  positions: number[];
+  state?: PlayerStatePayload;
 }
 
 export interface QueueItem {

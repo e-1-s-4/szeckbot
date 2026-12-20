@@ -43,6 +43,11 @@ class DatabaseManager:
         conn = await aiosqlite.connect(str(self._db_path))
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA journal_mode=WAL;")
+        await conn.execute("PRAGMA synchronous=NORMAL;")
+        await conn.execute("PRAGMA temp_store=MEMORY;")
+        await conn.execute("PRAGMA cache_size=-16000;")
+        if str(self._db_path) != ":memory:":
+            await conn.execute("PRAGMA mmap_size=67108864;")
         await conn.execute("PRAGMA foreign_keys=ON;")
         await conn.execute("PRAGMA busy_timeout=5000;")
         await conn.commit()

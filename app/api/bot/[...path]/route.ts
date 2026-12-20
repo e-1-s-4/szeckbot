@@ -6,7 +6,7 @@ function botApiBaseUrl(): string {
   return (process.env.SZECKBOT_API_INTERNAL_URL || "http://127.0.0.1:8765").replace(/\/$/, "");
 }
 
-const PROXY_TIMEOUT_MS = 15_000;
+const PROXY_TIMEOUT_MS = 45_000;
 const MAX_PROXY_BODY_BYTES = 1 * 1024 * 1024;
 
 function buildTargetUrl(pathSegments: string[], search: string): string | null {

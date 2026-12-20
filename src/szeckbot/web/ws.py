@@ -50,6 +50,7 @@ def serialize_track(meta: TrackMetadata) -> dict[str, Any]:
         "title": meta.title,
         "artist": meta.artist,
         "webpageUrl": meta.webpage_url,
+        "playQuery": meta.search_query or meta.webpage_url,
         "provider": meta.provider,
         "duration": meta.duration,
         "thumbnailUrl": meta.thumbnail_url,

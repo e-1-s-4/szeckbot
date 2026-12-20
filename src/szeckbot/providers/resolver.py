@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
+import hashlib
 import logging
 from urllib.parse import urlparse
 
@@ -14,6 +14,7 @@ from szeckbot.providers.direct_provider import (
 )
 from szeckbot.providers.metadata_resolver import (
     MetadataCollection,
+    MetadataQuery,
     MetadataResolver,
     is_metadata_only_url,
 )
@@ -162,7 +163,7 @@ class MediaResolver:
 
                 if is_metadata_only_url(validated):
                     meta = await self._metadata.resolve(
-                        self._http, validated, max_items=min(max_playlist_items, 40)
+                        self._http, validated, max_items=max_playlist_items
                     )
                     if isinstance(meta, MetadataCollection):
                         return await self._resolve_metadata_collection(
@@ -298,6 +299,51 @@ class MediaResolver:
             if token is not None:
                 extraction_guild_id.reset(token)
 
+    def _deferred_track_from_meta(self, item: MetadataQuery, index: int) -> TrackMetadata:
+        item_url = item.source_url
+        digest = hashlib.sha256(
+            f"{item.source_provider}:{index}:{item.search_query}".encode()
+        ).hexdigest()[:12]
+        track_id = f"{item.source_provider}:{digest}"
+        if "/track/" in item_url:
+            tail = item_url.rsplit("/track/", 1)[-1].split("?")[0].strip("/")
+            if tail:
+                track_id = tail
+        return TrackMetadata(
+            track_id=track_id,
+            title=item.title,
+            artist=item.artist or "Unknown",
+            webpage_url=item_url,
+            provider=item.source_provider,
+            duration=item.duration,
+            thumbnail_url=item.thumbnail_url,
+            needs_stream_refresh=True,
+            search_query=item.search_query,
+        )
+
+    async def preview_metadata_link(
+        self,
+        url: str,
+        *,
+        max_items: int = 100,
+    ) -> TrackMetadata | PlaylistResolution:
+        """Fast metadata-only preview for UI/Search (no synchronous YouTube resolution)."""
+        validated = await validate_http_url_async(url)
+        res = await self._metadata.resolve(self._http, validated, max_items=max_items)
+        if isinstance(res, MetadataCollection):
+            tracks = [
+                self._deferred_track_from_meta(item, idx) for idx, item in enumerate(res.tracks)
+            ]
+            if not tracks:
+                raise TrackNotFoundError(f"No tracks found in '{res.title}'.")
+            return PlaylistResolution(
+                title=res.title,
+                webpage_url=res.source_url,
+                tracks=tracks,
+                truncated=res.truncated,
+            )
+        return self._deferred_track_from_meta(res, 0)
+
     async def _resolve_metadata_collection(
         self,
         collection: MetadataCollection,
@@ -310,32 +356,62 @@ class MediaResolver:
             enabled_sources_csv=enabled_sources_csv,
             disabled_sources_csv=disabled_sources_csv,
         )
-        sem = asyncio.Semaphore(4)
-
         sc_allowed = self._registry.is_source_allowed(
             "soundcloud",
             enabled_sources_csv=enabled_sources_csv,
             disabled_sources_csv=disabled_sources_csv,
         )
 
-        async def _match_one(
-            item_title: str, item_artist: str, item_dur: int | None
-        ) -> TrackMetadata | None:
-            async with sem:
+        # Eagerly resolve only the first track so playback begins immediately; defer remaining tracks
+        # so large playlists (up to 100 tracks) never trigger timeout on /play or /activity.
+        first_resolved: TrackMetadata | None = None
+        first_resolved_idx = -1
+        last_exc: Exception | None = None
+        for idx, item in enumerate(collection.tracks[:3]):
+            try:
+                best = await self._ytdlp.search_best_match(
+                    title=item.title,
+                    artist=item.artist,
+                    target_duration=item.duration,
+                    fallback_to_soundcloud=sc_allowed,
+                )
                 try:
-                    return await self._ytdlp.search_best_match(
-                        title=item_title,
-                        artist=item_artist,
-                        target_duration=item_dur,
-                        fallback_to_soundcloud=sc_allowed,
-                    )
-                except Exception:
-                    return None
+                    resolved = await self._ytdlp.resolve_stream(best)
+                except BotCheckError:
+                    if best.provider == "youtube" and sc_allowed:
+                        resolved = await self._resolve_soundcloud_alternative(
+                            title=item.title,
+                            artist=item.artist,
+                            target_duration=item.duration,
+                        )
+                    else:
+                        raise
+                if item.thumbnail_url and not resolved.thumbnail_url:
+                    resolved.thumbnail_url = item.thumbnail_url
+                first_resolved = resolved
+                first_resolved_idx = idx
+                break
+            except Exception as exc:
+                last_exc = exc
+                continue
 
-        resolved_list = await asyncio.gather(
-            *[_match_one(item.title, item.artist, item.duration) for item in collection.tracks]
-        )
-        tracks = [t for t in resolved_list if t is not None]
+        tracks: list[TrackMetadata] = []
+        if first_resolved is not None:
+            tracks.append(first_resolved)
+            for idx, item in enumerate(collection.tracks):
+                if idx != first_resolved_idx:
+                    tracks.append(self._deferred_track_from_meta(item, idx))
+        else:
+            logger.debug(
+                "Eager first-track resolution failed for collection '%s': %s; deferring tracks.",
+                collection.title,
+                last_exc,
+            )
+            tracks = [
+                self._deferred_track_from_meta(item, idx)
+                for idx, item in enumerate(collection.tracks)
+            ]
+
         if not tracks:
             raise TrackNotFoundError(
                 f"Could not match any playable tracks from '{collection.title}'."
@@ -452,6 +528,27 @@ class MediaResolver:
             return track
         token = extraction_guild_id.set(guild_id) if guild_id is not None else None
         try:
+            if track.search_query or is_metadata_only_url(track.webpage_url):
+                best = await self._ytdlp.search_best_match(
+                    title=track.title,
+                    artist="" if track.artist == "Unknown" else track.artist,
+                    target_duration=track.duration,
+                    fallback_to_soundcloud=True,
+                )
+                try:
+                    resolved = await self._ytdlp.resolve_stream(best)
+                except BotCheckError:
+                    if best.provider == "youtube":
+                        resolved = await self._resolve_soundcloud_alternative(
+                            title=track.title,
+                            artist="" if track.artist == "Unknown" else track.artist,
+                            target_duration=track.duration,
+                        )
+                    else:
+                        raise
+                if track.thumbnail_url and not resolved.thumbnail_url:
+                    resolved.thumbnail_url = track.thumbnail_url
+                return resolved
             return await self._ytdlp.resolve_stream(track)
         finally:
             if token is not None:

@@ -352,6 +352,7 @@ class YtDlpProvider:
             else "youtube"
         )
         self._search_cache: OrderedDict[str, tuple[float, list[TrackMetadata]]] = OrderedDict()
+        self._stream_cache: OrderedDict[str, tuple[float, TrackMetadata]] = OrderedDict()
 
     @property
     def default_search_source(self) -> str:
@@ -436,6 +437,26 @@ class YtDlpProvider:
         self._search_cache.move_to_end(key)
         while len(self._search_cache) > self._cache_size:
             self._search_cache.popitem(last=False)
+
+    def _get_cached_stream(self, key: str) -> TrackMetadata | None:
+        entry = self._stream_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, meta = entry
+        if time.monotonic() + 60.0 >= expires_at:
+            self._stream_cache.pop(key, None)
+            return None
+        self._stream_cache.move_to_end(key)
+        return meta
+
+    def _set_cached_stream(self, key: str, meta: TrackMetadata) -> None:
+        ttl = min(1800.0, STREAM_URL_TTL_SECONDS)
+        if meta.stream_expires_at is not None:
+            ttl = max(60.0, min(ttl, meta.stream_expires_at - time.monotonic()))
+        self._stream_cache[key] = (time.monotonic() + ttl, meta)
+        self._stream_cache.move_to_end(key)
+        while len(self._stream_cache) > self._cache_size:
+            self._stream_cache.popitem(last=False)
 
     async def search(
         self, query: str, *, limit: int = 5, source: str = "youtube"
@@ -591,6 +612,13 @@ class YtDlpProvider:
             return track
 
         validated_url = await validate_http_url_async(track.webpage_url)
+        cache_key = validated_url.strip()
+        cached_stream = self._get_cached_stream(cache_key)
+        if cached_stream is not None and cached_stream.stream_url and not cached_stream.is_live:
+            if self._metrics is not None:
+                self._metrics.cache_hits += 1
+            return cached_stream
+
         client_ladder: tuple[str | None, ...] = (
             (None, "android_vr", "web_safari") if track.provider == "youtube" else (None,)
         )
@@ -631,6 +659,8 @@ class YtDlpProvider:
             raise TrackUnavailableError(
                 f"Could not extract playable audio stream for '{track.title}'."
             )
+        if not refreshed.is_live:
+            self._set_cached_stream(cache_key, refreshed)
         return refreshed
 
     async def get_related(

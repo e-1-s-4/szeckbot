@@ -58,6 +58,7 @@ class TrackMetadata:
     http_headers: dict[str, str] = field(default_factory=dict)
     encoded_track: str | None = None
     isrc: str | None = None
+    search_query: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

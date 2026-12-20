@@ -25,8 +25,11 @@ from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.audio.state import PlayerState
 from szeckbot.db.repositories import TrackInput
 from szeckbot.orchestra import OrchestraBusyError
+from szeckbot.providers.metadata_resolver import is_metadata_only_url
 from szeckbot.providers.models import PlaylistResolution, ProviderError
+from szeckbot.providers.radio_provider import CURATED_STATIONS
 from szeckbot.providers.resolver import is_http_url
+from szeckbot.providers.smart_dj import plan_smart_dj
 from szeckbot.security.moderation import (
     check_blocked_content,
     log_audit_event,
@@ -223,9 +226,11 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/quiz/answer", self.quiz_answer)
 
         app.router.add_get("/api/sources", self.sources_list)
+        app.router.add_get("/api/radio/stations", self.radio_stations_list)
         app.router.add_get("/api/lavalink", self.lavalink_status)
         app.router.add_get("/api/guilds/{guild_id}/settings", self.settings_get)
         app.router.add_patch("/api/guilds/{guild_id}/settings", self.settings_patch)
+        app.router.add_post("/api/guilds/{guild_id}/dj", self.guild_dj)
 
     async def sources_list(self, request: web.Request) -> web.Response:
         _ = self._require_session(request)
@@ -738,7 +743,7 @@ class ApiRouter:
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
             ) from exc
 
-        query = request.query.get("q", "").strip()[:400]
+        query = request.query.get("q", "").strip()[:1000]
         if not query:
             return web.json_response({"results": []})
         try:
@@ -750,13 +755,19 @@ class ApiRouter:
         # Tidal, YouTube playlists, direct audio, radio stations, attachments).
         if is_http_url(query) or query.lower().startswith("radio:"):
             try:
-                resolved = await self.bot.media_resolver.resolve_query(
-                    query,
-                    max_playlist_items=100,
-                    guild_id=gid,
-                    enabled_sources_csv=settings.enabled_sources,
-                    disabled_sources_csv=settings.disabled_sources,
-                )
+                if is_http_url(query) and is_metadata_only_url(query):
+                    resolved = await self.bot.media_resolver.preview_metadata_link(
+                        query,
+                        max_items=100,
+                    )
+                else:
+                    resolved = await self.bot.media_resolver.resolve_query(
+                        query,
+                        max_playlist_items=100,
+                        guild_id=gid,
+                        enabled_sources_csv=settings.enabled_sources,
+                        disabled_sources_csv=settings.disabled_sources,
+                    )
             except (ProviderError, SSRFError, ValueError) as exc:
                 return web.json_response({"error": str(exc)}, status=400)
             if isinstance(resolved, PlaylistResolution):
@@ -871,7 +882,7 @@ class ApiRouter:
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
         body = await _json_body(request)
         bidx = _bot_index_param(request, body)
-        query = str(body.get("query") or "").strip()[:400]
+        query = str(body.get("query") or "").strip()[:1000]
         if not query:
             raise web.HTTPBadRequest(
                 text=json.dumps({"error": "Provide a song title or supported URL."}),
@@ -2141,5 +2152,154 @@ class ApiRouter:
                 "correctAnswer": result.correct_answer,
                 "isFastest": result.is_fastest,
                 "quiz": self.bot.quiz_manager.get_snapshot(gid),
+            }
+        )
+
+    async def radio_stations_list(self, request: web.Request) -> web.Response:
+        _ = self._require_session(request)
+        return web.json_response(
+            {
+                "stations": [
+                    {
+                        "key": st.key,
+                        "name": st.name,
+                        "genre": st.genre,
+                        "streamUrl": st.stream_url,
+                        "homepageUrl": st.homepage_url,
+                        "bitrate": st.bitrate,
+                    }
+                    for st in CURATED_STATIONS.values()
+                ]
+            }
+        )
+
+    async def guild_dj(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        prompt = str(body.get("prompt") or "").strip()[:300]
+        apply_filter = bool(body.get("applyFilter") or body.get("apply_filter") or False)
+        if not prompt:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Describe a vibe, genre, or mood for Smart DJ."}),
+                content_type="application/json",
+            )
+
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            guild, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        is_dj = is_dj_or_admin(member, settings)
+        if settings.dj_only_queue and not is_dj:
+            return web.json_response(
+                {"error": "This server currently restricts queueing to DJs and admins."},
+                status=403,
+            )
+        try:
+            check_blocked_content(prompt, settings)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        try:
+            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
+            player = (
+                self.bot.players.get(gid, bot_index=bidx)
+                if "botIndex" in body or "bot_index" in body
+                else self.bot.players.for_voice(gid, vc_channel.id)
+            )
+        except (ValueError, OrchestraBusyError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        plan = await plan_smart_dj(
+            prompt,
+            session=self.bot.http_session,
+            endpoint=self.bot.config.dj_llm_endpoint,
+            api_key=self.bot.config.dj_llm_api_key,
+            model=self.bot.config.dj_llm_model,
+        )
+
+        user_queued = player.queue.count_for_requester(member.id)
+        chosen: list[QueuedTrack] = []
+        seen_urls: set[str] = set()
+        for q in plan.search_queries:
+            if not is_dj and len(player.queue) + len(chosen) >= settings.max_queue_size:
+                break
+            if (
+                not is_dj
+                and settings.max_user_queue_items > 0
+                and user_queued + len(chosen) >= settings.max_user_queue_items
+            ):
+                break
+            try:
+                hits = await self.bot.media_resolver.search_tracks(
+                    q,
+                    limit=3,
+                    source="youtube",
+                    guild_id=gid,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+            except ProviderError:
+                continue
+            for meta in hits:
+                if meta.webpage_url in seen_urls:
+                    continue
+                if (
+                    not is_dj
+                    and settings.max_track_duration > 0
+                    and meta.duration
+                    and meta.duration > settings.max_track_duration
+                ):
+                    continue
+                try:
+                    check_blocked_content(f"{meta.title} {meta.artist} {meta.webpage_url}", settings)
+                except ValueError:
+                    continue
+                seen_urls.add(meta.webpage_url)
+                chosen.append(
+                    QueuedTrack(
+                        metadata=meta,
+                        requester_id=member.id,
+                        requester_name=member.display_name,
+                        request_channel_id=player.last_text_channel_id or 0,
+                    )
+                )
+                break
+            if len(chosen) >= 4:
+                break
+
+        if not chosen:
+            return web.json_response(
+                {"error": "Could not find playable tracks matching that Smart DJ prompt."},
+                status=400,
+            )
+
+        started_now, positions = await player.enqueue_and_play(chosen, vc_channel)
+        if apply_filter and plan.suggested_filter in FILTER_PRESETS:
+            await player.apply_filter(FILTER_PRESETS[plan.suggested_filter])
+
+        await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
+        return web.json_response(
+            {
+                "ok": True,
+                "moodLabel": plan.mood_label,
+                "suggestedFilter": plan.suggested_filter,
+                "startedNow": started_now,
+                "queuedCount": len(chosen),
+                "positions": positions,
+                "state": await serialize_player_state(
+                    self.bot, gid, bot_index=player.bot_index, member=member
+                ),
             }
         )

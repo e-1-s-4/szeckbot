@@ -16,6 +16,7 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   Repeat,
   Repeat1,
   Search,
@@ -41,6 +42,8 @@ import {
   LyricsPayload,
   PlayerStatePayload,
   PlaylistItem,
+  RadioStationItem,
+  SmartDjResponse,
   TrackItem,
   apiRequest,
   formatDuration,
@@ -105,8 +108,17 @@ export function LivePlayerConsole({
     "youtube",
   );
   const [searchResults, setSearchResults] = useState<TrackItem[]>([]);
+  const [playlistInfo, setPlaylistInfo] = useState<{
+    title: string;
+    count: number;
+    url: string;
+    truncated: boolean;
+  } | null>(null);
   const [searching, setSearching] = useState(false);
   const [directQuery, setDirectQuery] = useState("");
+  const [radioStations, setRadioStations] = useState<RadioStationItem[]>([]);
+  const [djPrompt, setDjPrompt] = useState("");
+  const [djApplyFilter, setDjApplyFilter] = useState(false);
 
   // Lyrics state
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -291,8 +303,9 @@ export function LivePlayerConsole({
         { method: "GET" },
         apiOpts,
       ),
+      apiRequest<{ stations: RadioStationItem[] }>("/radio/stations", { method: "GET" }, apiOpts),
     ])
-      .then(([plRes, favRes, stRes]) => {
+      .then(([plRes, favRes, stRes, radioRes]) => {
         if (!active) {
           return;
         }
@@ -300,6 +313,7 @@ export function LivePlayerConsole({
         setFavorites(favRes.favorites ?? []);
         setGuildSettings(stRes.settings);
         setCanEditSettings(Boolean(stRes.canEdit));
+        setRadioStations(radioRes.stations ?? []);
       })
       .catch(() => {
         // Ignore transient errors
@@ -389,13 +403,19 @@ export function LivePlayerConsole({
     setSearching(true);
     setNotice(null);
     try {
-      const res = await apiRequest<{ results: TrackItem[] }>(
+      const res = await apiRequest<{
+        results: TrackItem[];
+        playlist?: { title: string; url: string; count: number; truncated: boolean };
+      }>(
         `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=${searchSource}`,
         { method: "GET" },
         apiOpts,
       );
       setSearchResults(res.results ?? []);
+      setPlaylistInfo(res.playlist ?? null);
     } catch (err) {
+      setSearchResults([]);
+      setPlaylistInfo(null);
       showNotice("err", err instanceof Error ? err.message : "Search failed.");
     } finally {
       setSearching(false);
@@ -412,6 +432,44 @@ export function LivePlayerConsole({
       ...(targetVcId ? { voiceChannelId: targetVcId } : {}),
     });
     setDirectQuery("");
+  };
+
+  const handleSmartDj = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedGuildId || !djPrompt.trim()) {
+      return;
+    }
+    setActionBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<SmartDjResponse>(
+        `/guilds/${selectedGuildId}/dj?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            prompt: djPrompt.trim(),
+            applyFilter: djApplyFilter,
+            botIndex: selectedBotIndex,
+            ...(targetVcId ? { voiceChannelId: targetVcId } : {}),
+          }),
+        },
+        apiOpts,
+      );
+      if (res.state) {
+        onStateUpdated(res.state);
+      } else {
+        onRequestRefresh();
+      }
+      setDjPrompt("");
+      showNotice(
+        "ok",
+        `Smart DJ (${res.moodLabel}): queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`,
+      );
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Smart DJ failed.");
+    } finally {
+      setActionBusy(false);
+    }
   };
 
   const handleDropReorder = async (targetPos: number) => {
@@ -1401,35 +1459,133 @@ export function LivePlayerConsole({
                       </div>
                     </form>
 
+                    {playlistInfo && (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-indigo-100">
+                            {playlistInfo.title}
+                          </div>
+                          <div className="font-mono text-[11px] text-indigo-300/80">
+                            {playlistInfo.count} tracks
+                            {playlistInfo.truncated ? " (shortened)" : ""}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void handlePlayQuery(playlistInfo.url, false)}
+                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/20 px-2.5 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/30 cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Queue All
+                        </button>
+                      </div>
+                    )}
+
                     {searchResults.length > 0 && (
-                      <ul className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
-                        {searchResults.map((track, idx) => (
-                          <li
-                            key={`${track.trackId}-${idx}`}
-                            className="flex items-center justify-between gap-2 rounded-md border border-white/5 bg-[#0D111A] p-2.5 text-xs"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate font-medium text-slate-200">
-                                {track.title}
-                              </div>
-                              <div className="truncate font-mono text-[11px] text-slate-500">
-                                {track.artist} · {formatDuration(track.duration)}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={actionBusy}
-                              onClick={() => void handlePlayQuery(track.webpageUrl, false)}
-                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 cursor-pointer"
+                      <ul className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                        {searchResults.map((track, idx) => {
+                          const playableQuery = track.playQuery || track.webpageUrl;
+                          return (
+                            <li
+                              key={`${track.trackId}-${idx}`}
+                              className="flex items-center justify-between gap-2 rounded-md border border-white/5 bg-[#0D111A] p-2.5 text-xs"
                             >
-                              <Plus className="h-3 w-3" />
-                              Add
-                            </button>
-                          </li>
-                        ))}
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-medium text-slate-200">
+                                  {track.title}
+                                </div>
+                                <div className="truncate font-mono text-[11px] text-slate-500">
+                                  {track.artist} · {formatDuration(track.duration)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => void handlePlayQuery(playableQuery, true)}
+                                  className="inline-flex h-8 items-center rounded border border-white/10 bg-white/5 px-2 text-[11px] font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                                >
+                                  Next
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => void handlePlayQuery(playableQuery, false)}
+                                  className="inline-flex h-8 items-center gap-1 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 cursor-pointer"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  Add
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>
+
+                  {/* Smart DJ Vibe Generator */}
+                  <div className="border-t border-white/10 pt-4 space-y-2">
+                    <form onSubmit={(e) => void handleSmartDj(e)} className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                          Smart DJ Session
+                        </span>
+                        {canControl && (
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={djApplyFilter}
+                              onChange={(e) => setDjApplyFilter(e.target.checked)}
+                            />
+                            Apply mood filter
+                          </label>
+                        )}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={djPrompt}
+                          onChange={(e) => setDjPrompt(e.target.value)}
+                          placeholder="Describe a vibe (e.g. chill rainy lo-fi)..."
+                          className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={actionBusy || !djPrompt.trim()}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-md border border-indigo-400/50 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Smart DJ
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+
+                  {/* Curated Radio Stations */}
+                  {radioStations.length > 0 && (
+                    <div className="border-t border-white/10 pt-4 space-y-2">
+                      <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                        Curated Radio Stations
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {radioStations.map((st) => (
+                          <button
+                            key={st.key}
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => void handlePlayQuery(`radio:${st.key}`, false)}
+                            title={`${st.genre} · ${st.bitrate}kbps`}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-200 hover:border-emerald-400/50 hover:text-emerald-200 disabled:opacity-45 cursor-pointer"
+                          >
+                            <Radio className="h-3 w-3 text-emerald-400" />
+                            <span>{st.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

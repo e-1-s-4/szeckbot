@@ -13,7 +13,12 @@ from urllib.parse import quote, urlparse
 import aiohttp
 
 from szeckbot.providers.models import TrackNotFoundError
-from szeckbot.security.ssrf import safe_fetch_bytes, safe_fetch_json, sanitize_input_text
+from szeckbot.security.ssrf import (
+    safe_fetch_bytes,
+    safe_fetch_json,
+    sanitize_input_text,
+    validate_thumbnail_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +43,7 @@ class MetadataQuery:
     source_provider: str
     source_url: str
     duration: int | None = None
+    thumbnail_url: str | None = None
 
     @property
     def duration_seconds(self) -> int | None:
@@ -73,17 +79,18 @@ def is_metadata_only_url(url: str) -> str | None:
     return None
 
 
+def _clean_meta_text(text: str, *, max_length: int) -> str:
+    return sanitize_input_text(text.replace("\xa0", " "), max_length=max_length)
+
+
 def _is_spotify_collection_url(url: str) -> tuple[str, str] | None:
     parsed = urlparse(url)
     parts = [p for p in parsed.path.split("/") if p]
-    if "playlist" in parts:
-        idx = parts.index("playlist")
-        if idx + 1 < len(parts):
-            return "playlist", parts[idx + 1]
-    if "album" in parts:
-        idx = parts.index("album")
-        if idx + 1 < len(parts):
-            return "album", parts[idx + 1]
+    for kind in ("playlist", "album", "artist"):
+        if kind in parts:
+            idx = parts.index(kind)
+            if idx + 1 < len(parts):
+                return kind, parts[idx + 1]
     return None
 
 
@@ -120,26 +127,40 @@ def _extract_spotify_embed_tracks(
     if not isinstance(track_list, list) or not track_list:
         return None
 
-    collection_title = sanitize_input_text(
+    collection_title = _clean_meta_text(
         str(entity.get("name") or entity.get("title") or "Spotify Collection"),
         max_length=200,
     )
+    cover_url: str | None = None
+    cover_sources = (entity.get("coverArt") or {}).get("sources")
+    if isinstance(cover_sources, list) and cover_sources:
+        first_src = cover_sources[0]
+        if isinstance(first_src, dict) and first_src.get("url"):
+            cover_url = validate_thumbnail_url(str(first_src["url"]))
+
     parsed_tracks: list[MetadataQuery] = []
     for item in track_list[:max_items]:
         if not isinstance(item, dict):
             continue
-        title = sanitize_input_text(str(item.get("title") or ""), max_length=200)
-        artist = sanitize_input_text(str(item.get("subtitle") or ""), max_length=120)
+        title = _clean_meta_text(str(item.get("title") or ""), max_length=200)
+        artist = _clean_meta_text(str(item.get("subtitle") or ""), max_length=120)
         dur_ms = item.get("duration")
         dur_sec = int(dur_ms / 1000) if isinstance(dur_ms, (int, float)) and dur_ms > 0 else None
+        raw_uri = str(item.get("uri") or "").strip()
+        item_url = source_url
+        if raw_uri.startswith("spotify:track:"):
+            tid = raw_uri.split(":", 2)[-1].strip()
+            if tid:
+                item_url = f"https://open.spotify.com/track/{tid}"
         if title:
             parsed_tracks.append(
                 MetadataQuery(
                     title=title,
                     artist=artist,
                     source_provider="spotify",
-                    source_url=source_url,
+                    source_url=item_url,
                     duration=dur_sec,
+                    thumbnail_url=cover_url,
                 )
             )
     if not parsed_tracks:
@@ -305,9 +326,17 @@ class MetadataResolver:
                         raw_list = (
                             tracks_obj.get("data", []) if isinstance(tracks_obj, dict) else []
                         )
+                        next_url = (
+                            str(tracks_obj.get("next") or "").strip()
+                            if isinstance(tracks_obj, dict)
+                            else ""
+                        )
                         parsed: list[MetadataQuery] = []
-                        if isinstance(raw_list, list):
-                            for row in raw_list[:max_items]:
+                        pages = 0
+                        while isinstance(raw_list, list) and raw_list and len(parsed) < max_items:
+                            for row in raw_list:
+                                if len(parsed) >= max_items:
+                                    break
                                 if not isinstance(row, dict):
                                     continue
                                 t_title = sanitize_input_text(
@@ -326,23 +355,41 @@ class MetadataResolver:
                                     if isinstance(row.get("duration"), int)
                                     else None
                                 )
+                                t_link = str(row.get("link") or "").strip() or url
                                 if t_title:
                                     parsed.append(
                                         MetadataQuery(
                                             title=t_title,
                                             artist=t_artist,
                                             source_provider="deezer",
-                                            source_url=url,
+                                            source_url=t_link,
                                             duration=t_dur,
                                         )
                                     )
+                            if not next_url or len(parsed) >= max_items or pages >= 3:
+                                break
+                            pages += 1
+                            n_status, n_data = await safe_fetch_json(
+                                session,
+                                next_url,
+                                headers={"User-Agent": self._user_agent},
+                                timeout_seconds=8.0,
+                                allowed_hosts={"api.deezer.com"},
+                            )
+                            if n_status != 200 or not isinstance(n_data, dict):
+                                break
+                            raw_list = n_data.get("data", [])
+                            next_url = str(n_data.get("next") or "").strip()
+                        has_more = bool(next_url) or (
+                            isinstance(raw_list, list) and len(raw_list) > max_items
+                        )
                         if parsed:
                             return MetadataCollection(
                                 title=col_title or "Deezer Collection",
                                 source_provider="deezer",
                                 source_url=url,
                                 tracks=parsed,
-                                truncated=isinstance(raw_list, list) and len(raw_list) > max_items,
+                                truncated=has_more,
                             )
             except Exception as exc:
                 logger.debug("Deezer public API lookup failed: %s", exc)

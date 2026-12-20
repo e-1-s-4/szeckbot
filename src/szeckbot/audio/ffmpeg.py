@@ -60,10 +60,10 @@ _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
-_PCM_BUFFER_FRAMES = 500  # 10.0s of 20ms 48kHz stereo s16le frames (~1.92 MB)
-_PCM_PREFILL_FRAMES = 30  # 600ms startup cushion before voice thread starts reading
-_PCM_PREFILL_MAX_WAIT_SECONDS = 1.5  # Wait for slow YouTube TLS handshakes before vc.play()
-_PCM_PREFILL_QUIET_SECONDS = 0.12  # Start once frames arrive and the stream pauses
+_PCM_BUFFER_FRAMES = 750  # 15.0s of 20ms 48kHz stereo s16le frames (~2.88 MB)
+_PCM_PREFILL_FRAMES = 40  # 800ms startup cushion before voice thread starts reading
+_PCM_PREFILL_MAX_WAIT_SECONDS = 2.0  # Wait for slow YouTube TLS handshakes before vc.play()
+_PCM_PREFILL_QUIET_SECONDS = 0.08  # Start once frames arrive and the stream pauses
 _PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
 
 
@@ -303,7 +303,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
     def _pcm_reader_loop(self) -> None:
         """Continuously drain FFmpeg stdout in chunks into a bounded jitter buffer off the voice thread."""
         frame_size = discord.opus.Encoder.FRAME_SIZE
-        chunk_size = frame_size * 8
+        chunk_size = frame_size * 16
         stdout: Any = getattr(self, "_stdout", None)
         read1_fn = getattr(stdout, "read1", None) if stdout is not None else None
         buf = bytearray()
@@ -413,7 +413,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                     return b""
                 self._consecutive_underruns = 0
                 return frame
-            wait_timeout = 0.002 if self._pcm_frames_read > 0 else 0.012
+            wait_timeout = 0.016
             try:
                 frame = self._pcm_queue.get(timeout=wait_timeout)
             except queue.Empty:

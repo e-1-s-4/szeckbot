@@ -54,6 +54,76 @@ def _create_volume_transformer(
     return discord.PCMVolumeTransformer(source, volume=volume)
 
 
+_AUDIO_PACING_PATCH_ATTR = "_szeckbot_pacing_patched"
+
+
+def install_audio_player_pacing_patch() -> bool:
+    """Idempotently patch discord.player.AudioPlayer._do_run to eliminate 40ms start offset and UDP burst stalls."""
+    try:
+        import discord.player as dplayer
+        from discord.enums import SpeakingState
+    except Exception:
+        return False
+
+    audio_player_cls = getattr(dplayer, "AudioPlayer", None)
+    if audio_player_cls is None:
+        return False
+    if getattr(audio_player_cls, _AUDIO_PACING_PATCH_ATTR, False):
+        return True
+
+    def _patched_do_run(self: Any) -> None:
+        self.loops = 0
+        self._start = time.perf_counter()
+        client = self.client
+        play_audio = client.send_audio_packet
+        self._speak(SpeakingState.voice)
+
+        while not self._end.is_set():
+            if not self._resumed.is_set():
+                self.send_silence()
+                self._resumed.wait()
+                self.loops = 0
+                self._start = time.perf_counter()
+                continue
+
+            data = self.source.read()
+            if not data:
+                if self._current_error is None:
+                    source_error = getattr(self.source, "_current_error", None)
+                    if source_error:
+                        self._current_error = source_error
+                self.stop()
+                break
+
+            if not client.is_connected():
+                connected = client.wait_until_connected(client.timeout)
+                if self._end.is_set() or not connected:
+                    return
+                self._speak(SpeakingState.voice)
+                self.loops = 0
+                self._start = time.perf_counter()
+
+            play_audio(data, encode=not self.source.is_opus())
+            self.loops += 1
+            next_time = self._start + self.DELAY * self.loops
+            now = time.perf_counter()
+            remaining = next_time - now
+            if remaining < -0.06:
+                # Re-anchor cadence after a stall rather than bursting queued frames in <1ms.
+                self._start = now - self.DELAY * self.loops
+                remaining = 0.0
+            if remaining > 0.0:
+                time.sleep(remaining)
+
+        if client.is_connected():
+            self.send_silence()
+
+    audio_player_cls._do_run = _patched_do_run
+    setattr(audio_player_cls, _AUDIO_PACING_PATCH_ATTR, True)
+    logger.debug("Installed jitter-free AudioPlayer pacing patch")
+    return True
+
+
 class GuildPlayer:
     """Isolated per-guild playback controller guarded by an async lock."""
 
@@ -261,6 +331,7 @@ class GuildPlayer:
             from szeckbot.diagnostics import ensure_opus_loaded
 
             install_davey_compat_patch()
+            install_audio_player_pacing_patch()
             opus_ok, opus_detail = ensure_opus_loaded()
             if not opus_ok:
                 logger.warning("libopus unavailable before voice connect: %s", opus_detail)
@@ -968,15 +1039,17 @@ class GuildPlayer:
                 prefill_fn = getattr(source, "ensure_prefilled", None)
                 if callable(prefill_fn):
                     await asyncio.gather(
-                        self._wait_for_dave_ready(vc, timeout=5.0),
+                        self._wait_for_dave_ready(vc, timeout=8.0),
                         asyncio.to_thread(prefill_fn),
                     )
                 else:
-                    await self._wait_for_dave_ready(vc, timeout=5.0)
+                    await self._wait_for_dave_ready(vc, timeout=8.0)
                 if active_gen != self._generation or not vc.is_connected():
                     self._cleanup_active_source()
                     return False
 
+                install_audio_player_pacing_patch()
+                self._tune_voice_encoder(vc)
                 vc.play(transformer, after=after_playing)
                 self._tune_voice_encoder(vc)
                 logger.info(
@@ -1286,14 +1359,14 @@ class GuildPlayer:
             return
         channel = getattr(vc, "channel", None)
         raw_bitrate = getattr(channel, "bitrate", 96000) or 96000
-        target_kbps = max(64, min(128, int(raw_bitrate) // 1000))
+        target_kbps = max(64, min(256, int(raw_bitrate) // 1000))
         with contextlib.suppress(Exception):
             if hasattr(encoder, "set_bitrate"):
                 encoder.set_bitrate(target_kbps)
             if hasattr(encoder, "set_fec"):
                 encoder.set_fec(True)
             if hasattr(encoder, "set_expected_packet_loss_percent"):
-                encoder.set_expected_packet_loss_percent(0.01)
+                encoder.set_expected_packet_loss_percent(0.02)
             if hasattr(encoder, "set_bandwidth") and hasattr(discord.opus, "BANDWIDTH_FULL"):
                 encoder.set_bandwidth(discord.opus.BANDWIDTH_FULL)
             if hasattr(encoder, "set_signal_type") and hasattr(discord.opus, "SIGNAL_MUSIC"):
@@ -1302,7 +1375,7 @@ class GuildPlayer:
     def _schedule_preresolve_locked(self) -> None:
         candidates = [
             track
-            for track in self.queue.items[:2]
+            for track in self.queue.items[:3]
             if not track.metadata.stream_url or track.metadata.needs_stream_refresh
         ]
         if not candidates:
@@ -1311,15 +1384,26 @@ class GuildPlayer:
             return
 
         async def _worker() -> None:
+            from szeckbot.providers.metadata_resolver import is_metadata_only_url
+
             ll = self._lavalink_manager()
             cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
             ytdlp = getattr(self.bot, "ytdlp_provider", None)
             for track in candidates:
                 try:
                     if not track.metadata.stream_url or track.metadata.needs_stream_refresh:
-                        force_direct = self._active_backend == "ffmpeg" or (
-                            callable(cooled_down_fn)
-                            and bool(cooled_down_fn(track.metadata.provider))
+                        is_deferred_meta = bool(getattr(track.metadata, "search_query", None)) or (
+                            is_metadata_only_url(track.metadata.webpage_url)
+                        )
+                        force_direct = (
+                            not is_deferred_meta
+                            and (
+                                self._active_backend == "ffmpeg"
+                                or (
+                                    callable(cooled_down_fn)
+                                    and bool(cooled_down_fn(track.metadata.provider))
+                                )
+                            )
                         )
                         if (
                             force_direct
@@ -1482,19 +1566,19 @@ class GuildPlayer:
                     should_probe = False
                     if cached is not None and cached.get("encoded_track") is None:
                         should_probe = True
-                    elif duration_ms is not None:
+                    elif duration is not None and duration_ms is not None:
                         speed = max(0.25, self.filter_profile.effective_speed)
                         local_elapsed = self._base_position
                         if self._started_monotonic is not None:
                             local_elapsed += (
                                 max(0.0, time.monotonic() - self._started_monotonic) * speed
                             )
-                        cached_pos = cached.get("position_ms") if cached else None
-                        if cached_pos is not None and cached_pos >= duration_ms - 1500:
+                        cached_pos = cached.get("position_ms") if cached is not None else None
+                        if cached is not None and cached_pos is not None and cached_pos >= duration_ms - 1500:
                             updated_at = float(cached.get("updated_at") or 0.0)
                             if updated_at > 0 and time.monotonic() - updated_at >= 5.0:
                                 should_probe = True
-                        elif local_elapsed >= duration + 6.0:
+                        elif local_elapsed >= float(duration) + 6.0:
                             should_probe = True
 
                     if not should_probe:
@@ -1674,24 +1758,25 @@ class GuildPlayer:
         voice = getattr(me, "voice", None) if me is not None else None
         return getattr(voice, "channel", None) is not None
 
-    async def _wait_for_dave_ready(self, vc: Any, *, timeout: float = 5.0) -> bool:  # noqa: ASYNC109
-        """Wait briefly for Discord DAVE E2EE MLS handshake to finish before sending Opus."""
+    async def _wait_for_dave_ready(self, vc: Any, *, timeout: float = 8.0) -> bool:  # noqa: ASYNC109
+        """Wait for Discord DAVE E2EE MLS handshake to finish before sending Opus."""
         conn = getattr(vc, "_connection", None)
         if conn is None:
             return True
         dave_ver = getattr(conn, "dave_protocol_version", 0)
-        if not dave_ver or dave_ver <= 0:
+        if not isinstance(dave_ver, int) or isinstance(dave_ver, bool) or dave_ver <= 0:
             return True
         can_encrypt_attr = getattr(conn, "can_encrypt", False)
         if can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr):
             return True
         deadline = time.monotonic() + max(0.0, timeout)
         started = time.monotonic()
+        reinit_attempted = False
         while time.monotonic() < deadline:
             if not getattr(vc, "is_connected", lambda: False)():
                 return False
             dave_ver = getattr(conn, "dave_protocol_version", 0)
-            if not dave_ver or dave_ver <= 0:
+            if not isinstance(dave_ver, int) or isinstance(dave_ver, bool) or dave_ver <= 0:
                 return True
             can_encrypt_attr = getattr(conn, "can_encrypt", False)
             if can_encrypt_attr() if callable(can_encrypt_attr) else bool(can_encrypt_attr):
@@ -1702,6 +1787,15 @@ class GuildPlayer:
                     extra={"guild_id": self.guild_id},
                 )
                 return True
+            if (
+                not reinit_attempted
+                and (time.monotonic() - started) >= 3.0
+                and getattr(conn, "dave_session", None) is None
+                and callable(getattr(conn, "reinit_dave_session", None))
+            ):
+                reinit_attempted = True
+                with contextlib.suppress(Exception):
+                    await conn.reinit_dave_session()
             await asyncio.sleep(0.02)
         logger.warning(
             "Timed out waiting %.1fs for DAVE E2EE session (v%s) to become ready.",
@@ -1940,6 +2034,17 @@ class GuildPlayer:
                     return
                 loop.call_soon_threadsafe(done.set)
 
+            prefill_fn = getattr(clip_source, "ensure_prefilled", None)
+            if callable(prefill_fn):
+                await asyncio.gather(
+                    self._wait_for_dave_ready(vc, timeout=8.0),
+                    asyncio.to_thread(prefill_fn),
+                )
+            else:
+                await self._wait_for_dave_ready(vc, timeout=8.0)
+
+            install_audio_player_pacing_patch()
+            self._tune_voice_encoder(vc)
             vc.play(clip_tx, after=_after_clip)
             self._tune_voice_encoder(vc)
 

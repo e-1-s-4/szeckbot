@@ -437,8 +437,10 @@ class Szeckbot(commands.AutoShardedBot):
         ensure_windows_high_res_timer()
         if (self.config.audio_backend or "ffmpeg").strip().lower() != "lavalink":
             from szeckbot.audio.dave_compat import install_davey_compat_patch
+            from szeckbot.audio.player import install_audio_player_pacing_patch
 
             install_davey_compat_patch()
+            install_audio_player_pacing_patch()
             opus_ok, opus_detail = ensure_opus_loaded()
             if opus_ok:
                 logger.info("Opus ready for voice playback: %s", opus_detail)

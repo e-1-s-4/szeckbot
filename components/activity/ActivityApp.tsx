@@ -45,6 +45,8 @@ import {
   QuizLeaderboardEntry,
   QuizSnapshotResponse,
   QuizStatePayload,
+  RadioStationItem,
+  SmartDjResponse,
   TrackItem,
   apiRequest,
   formatDuration,
@@ -128,6 +130,10 @@ export function ActivityApp() {
     truncated: boolean;
   } | null>(null);
   const [searching, setSearching] = useState(false);
+  const [radioStations, setRadioStations] = useState<RadioStationItem[]>([]);
+  const [showRadioPicker, setShowRadioPicker] = useState(false);
+  const [djPrompt, setDjPrompt] = useState("");
+  const [djApplyFilter, setDjApplyFilter] = useState(false);
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
 
   // Synced position clock + interactive seek/volume drafts
@@ -309,6 +315,23 @@ export function ActivityApp() {
             })
             .catch(() => {
               // ignore transient favorites load failure
+            });
+          apiRequest<{ stations: RadioStationItem[] }>(
+            "/radio/stations",
+            { method: "GET" },
+            {
+              apiBase: res.apiBase,
+              bearerToken: res.bearerToken,
+              csrfToken: res.csrfToken,
+            },
+          )
+            .then((stRes) => {
+              if (active) {
+                setRadioStations(stRes.stations ?? []);
+              }
+            })
+            .catch(() => {
+              // ignore transient radio station load failure
             });
         }
       })
@@ -917,12 +940,51 @@ export function ActivityApp() {
     }
   };
 
-  const handlePlayQuery = async (queryOverride?: string) => {
+  const handlePlayQuery = async (queryOverride?: string, playNext = false) => {
     const query = (queryOverride ?? searchQuery).trim();
     if (!selectedGuildId || !query) {
       return;
     }
-    await postAction(`/guilds/${selectedGuildId}/play`, { query });
+    await postAction(`/guilds/${selectedGuildId}/play`, { query, playNext });
+  };
+
+  const handleSmartDj = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedGuildId || !djPrompt.trim()) {
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<SmartDjResponse>(
+        `/guilds/${selectedGuildId}/dj?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            prompt: djPrompt.trim(),
+            applyFilter: djApplyFilter,
+            botIndex: selectedBotIndex,
+            ...(selectedVoiceChannelId && !playerState?.voiceChannel
+              ? { voiceChannelId: selectedVoiceChannelId }
+              : {}),
+          }),
+        },
+        apiOpts,
+      );
+      if (res.state) {
+        applyPlayerState(res.state);
+      } else {
+        await fetchPlayerState();
+      }
+      setDjPrompt("");
+      setNotice(
+        `Smart DJ (${res.moodLabel}): queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`,
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Smart DJ failed.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleToggleFav = async () => {
@@ -1536,6 +1598,71 @@ export function ActivityApp() {
                     {dict.activity.playNow}
                   </button>
                 </form>
+                {/* Smart DJ Vibe Generator + Curated Radio Stations */}
+                <div className="space-y-2 pt-1">
+                  <form onSubmit={(e) => void handleSmartDj(e)} className="flex flex-wrap gap-2">
+                    <div className="relative min-w-[160px] flex-1">
+                      <Sparkles className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-indigo-400" />
+                      <input
+                        type="text"
+                        value={djPrompt}
+                        onChange={(e) => setDjPrompt(e.target.value)}
+                        placeholder={dict.activity.smartDjPlaceholder}
+                        className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                      />
+                    </div>
+                    {canControl && (
+                      <label className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={djApplyFilter}
+                          onChange={(e) => setDjApplyFilter(e.target.checked)}
+                        />
+                        <span>+DSP</span>
+                      </label>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={busy || !djPrompt.trim()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-indigo-400/50 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {dict.activity.smartDjRun}
+                    </button>
+                    {radioStations.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRadioPicker((v) => !v)}
+                        className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer ${
+                          showRadioPicker
+                            ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-100"
+                            : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/5"
+                        }`}
+                      >
+                        <Radio className="h-3.5 w-3.5" />
+                        {dict.activity.radioStations}
+                      </button>
+                    )}
+                  </form>
+
+                  {showRadioPicker && radioStations.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 rounded-md border border-white/10 bg-[#0D111A] p-2.5">
+                      {radioStations.map((st) => (
+                        <button
+                          key={st.key}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handlePlayQuery(`radio:${st.key}`)}
+                          title={`${st.genre} · ${st.bitrate}kbps`}
+                          className="inline-flex h-7 items-center gap-1.5 rounded border border-white/10 bg-[#121722] px-2.5 text-[11px] text-slate-200 hover:border-emerald-400/50 hover:text-emerald-200 disabled:opacity-45 cursor-pointer"
+                        >
+                          <Radio className="h-3 w-3 text-emerald-400" />
+                          <span>{st.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {playlistInfo && (
@@ -1556,39 +1683,48 @@ export function ActivityApp() {
                     className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/20 px-2.5 text-[11px] font-medium text-indigo-100 cursor-pointer"
                   >
                     <Play className="h-3 w-3" />
-                    {dict.activity.playNow}
+                    {dict.activity.queueAll}
                   </button>
                 </div>
               )}
 
               {searchResults.length > 0 && (
-                <ul className="space-y-1.5 max-h-44 overflow-y-auto">
-                  {searchResults.map((track, idx) => (
-                    <li
-                      key={`${track.trackId}-${idx}`}
-                      className="flex items-center justify-between gap-2 rounded border border-white/10 bg-[#0D111A] px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-slate-200">{track.title}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {track.artist} · {formatDuration(track.duration)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void postAction(`/guilds/${selectedGuildId}/play`, {
-                            query: track.webpageUrl,
-                          })
-                        }
-                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 cursor-pointer"
+                <ul className="space-y-1.5 max-h-60 overflow-y-auto">
+                  {searchResults.map((track, idx) => {
+                    const playableQuery = track.playQuery || track.webpageUrl;
+                    return (
+                      <li
+                        key={`${track.trackId}-${idx}`}
+                        className="flex items-center justify-between gap-2 rounded border border-white/10 bg-[#0D111A] px-3 py-2 text-xs"
                       >
-                        <Plus className="h-3 w-3" />
-                        {dict.activity.add}
-                      </button>
-                    </li>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-slate-200">{track.title}</div>
+                          <div className="font-mono text-[11px] text-slate-500">
+                            {track.artist} · {formatDuration(track.duration)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handlePlayQuery(playableQuery, true)}
+                            className="inline-flex h-8 items-center gap-1 rounded border border-white/10 bg-white/5 px-2 text-[11px] font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
+                          >
+                            {dict.activity.playNext}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handlePlayQuery(playableQuery, false)}
+                            className="inline-flex h-8 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                            {dict.activity.add}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
 

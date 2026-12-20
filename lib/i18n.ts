@@ -42,6 +42,11 @@ export interface UiDictionary {
     find: string;
     add: string;
     playNow: string;
+    playNext: string;
+    queueAll: string;
+    smartDjPlaceholder: string;
+    smartDjRun: string;
+    radioStations: string;
     upcomingTracks: string;
     smartShuffle: string;
     shuffleQueue: string;
@@ -97,6 +102,11 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       find: "Find",
       add: "Add",
       playNow: "Play",
+      playNext: "Next",
+      queueAll: "Queue All",
+      smartDjPlaceholder: "Smart DJ vibe (e.g. late-night synthwave)...",
+      smartDjRun: "Smart DJ",
+      radioStations: "Radio Stations",
       upcomingTracks: "Upcoming Tracks",
       smartShuffle: "Smart Shuffle",
       shuffleQueue: "Shuffle",
@@ -150,6 +160,11 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       find: "Buscar",
       add: "Añadir",
       playNow: "Reproducir",
+      playNext: "Siguiente",
+      queueAll: "Añadir todo",
+      smartDjPlaceholder: "Estilo Smart DJ (ej. synthwave nocturno)...",
+      smartDjRun: "DJ Inteligente",
+      radioStations: "Estaciones de Radio",
       upcomingTracks: "Próximas canciones",
       smartShuffle: "Mezcla inteligente",
       shuffleQueue: "Aleatorio",
@@ -203,6 +218,11 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       find: "Buscar",
       add: "Adicionar",
       playNow: "Tocar",
+      playNext: "A seguir",
+      queueAll: "Adicionar tudo",
+      smartDjPlaceholder: "Clima Smart DJ (ex. synthwave noturno)...",
+      smartDjRun: "Smart DJ",
+      radioStations: "Estações de Rádio",
       upcomingTracks: "Próximas faixas",
       smartShuffle: "Aleatório inteligente",
       shuffleQueue: "Embaralhar",
@@ -256,6 +276,11 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       find: "Chercher",
       add: "Ajouter",
       playNow: "Lire",
+      playNext: "Suivant",
+      queueAll: "Tout ajouter",
+      smartDjPlaceholder: "Ambiance Smart DJ (ex. synthwave nocturne)...",
+      smartDjRun: "DJ Intelligent",
+      radioStations: "Stations Radio",
       upcomingTracks: "Titres à suivre",
       smartShuffle: "Lecture aléatoire",
       shuffleQueue: "Mélanger",
@@ -309,6 +334,11 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       find: "Suchen",
       add: "Hinzufügen",
       playNow: "Abspielen",
+      playNext: "Nächster",
+      queueAll: "Alle hinzufügen",
+      smartDjPlaceholder: "Smart-DJ-Stimmung (z. B. Late-Night Synthwave)...",
+      smartDjRun: "Smart-DJ",
+      radioStations: "Radiosender",
       upcomingTracks: "Nächste Titel",
       smartShuffle: "Smart Shuffle",
       shuffleQueue: "Zufall",
