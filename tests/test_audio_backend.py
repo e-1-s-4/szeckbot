@@ -313,6 +313,8 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertIn("dev.lavalink.youtube:youtube-plugin:1.18.2", raw)
         self.assertNotIn("youtube-plugin:1.13.4", raw)
         self.assertIn("- ANDROID_VR", raw)
+        self.assertIn("- TV", raw)
+        self.assertIn("enabled: true", raw)
 
 
 if __name__ == "__main__":

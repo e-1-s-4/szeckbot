@@ -15,14 +15,18 @@ plugins:
     allowDirectPlaylistIds: true
     clients:
       - ANDROID_VR
+      - TV
       - MUSIC
       - MWEB
       - WEB
       - WEBEMBEDDED
     oauth:
-      # Set enabled: true (using a secondary YouTube account) if YouTube rejects
-      # anonymous Lavalink streams with "This video requires login."
-      enabled: false
+      # Enabled: on first Lavalink startup, open the https://www.google.com/device link
+      # and enter the code printed in the Lavalink console (use a secondary YouTube account).
+      # Afterward, copy the printed refreshToken below and set skipInitialization: true.
+      enabled: true
+      skipInitialization: false
+      # refreshToken: "paste-your-refresh-token-here"
 
 lavalink:
   plugins:
