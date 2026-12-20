@@ -765,3 +765,101 @@ async def test_lavalink_cooled_down_provider_routes_straight_to_ffmpeg(
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()
+
+
+async def test_lavalink_http_bridge_keeps_playback_on_lavalink_when_youtube_plugin_cooled_down(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    class FakeYtDlp:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
+            self.calls += 1
+            return TrackMetadata(
+                track_id=track.track_id,
+                title=track.title,
+                artist=track.artist,
+                webpage_url=track.webpage_url,
+                provider=track.provider,
+                duration=track.duration,
+                stream_url="https://rr1.googlevideo.com/videoplayback?itag=251",
+                needs_stream_refresh=False,
+            )
+
+    class FakeLoadResult:
+        def __init__(self, encoded: str) -> None:
+            self.tracks = [type("T", (), {"encoded_track": encoded})()]
+            self.error_message = None
+
+    class FakeLavalink:
+        available = True
+
+        def __init__(self) -> None:
+            self.play_calls = 0
+            self.loaded_queries: list[str] = []
+            self.success_calls = 0
+
+        async def load_tracks(self, query: str, **kwargs: Any) -> FakeLoadResult:
+            del kwargs
+            self.loaded_queries.append(query)
+            return FakeLoadResult("ENCODED_HTTP_BRIDGE")
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id, kwargs
+            self.play_calls += 1
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 15.0
+
+        def is_provider_cooled_down(self, provider: str) -> bool:
+            return provider == "youtube"
+
+        def record_provider_success(self, provider: str) -> None:
+            del provider
+            self.success_calls += 1
+
+    import dataclasses
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    bot = FakeBot(ll_config, db_manager, FakeResolver())
+    ytdlp = FakeYtDlp()
+    ll = FakeLavalink()
+    bot.ytdlp_provider = ytdlp  # type: ignore[attr-defined]
+    bot.lavalink = ll  # type: ignore[attr-defined]
+    guild = FakeGuild(49)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[49] = guild
+
+    player = bot.players.get(49)
+    q_track = _make_queued(12, duration=180)
+    q_track.metadata.encoded_track = "ENCODED_YT_BROKEN"
+    started, _ = await player.enqueue_and_play([q_track], vc_chan)  # type: ignore[arg-type]
+
+    assert started is True
+    assert player.active_backend == "lavalink"
+    assert player._lavalink_used_http_bridge is True
+    assert player._lavalink_active_encoded == "ENCODED_HTTP_BRIDGE"
+    assert ytdlp.calls == 1
+    assert ll.loaded_queries == ["https://rr1.googlevideo.com/videoplayback?itag=251"]
+    assert ll.play_calls == 1
+    assert len(sources) == 0
+
+    # Normal completion of a bridged track must NOT clear native YouTube cooldown
+    player._track_wall_started = time.monotonic() - 180.0
+    await player.handle_track_end(player._generation, had_error=False)
+    assert ll.success_calls == 0
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()

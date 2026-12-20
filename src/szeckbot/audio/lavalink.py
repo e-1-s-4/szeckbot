@@ -763,7 +763,7 @@ class LavalinkManager:
             effective_cooldown = max(30.0, cooldown_seconds)
             self._provider_cooldown_until[key] = time.monotonic() + effective_cooldown
             log.warning(
-                "Cooling down Lavalink playback for provider '%s' for %.0fs (%s); routing directly to FFmpeg.",
+                "Cooling down native Lavalink '%s' source for %.0fs (%s); preferring yt-dlp HTTP stream bridge on Lavalink before FFmpeg fallback.",
                 key,
                 effective_cooldown,
                 "systemic cipher/client error" if is_systemic else f"{count} consecutive errors",

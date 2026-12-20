@@ -177,7 +177,7 @@ def build_ffmpeg_options(
         before_parts.append(
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
             "-reconnect_on_network_error 1 -reconnect_on_http_error 408,429,500,502,503,504 "
-            "-rw_timeout 10000000 -thread_queue_size 1024 "
+            "-rw_timeout 10000000 "
             "-probesize 262144 -analyzeduration 1500000 -fflags +discardcorrupt"
         )
 
@@ -195,7 +195,7 @@ def build_ffmpeg_options(
     if start_seconds > 0.1:
         before_parts.append(f"-ss {start_seconds:.3f}")
 
-    option_parts: list[str] = ["-threads", "1", "-vn", "-sn", "-dn"]
+    option_parts: list[str] = ["-vn", "-sn", "-dn"]
     effective_fade = fade_in_seconds if start_seconds <= 0.1 else 0.0
     if filter_profile is not None:
         filtergraph = build_ffmpeg_filtergraph(filter_profile, fade_in_seconds=effective_fade)

@@ -91,6 +91,7 @@ class GuildPlayer:
         self._voice_generation: int = 0
         self._lavalink_active_encoded: str | None = None
         self._lavalink_exception_gen: int | None = None
+        self._lavalink_used_http_bridge: bool = False
 
         self._pre_resolve_task: asyncio.Task[None] | None = None
         self._inactivity_task: asyncio.Task[None] | None = None
@@ -657,6 +658,34 @@ class GuildPlayer:
             self._active_source = None
         self._transformer = None
 
+    async def _load_lavalink_http_bridge(
+        self, ll: Any, track: QueuedTrack
+    ) -> tuple[str | None, TrackMetadata]:
+        """Resolve a direct HTTPS audio URL via yt-dlp and load it on Lavalink's HTTP source."""
+        ytdlp = getattr(self.bot, "ytdlp_provider", None)
+        if ytdlp is None or track.metadata.provider in {"direct", "attachment", "radio"}:
+            return None, track.metadata
+        resolved = await ytdlp.resolve_stream(track.metadata)
+        track.metadata = resolved
+        if not resolved.stream_url:
+            return None, resolved
+        load_fn = getattr(ll, "load_tracks", None)
+        if not callable(load_fn):
+            return None, resolved
+        bridge_res = await load_fn(resolved.stream_url)
+        if bridge_res.tracks:
+            encoded = bridge_res.tracks[0].encoded_track
+            if encoded:
+                return encoded, resolved
+        if getattr(bridge_res, "error_message", None):
+            logger.warning(
+                "Lavalink HTTP bridge failed to load '%s': %s",
+                resolved.title,
+                bridge_res.error_message,
+                extra={"guild_id": self.guild_id},
+            )
+        return None, resolved
+
     async def _start_track_locked(
         self,
         track: QueuedTrack,
@@ -665,12 +694,14 @@ class GuildPlayer:
         settings: GuildSettings,
         record_history: bool = True,
         force_ffmpeg: bool = False,
+        force_lavalink_bridge: bool = False,
     ) -> bool:
         self._generation += 1
         active_gen = self._generation
         self._pending_filter_reapply = False
         self._lavalink_active_encoded = None
         self._lavalink_exception_gen = None
+        self._lavalink_used_http_bridge = False
 
         vc = self._get_voice_client()
         if vc is None or not vc.is_connected():
@@ -692,16 +723,28 @@ class GuildPlayer:
         ll_provider_cooled_down = (
             bool(cooled_down_fn(ready_meta.provider)) if callable(cooled_down_fn) else False
         )
-        if ll_provider_cooled_down:
+        can_bridge_http = (
+            getattr(self.bot, "ytdlp_provider", None) is not None
+            and ready_meta.provider not in {"direct", "attachment", "radio"}
+        )
+        use_http_bridge = (force_lavalink_bridge or ll_provider_cooled_down) and can_bridge_http
+        if ll_provider_cooled_down and not use_http_bridge:
             logger.info(
-                "Skipping Lavalink for '%s' (provider=%s in cooldown); using FFmpeg directly.",
+                "Skipping Lavalink for '%s' (provider=%s in cooldown, no HTTP bridge available); using FFmpeg directly.",
+                ready_meta.title,
+                ready_meta.provider,
+                extra={"guild_id": self.guild_id},
+            )
+        elif use_http_bridge and ll is not None and not force_ffmpeg:
+            logger.info(
+                "Routing '%s' (provider=%s) through yt-dlp -> Lavalink HTTP source bridge.",
                 ready_meta.title,
                 ready_meta.provider,
                 extra={"guild_id": self.guild_id},
             )
         want_lavalink = (
             (not force_ffmpeg)
-            and (not ll_provider_cooled_down)
+            and (not ll_provider_cooled_down or use_http_bridge)
             and decision.target_backend == "lavalink"
             and ll is not None
         )
@@ -711,7 +754,13 @@ class GuildPlayer:
             try:
                 encoded = ready_meta.encoded_track
                 ll_err: str | None = None
-                if not encoded:
+                if use_http_bridge:
+                    encoded, ready_meta = await self._load_lavalink_http_bridge(ll, track)
+                    if encoded:
+                        self._lavalink_used_http_bridge = True
+                    else:
+                        ll_err = "yt-dlp HTTP stream bridge returned no Lavalink track"
+                elif not encoded:
                     lookup = ready_meta.webpage_url
                     if not lookup or lookup.startswith("lavalink://"):
                         lookup = f"{ready_meta.artist} - {ready_meta.title}".strip(" -")
@@ -759,10 +808,11 @@ class GuildPlayer:
                 track.metadata = ready_meta
                 started_via_lavalink = True
                 logger.info(
-                    "Started playback: '%s' (provider=%s, backend=%s, volume=%d%%, filter=%s, start=%.1fs)",
+                    "Started playback: '%s' (provider=%s, backend=%s, source=%s, volume=%d%%, filter=%s, start=%.1fs)",
                     ready_meta.title,
                     ready_meta.provider,
                     self._active_backend,
+                    "http-bridge" if self._lavalink_used_http_bridge else "native",
                     self.volume,
                     self.filter_profile.key,
                     start_seconds,
@@ -771,6 +821,7 @@ class GuildPlayer:
             except Exception as ll_exc:
                 self._active_backend = "ffmpeg"
                 self._lavalink_active_encoded = None
+                self._lavalink_used_http_bridge = False
                 logger.warning(
                     "Lavalink playback failed for %s (%s); falling back to FFmpeg.",
                     track.metadata.title,
@@ -1038,6 +1089,7 @@ class GuildPlayer:
                 )
                 if (
                     self._active_backend == "lavalink"
+                    and not self._lavalink_used_http_bridge
                     and self.current is not None
                     and getattr(self, "_lavalink_exception_gen", None) != generation
                 ):
@@ -1048,12 +1100,19 @@ class GuildPlayer:
                             self.current.metadata.provider,
                             "premature track end on lavalink",
                         )
+                can_retry_bridge_fallback = (
+                    self._active_backend == "lavalink"
+                    and self._lavalink_used_http_bridge
+                    and self.current is not None
+                    and self.current.retry_count == 1
+                )
                 if (
                     self.current is not None
-                    and self.current.retry_count == 0
+                    and (self.current.retry_count == 0 or can_retry_bridge_fallback)
                     and self.current.metadata.provider not in {"direct", "attachment"}
                 ):
                     failed_backend = self._active_backend
+                    was_bridge = self._lavalink_used_http_bridge
                     self.current.retry_count += 1
                     self.current.metadata.needs_stream_refresh = True
                     self.current.metadata.stream_url = None
@@ -1065,10 +1124,25 @@ class GuildPlayer:
                         failed_backend == "lavalink" and wall_played < 5.0
                     ):
                         resume_pos = 0.0
-                    if failed_backend == "lavalink":
+                    ll = self._lavalink_manager()
+                    can_retry_bridge = (
+                        failed_backend == "lavalink"
+                        and not was_bridge
+                        and ll is not None
+                        and getattr(self.bot, "ytdlp_provider", None) is not None
+                        and self.current.metadata.provider not in {"direct", "attachment", "radio"}
+                    )
+                    if can_retry_bridge:
                         logger.info(
-                            "Retrying '%s' via FFmpeg fallback after Lavalink stream error.",
+                            "Retrying '%s' via Lavalink HTTP stream bridge (yt-dlp -> Lavalink) after native source error.",
                             self.current.metadata.title,
+                            extra={"guild_id": self.guild_id},
+                        )
+                    elif failed_backend == "lavalink":
+                        logger.info(
+                            "Retrying '%s' via FFmpeg fallback after Lavalink %s error.",
+                            self.current.metadata.title,
+                            "HTTP bridge" if was_bridge else "stream",
                             extra={"guild_id": self.guild_id},
                         )
                     if metrics is not None:
@@ -1079,7 +1153,8 @@ class GuildPlayer:
                         start_seconds=max(0.0, resume_pos),
                         settings=settings,
                         record_history=False,
-                        force_ffmpeg=failed_backend == "lavalink",
+                        force_ffmpeg=failed_backend == "lavalink" and not can_retry_bridge,
+                        force_lavalink_bridge=can_retry_bridge,
                     )
                     return
                 self._consecutive_failures += 1
@@ -1087,6 +1162,7 @@ class GuildPlayer:
             if (
                 not ffmpeg_failed
                 and self._active_backend == "lavalink"
+                and not self._lavalink_used_http_bridge
                 and self.current is not None
                 and wall_played >= 10.0
             ):
