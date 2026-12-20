@@ -15,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.audio.ffmpeg import set_ffmpeg_cap
+from szeckbot.audio.ffmpeg import ensure_windows_high_res_timer, set_ffmpeg_cap
 from szeckbot.audio.lavalink import LavalinkManager
 from szeckbot.audio.manager import PlayerManager
 from szeckbot.audio.queue import LoopMode, QueuedTrack
@@ -189,7 +189,7 @@ class Szeckbot(commands.AutoShardedBot):
             reason = str(payload.get("reason") or "").lower()
             if reason in {"replaced", "stopped"}:
                 return
-            had_error = reason in {"loadfailed", "load_failed"}
+            had_error = reason in {"loadfailed", "load_failed", "cleanup"}
             if had_error and getattr(player, "_lavalink_exception_gen", None) == gen:
                 return
             player._lavalink_active_encoded = None
@@ -200,10 +200,27 @@ class Szeckbot(commands.AutoShardedBot):
             raw_exc = payload.get("exception")
             exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
             exc_msg = str(exc_info.get("message") or payload)
+            current_track = getattr(player, "current", None)
+            provider = (
+                getattr(getattr(current_track, "metadata", None), "provider", "youtube")
+                if current_track is not None
+                else "youtube"
+            )
+            record_fail = getattr(self.lavalink, "record_provider_failure", None)
+            tripped = bool(record_fail(provider, exc_msg)) if callable(record_fail) else False
+            hint = ""
+            low_msg = exc_msg.lower()
+            if "must find sig function" in low_msg or "script extraction failed" in low_msg:
+                hint = " (YouTube updated its player script; enable remoteCipher/yt-cipher in lavalink/application.yml or update youtube-plugin.)"
+            elif "all clients failed" in low_msg:
+                hint = " (All Lavalink YouTube clients failed; configure remoteCipher/yt-cipher or update OAuth/clients in lavalink/application.yml.)"
             logger.warning(
-                "Lavalink TrackExceptionEvent in guild %s: %s",
+                "Lavalink TrackExceptionEvent in guild %s (provider=%s cooldown=%s): %s%s",
                 guild_id,
+                provider,
+                tripped,
                 exc_msg,
+                hint,
             )
             if self.config.alert_webhook_url:
                 self.track_task(
@@ -306,6 +323,7 @@ class Szeckbot(commands.AutoShardedBot):
         )
 
     async def setup_hook(self) -> None:
+        ensure_windows_high_res_timer()
         if (self.config.audio_backend or "ffmpeg").strip().lower() != "lavalink":
             from szeckbot.audio.dave_compat import install_davey_compat_patch
 

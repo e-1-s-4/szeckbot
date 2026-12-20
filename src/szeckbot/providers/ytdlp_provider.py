@@ -195,6 +195,31 @@ def _select_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, st
     if isinstance(raw_headers, dict):
         headers = {str(k): str(v) for k, v in raw_headers.items()}
 
+    def _stream_sort_key(fmt: dict[str, Any]) -> tuple[int, int, float, int]:
+        proto = str(fmt.get("protocol") or "").lower()
+        url = str(fmt.get("url") or "").lower()
+        is_segmented = (
+            "m3u8" in proto
+            or "hls" in proto
+            or "dash" in proto
+            or ".m3u8" in url
+            or ".mpd" in url
+        )
+        is_direct_http = (
+            proto in {"http", "https"}
+            or (not proto and url.startswith(("http://", "https://")) and not is_segmented)
+        )
+        acodec = str(fmt.get("acodec") or "").lower()
+        abr = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
+        is_preferred_opus = acodec.startswith("opus") and (abr >= 96.0 or abr == 0.0)
+        asr = int(fmt.get("asr") or 0)
+        return (
+            1 if is_direct_http else 0,
+            1 if is_preferred_opus else 0,
+            abr,
+            1 if asr == 48000 else 0,
+        )
+
     formats = info.get("formats") or []
     audio_only = [
         f
@@ -204,7 +229,7 @@ def _select_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, st
         and f.get("vcodec") in (None, "none")
     ]
     if audio_only:
-        best = max(audio_only, key=lambda f: float(f.get("abr") or f.get("tbr") or 0.0))
+        best = max(audio_only, key=_stream_sort_key)
         f_headers = best.get("http_headers")
         if isinstance(f_headers, dict):
             headers = {str(k): str(v) for k, v in f_headers.items()}
@@ -340,7 +365,13 @@ class YtDlpProvider:
         youtube_client: str | None = None,
     ) -> dict[str, Any]:
         opts: dict[str, Any] = {
-            "format": "bestaudio/best",
+            "format": (
+                "bestaudio[acodec=opus][protocol=https]/"
+                "bestaudio[acodec=opus][protocol=http]/"
+                "bestaudio[protocol=https]/"
+                "bestaudio[protocol=http]/"
+                "bestaudio/best"
+            ),
             "quiet": True,
             "no_warnings": True,
             "ignoreerrors": False,
@@ -349,6 +380,9 @@ class YtDlpProvider:
             "nocheckcertificate": False,  # TLS verification strictly enabled
             "extract_flat": "in_playlist" if flat else False,
             "noplaylist": playlist_end is None and not flat,
+            "socket_timeout": 10,
+            "retries": 2,
+            "fragment_retries": 2,
         }
         if playlist_end is not None:
             opts["playlistend"] = playlist_end

@@ -60,9 +60,9 @@ _FFMPEG_CAP = 32
 _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
-_PCM_BUFFER_FRAMES = 250  # 5.0s of 20ms 48kHz stereo s16le frames (~960 KB)
-_PCM_PREFILL_FRAMES = 15  # 300ms startup cushion before voice thread starts reading
-_PCM_PREFILL_MAX_WAIT_SECONDS = 0.45
+_PCM_BUFFER_FRAMES = 500  # 10.0s of 20ms 48kHz stereo s16le frames (~1.92 MB)
+_PCM_PREFILL_FRAMES = 30  # 600ms startup cushion before voice thread starts reading
+_PCM_PREFILL_MAX_WAIT_SECONDS = 2.5  # Wait for slow YouTube TLS handshakes before vc.play()
 _PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
 
 
@@ -171,12 +171,14 @@ def build_ffmpeg_options(
     fade_in_seconds: float = 0.0,
 ) -> dict[str, str]:
     """Build fast-startup FFmpeg before_options and options safely."""
-    before_parts: list[str] = []
+    before_parts: list[str] = ["-nostdin -loglevel warning"]
 
     if stream_url.startswith(("http://", "https://")):
         before_parts.append(
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-            "-reconnect_on_network_error 1 -fflags +discardcorrupt"
+            "-reconnect_on_network_error 1 -reconnect_on_http_error 408,429,500,502,503,504 "
+            "-rw_timeout 10000000 -thread_queue_size 1024 "
+            "-probesize 262144 -analyzeduration 1500000 -fflags +discardcorrupt"
         )
 
     if http_headers:
@@ -193,7 +195,7 @@ def build_ffmpeg_options(
     if start_seconds > 0.1:
         before_parts.append(f"-ss {start_seconds:.3f}")
 
-    option_parts: list[str] = ["-vn"]
+    option_parts: list[str] = ["-threads", "1", "-vn", "-sn", "-dn"]
     effective_fade = fade_in_seconds if start_seconds <= 0.1 else 0.0
     if filter_profile is not None:
         filtergraph = build_ffmpeg_filtergraph(filter_profile, fade_in_seconds=effective_fade)
@@ -230,6 +232,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         self._pcm_check_done = False
         self._pcm_prefilled = False
         self._consecutive_underruns = 0
+        self._underrun_count = 0
         self._pcm_queue: queue.Queue[bytes] = queue.Queue(maxsize=max(1, int(buffer_frames)))
         self._pcm_stop = threading.Event()
         self._pcm_eof = False
@@ -297,22 +300,36 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         return False
 
     def _pcm_reader_loop(self) -> None:
-        """Continuously drain FFmpeg stdout into a bounded jitter buffer off the voice thread."""
+        """Continuously drain FFmpeg stdout in chunks into a bounded jitter buffer off the voice thread."""
         frame_size = discord.opus.Encoder.FRAME_SIZE
+        chunk_size = frame_size * 8
         stdout: Any = getattr(self, "_stdout", None)
+        read1_fn = getattr(stdout, "read1", None) if stdout is not None else None
+        buf = bytearray()
         try:
             while not self._pcm_stop.is_set() and stdout:
                 try:
-                    data = stdout.read(frame_size)
+                    data = read1_fn(chunk_size) if callable(read1_fn) else stdout.read(frame_size)
                 except Exception:
                     if not self._pcm_stop.is_set():
                         logger.debug("FFmpeg stdout read error for %s", self, exc_info=True)
                     break
-                if len(data) != frame_size:
+                if not data:
                     with contextlib.suppress(Exception):
                         self._check_process_returncode()
                     break
-                if not self._enqueue_pcm(data):
+                buf.extend(data)
+                enqueued_ok = True
+                offset = 0
+                available = len(buf)
+                while available - offset >= frame_size:
+                    if not self._enqueue_pcm(bytes(buf[offset : offset + frame_size])):
+                        enqueued_ok = False
+                        break
+                    offset += frame_size
+                if offset:
+                    del buf[:offset]
+                if not enqueued_ok:
                     break
         finally:
             if not self._pcm_stop.is_set():
@@ -384,14 +401,16 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                     return b""
                 self._consecutive_underruns = 0
                 return frame
+            wait_timeout = 0.002 if self._pcm_frames_read > 0 else 0.012
             try:
-                frame = self._pcm_queue.get(timeout=0.012)
+                frame = self._pcm_queue.get(timeout=wait_timeout)
             except queue.Empty:
                 reader = self._pcm_reader_thread
                 if reader is None or not reader.is_alive():
                     continue
                 if self._pcm_frames_read > 0 and self._consecutive_underruns < _PCM_UNDERRUN_LIMIT:
                     self._consecutive_underruns += 1
+                    self._underrun_count += 1
                     if self._consecutive_underruns in {5, 50}:
                         logger.debug(
                             "FFmpeg PCM buffer underrun; padding 20ms silence (%d/%d)",
@@ -453,6 +472,14 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
     @property
     def pcm_stats(self) -> tuple[int, int]:
         return self._pcm_frames_read, self._pcm_peak_seen
+
+    @property
+    def underrun_count(self) -> int:
+        return self._underrun_count
+
+    @property
+    def pcm_buffer_stats(self) -> tuple[int, int]:
+        return self._pcm_queue.qsize(), self._underrun_count
 
     @property
     def returncode(self) -> int | None:

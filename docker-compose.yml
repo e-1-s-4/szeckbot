@@ -24,14 +24,15 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # Optional opt-in Lavalink v4.2+ audio node (DAVE E2EE requires v4.2.0+ and Java 17+)
+  # Optional opt-in Lavalink v4.3+ audio node (DAVE E2EE requires v4.2.0+ and Java 17+)
   # Start with: docker compose --profile lavalink up -d --build
   # Then set in .env:
   #   SZECKBOT_AUDIO_BACKEND=lavalink   (or auto for hybrid Lavalink + FFmpeg DSP)
   #   SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<your-LAVALINK_SERVER_PASSWORD>
+  # To enable remote YouTube cipher deciphering, uncomment `remoteCipher` in lavalink/application.yml.
   lavalink:
     profiles: ["lavalink"]
-    image: ghcr.io/lavalink-devs/lavalink:4.2.0
+    image: ghcr.io/lavalink-devs/lavalink:4.3.0
     container_name: szeckbot-lavalink
     restart: unless-stopped
     environment:
@@ -41,6 +42,8 @@ services:
     volumes:
       - ./lavalink/application.yml:/opt/Lavalink/application.yml:ro
       - lavalink_plugins:/opt/Lavalink/plugins
+    depends_on:
+      - yt-cipher
     networks:
       - szeckbot_internal
     healthcheck:
@@ -52,6 +55,22 @@ services:
       resources:
         limits:
           memory: 1024M
+    security_opt:
+      - no-new-privileges:true
+
+  yt-cipher:
+    profiles: ["lavalink"]
+    image: ghcr.io/kikkia/yt-cipher:master
+    container_name: szeckbot-yt-cipher
+    restart: unless-stopped
+    environment:
+      OVERRIDE_SCRIPT_VARIANT: IAS
+    networks:
+      - szeckbot_internal
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     security_opt:
       - no-new-privileges:true
 

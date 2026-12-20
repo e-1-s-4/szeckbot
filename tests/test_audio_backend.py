@@ -316,6 +316,79 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertIn("- TV", raw)
         self.assertIn("enabled: true", raw)
 
+    def test_lavalink_provider_cooldown_circuit_breaker(self) -> None:
+        mgr = LavalinkManager(["http://node1:2333:pw"])
+        self.assertFalse(mgr.is_provider_cooled_down("youtube"))
+
+        # Single non-systemic failure does not trip threshold=2
+        self.assertFalse(mgr.record_provider_failure("youtube", "transient error"))
+        self.assertFalse(mgr.is_provider_cooled_down("youtube"))
+
+        # Second consecutive failure trips cooldown
+        self.assertTrue(mgr.record_provider_failure("youtube", "transient error"))
+        self.assertTrue(mgr.is_provider_cooled_down("youtube"))
+        snap = mgr.snapshot()
+        self.assertIn("youtube", snap["providerCooldowns"])
+        self.assertGreater(snap["providerCooldowns"]["youtube"], 0)
+
+        # Success resets cooldown & failure count
+        mgr.record_provider_success("youtube")
+        self.assertFalse(mgr.is_provider_cooled_down("youtube"))
+        self.assertEqual(mgr.provider_cooldowns(), {})
+
+        # Systemic YouTube cipher failure trips immediately on first error
+        self.assertTrue(
+            mgr.record_provider_failure(
+                "youtube",
+                "Must find sig function from script: /s/player/32ecd6ef/base.js",
+            )
+        )
+        self.assertTrue(mgr.is_provider_cooled_down("youtube"))
+
+    def test_ffmpeg_options_include_reconnect_and_low_latency_flags(self) -> None:
+        try:
+            from szeckbot.audio.ffmpeg import build_ffmpeg_options
+        except ModuleNotFoundError:
+            if "discord" not in sys.modules:
+                fake_discord = types.ModuleType("discord")
+                fake_discord.FFmpegPCMAudio = object  # type: ignore[attr-defined]
+                fake_discord.opus = types.SimpleNamespace(  # type: ignore[attr-defined]
+                    Encoder=types.SimpleNamespace(FRAME_SIZE=3840)
+                )
+                sys.modules["discord"] = fake_discord
+            if "aiohttp" not in sys.modules:
+                fake_aiohttp = types.ModuleType("aiohttp")
+                fake_aiohttp.abc = types.SimpleNamespace(  # type: ignore[attr-defined]
+                    AbstractResolver=object,
+                    ResolveResult=dict,
+                )
+                sys.modules["aiohttp"] = fake_aiohttp
+            if "szeckbot.security" not in sys.modules:
+                pkg_sec = types.ModuleType("szeckbot.security")
+                pkg_sec.__path__ = [str(SRC_DIR / "szeckbot" / "security")]
+                sys.modules["szeckbot.security"] = pkg_sec
+            if "szeckbot.security.ssrf" not in sys.modules:
+                _load_module("szeckbot.security.ssrf", SRC_DIR / "szeckbot" / "security" / "ssrf.py")
+            ffmpeg_mod = _load_module(
+                "szeckbot.audio.ffmpeg", SRC_DIR / "szeckbot" / "audio" / "ffmpeg.py"
+            )
+            build_ffmpeg_options = ffmpeg_mod.build_ffmpeg_options
+
+        opts = build_ffmpeg_options("https://rr1---sn.googlevideo.com/videoplayback?id=abc")
+        before = opts["before_options"]
+        options = opts["options"]
+        self.assertIn("-nostdin", before)
+        self.assertIn("-loglevel warning", before)
+        self.assertIn("-reconnect_on_http_error", before)
+        self.assertIn("-rw_timeout 10000000", before)
+        self.assertIn("-thread_queue_size 1024", before)
+        self.assertIn("-probesize 262144", before)
+        self.assertIn("-analyzeduration 1500000", before)
+        self.assertIn("-threads 1", options)
+        self.assertIn("-vn", options)
+        self.assertIn("-sn", options)
+        self.assertIn("-dn", options)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -269,9 +269,10 @@ class GuildPlayer:
                     else (self.get_voice_client() or getattr(guild, "voice_client", None))
                 )
                 if existing_vc is not None:
+                    switching_protocol = isinstance(existing_vc, LavalinkVoiceClient) != want_lavalink
                     with contextlib.suppress(Exception):
                         await existing_vc.disconnect(force=True)
-                    await asyncio.sleep(0.4)
+                    await asyncio.sleep(0.85 if switching_protocol else 0.4)
 
                 connect_kwargs: dict[str, Any] = {
                     "timeout": 20.0,
@@ -686,10 +687,24 @@ class GuildPlayer:
         crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
         decision = self._resolve_backend_decision(self.filter_profile, fade_in_seconds=crossfade)
         ll = self._lavalink_manager()
-        want_lavalink = (
-            (not force_ffmpeg) and decision.target_backend == "lavalink" and ll is not None
-        )
         ready_meta = track.metadata
+        cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
+        ll_provider_cooled_down = (
+            bool(cooled_down_fn(ready_meta.provider)) if callable(cooled_down_fn) else False
+        )
+        if ll_provider_cooled_down:
+            logger.info(
+                "Skipping Lavalink for '%s' (provider=%s in cooldown); using FFmpeg directly.",
+                ready_meta.title,
+                ready_meta.provider,
+                extra={"guild_id": self.guild_id},
+            )
+        want_lavalink = (
+            (not force_ffmpeg)
+            and (not ll_provider_cooled_down)
+            and decision.target_backend == "lavalink"
+            and ll is not None
+        )
         started_via_lavalink = False
 
         if want_lavalink and ll is not None:
@@ -729,6 +744,10 @@ class GuildPlayer:
                 if active_gen != self._generation:
                     return False
 
+                # Set active backend & encoded track BEFORE awaiting play_track so a fast
+                # TrackExceptionEvent / TrackEndEvent cannot race ahead and get dropped.
+                self._active_backend = "lavalink"
+                self._lavalink_active_encoded = encoded
                 await ll.play_track(
                     self.guild_id,
                     encoded_track=encoded,
@@ -737,8 +756,6 @@ class GuildPlayer:
                     filters=decision.lavalink_filters or {},
                     paused=False,
                 )
-                self._active_backend = "lavalink"
-                self._lavalink_active_encoded = encoded
                 track.metadata = ready_meta
                 started_via_lavalink = True
                 logger.info(
@@ -752,6 +769,8 @@ class GuildPlayer:
                     extra={"guild_id": self.guild_id},
                 )
             except Exception as ll_exc:
+                self._active_backend = "ffmpeg"
+                self._lavalink_active_encoded = None
                 logger.warning(
                     "Lavalink playback failed for %s (%s); falling back to FFmpeg.",
                     track.metadata.title,
@@ -990,13 +1009,14 @@ class GuildPlayer:
             self._cleanup_active_source()
             self._cancel_sponsor_task()
 
+            premature_window = 5.0 if self._active_backend == "lavalink" else 3.0
             premature_eof = (
-                self._active_backend == "ffmpeg"
+                self._active_backend in {"ffmpeg", "lavalink"}
                 and self.current is not None
                 and not self.current.metadata.is_live
                 and self.current.metadata.duration is not None
                 and self.current.metadata.duration > 15
-                and wall_played < 3.0
+                and wall_played < premature_window
                 and self._base_position < self.current.metadata.duration - 10
             )
             ffmpeg_failed = had_error or (rc is not None and rc != 0) or premature_eof
@@ -1008,12 +1028,26 @@ class GuildPlayer:
                     if rc is not None and rc != 0:
                         metrics.ffmpeg_failures += 1
                 logger.warning(
-                    "Track ended abnormally (rc=%s wall=%.2fs stderr=%s)",
+                    "Track ended abnormally (backend=%s rc=%s wall=%.2fs premature=%s stderr=%s)",
+                    self._active_backend,
                     rc,
                     wall_played,
+                    premature_eof,
                     stderr_summary or "none",
                     extra={"guild_id": self.guild_id},
                 )
+                if (
+                    self._active_backend == "lavalink"
+                    and self.current is not None
+                    and getattr(self, "_lavalink_exception_gen", None) != generation
+                ):
+                    ll = self._lavalink_manager()
+                    record_fail = getattr(ll, "record_provider_failure", None) if ll else None
+                    if callable(record_fail):
+                        record_fail(
+                            self.current.metadata.provider,
+                            "premature track end on lavalink",
+                        )
                 if (
                     self.current is not None
                     and self.current.retry_count == 0
@@ -1049,6 +1083,17 @@ class GuildPlayer:
                     )
                     return
                 self._consecutive_failures += 1
+
+            if (
+                not ffmpeg_failed
+                and self._active_backend == "lavalink"
+                and self.current is not None
+                and wall_played >= 10.0
+            ):
+                ll = self._lavalink_manager()
+                record_ok = getattr(ll, "record_provider_success", None) if ll else None
+                if callable(record_ok):
+                    record_ok(self.current.metadata.provider)
 
             if self.sleep_after_current:
                 self.sleep_after_current = False
@@ -1134,7 +1179,7 @@ class GuildPlayer:
         await self._refresh_panel_soon(force=True)
 
     def _tune_voice_encoder(self, vc: Any) -> None:
-        """Align Opus encoder bitrate with voice channel capability and enable packet-loss FEC."""
+        """Align Opus encoder bitrate/bandwidth/signal with voice channel capability and enable FEC."""
         encoder = getattr(vc, "encoder", None)
         if encoder is None:
             return
@@ -1148,6 +1193,10 @@ class GuildPlayer:
                 encoder.set_fec(True)
             if hasattr(encoder, "set_expected_packet_loss_percent"):
                 encoder.set_expected_packet_loss_percent(0.05)
+            if hasattr(encoder, "set_bandwidth") and hasattr(discord.opus, "BANDWIDTH_FULL"):
+                encoder.set_bandwidth(discord.opus.BANDWIDTH_FULL)
+            if hasattr(encoder, "set_signal_type") and hasattr(discord.opus, "SIGNAL_MUSIC"):
+                encoder.set_signal_type(discord.opus.SIGNAL_MUSIC)
 
     def _schedule_preresolve_locked(self) -> None:
         candidates = [
@@ -1161,10 +1210,26 @@ class GuildPlayer:
             return
 
         async def _worker() -> None:
+            ll = self._lavalink_manager()
+            cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
+            ytdlp = getattr(self.bot, "ytdlp_provider", None)
             for track in candidates:
                 try:
                     if not track.metadata.stream_url or track.metadata.needs_stream_refresh:
-                        resolved = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
+                        force_direct = self._active_backend == "ffmpeg" or (
+                            callable(cooled_down_fn)
+                            and bool(cooled_down_fn(track.metadata.provider))
+                        )
+                        if (
+                            force_direct
+                            and ytdlp is not None
+                            and track.metadata.provider not in {"direct", "attachment", "radio"}
+                        ):
+                            resolved = await ytdlp.resolve_stream(track.metadata)
+                        else:
+                            resolved = await self.bot.media_resolver.ensure_stream_ready(
+                                track.metadata
+                            )
                         track.metadata = resolved
                 except asyncio.CancelledError:
                     return
@@ -1454,11 +1519,15 @@ class GuildPlayer:
                     f"miss={getattr(enc, 'missing_keys', 0)}"
                 )
         pcm_frames, pcm_peak = (0, 0)
-        if self._active_source is not None and hasattr(self._active_source, "pcm_stats"):
-            pcm_frames, pcm_peak = self._active_source.pcm_stats
+        buf_frames, underruns = (0, 0)
+        if self._active_source is not None:
+            if hasattr(self._active_source, "pcm_stats"):
+                pcm_frames, pcm_peak = self._active_source.pcm_stats
+            if hasattr(self._active_source, "pcm_buffer_stats"):
+                buf_frames, underruns = self._active_source.pcm_buffer_stats
         opus_loaded = bool(discord.opus.is_loaded()) if hasattr(discord, "opus") else None
         logger.info(
-            "%s: channel=%s connected=%s mode=%s dave_ver=%s dave_ready=%s dave_encrypt=%s epoch=%s status=%s enc=%s pcm_frames=%d pcm_peak=%d opus=%s mute=%s self_mute=%s self_deaf=%s suppress=%s",
+            "%s: channel=%s connected=%s mode=%s dave_ver=%s dave_ready=%s dave_encrypt=%s epoch=%s status=%s enc=%s pcm_frames=%d pcm_peak=%d buf=%d underruns=%d opus=%s mute=%s self_mute=%s self_deaf=%s suppress=%s",
             label,
             chan_type,
             getattr(vc, "is_connected", lambda: None)(),
@@ -1471,6 +1540,8 @@ class GuildPlayer:
             dave_enc_summary,
             pcm_frames,
             pcm_peak,
+            buf_frames,
+            underruns,
             opus_loaded,
             server_mute,
             self_mute,

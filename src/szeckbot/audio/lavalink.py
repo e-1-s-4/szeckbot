@@ -322,7 +322,7 @@ class LavalinkNode:
         if aiohttp is None:
             raise LavalinkError("aiohttp is required for Lavalink runtime connections.")
         if self._owned_session is None or self._owned_session.closed:
-            timeout = aiohttp.ClientTimeout(total=15)
+            timeout = aiohttp.ClientTimeout(total=15, connect=5)
             self._owned_session = aiohttp.ClientSession(timeout=timeout)
         return self._owned_session
 
@@ -716,6 +716,8 @@ class LavalinkManager:
         self.nodes: list[LavalinkNode] = []
         self._guild_nodes: dict[int, LavalinkNode] = {}
         self._cached_players: dict[int, _CachedPlayerState] = {}
+        self._provider_failures: dict[str, int] = {}
+        self._provider_cooldown_until: dict[str, float] = {}
         self._failover_events: int = 0
         self._event_callbacks: list[EventCallback] = []
         self._player_update_callbacks: list[PlayerUpdateCallback] = []
@@ -732,6 +734,70 @@ class LavalinkManager:
     @property
     def connected_nodes(self) -> list[LavalinkNode]:
         return [n for n in self.nodes if n.is_ready]
+
+    def record_provider_failure(
+        self,
+        provider: str,
+        error_message: str = "",
+        *,
+        threshold: int = 2,
+        cooldown_seconds: float = 300.0,
+    ) -> bool:
+        """Record a Lavalink playback failure for a provider and trip cooldown if systemic.
+
+        Returns ``True`` when the provider enters cooldown (so callers can route directly
+        to FFmpeg without reconnecting voice back and forth on every track).
+        """
+        key = (provider or "unknown").strip().lower()
+        msg_low = (error_message or "").lower()
+        systemic_tokens = (
+            "must find sig function",
+            "all clients failed",
+            "no supported audio streams",
+            "script extraction failed",
+        )
+        is_systemic = any(tok in msg_low for tok in systemic_tokens)
+        count = self._provider_failures.get(key, 0) + 1
+        self._provider_failures[key] = count
+        if is_systemic or count >= max(1, threshold):
+            effective_cooldown = max(30.0, cooldown_seconds)
+            self._provider_cooldown_until[key] = time.monotonic() + effective_cooldown
+            log.warning(
+                "Cooling down Lavalink playback for provider '%s' for %.0fs (%s); routing directly to FFmpeg.",
+                key,
+                effective_cooldown,
+                "systemic cipher/client error" if is_systemic else f"{count} consecutive errors",
+            )
+            return True
+        return False
+
+    def record_provider_success(self, provider: str) -> None:
+        key = (provider or "unknown").strip().lower()
+        self._provider_failures.pop(key, None)
+        self._provider_cooldown_until.pop(key, None)
+
+    def is_provider_cooled_down(self, provider: str) -> bool:
+        key = (provider or "unknown").strip().lower()
+        until = self._provider_cooldown_until.get(key)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            self._provider_cooldown_until.pop(key, None)
+            self._provider_failures.pop(key, None)
+            return False
+        return True
+
+    def provider_cooldowns(self) -> dict[str, int]:
+        now = time.monotonic()
+        active: dict[str, int] = {}
+        for key, until in list(self._provider_cooldown_until.items()):
+            remaining = int(round(until - now))
+            if remaining > 0:
+                active[key] = remaining
+            else:
+                self._provider_cooldown_until.pop(key, None)
+                self._provider_failures.pop(key, None)
+        return active
 
     def add_event_listener(self, cb: EventCallback) -> None:
         if cb not in self._event_callbacks:
@@ -1081,6 +1147,7 @@ class LavalinkManager:
             "nodeCount": h.node_count,
             "healthyNodes": h.healthy_nodes,
             "failoverEvents": self._failover_events,
+            "providerCooldowns": self.provider_cooldowns(),
             "nodes": [n.snapshot() for n in self.nodes]
             if self.nodes
             else [

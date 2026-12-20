@@ -641,3 +641,127 @@ async def test_lavalink_stream_exception_falls_back_to_ffmpeg_and_dedupes_track_
 
     await bot.players.shutdown_all()
     await bot.drain_tasks()
+
+
+async def test_lavalink_premature_eof_falls_back_to_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    class FakeLavalink:
+        available = True
+
+        def __init__(self) -> None:
+            self.play_calls = 0
+            self.recorded_failures: list[tuple[str, str]] = []
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id, kwargs
+            self.play_calls += 1
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 0.0
+
+        def is_provider_cooled_down(self, provider: str) -> bool:
+            del provider
+            return False
+
+        def record_provider_failure(self, provider: str, error_message: str = "") -> bool:
+            self.recorded_failures.append((provider, error_message))
+            return True
+
+        def record_provider_success(self, provider: str) -> None:
+            del provider
+
+    import dataclasses
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    bot = FakeBot(ll_config, db_manager, FakeResolver())
+    ll = FakeLavalink()
+    bot.lavalink = ll  # type: ignore[attr-defined]
+    guild = FakeGuild(47)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[47] = guild
+
+    player = bot.players.get(47)
+    q_track = _make_queued(10, duration=180)
+    q_track.metadata.encoded_track = "ENCODED_YT_PREMATURE"
+    await player.enqueue_and_play([q_track], vc_chan)  # type: ignore[arg-type]
+    assert player.active_backend == "lavalink"
+
+    # Simulate TrackEndEvent arriving 2.9s into a 180s track with had_error=False
+    player._track_wall_started = time.monotonic() - 2.9
+    await player.handle_track_end(player._generation, had_error=False)
+
+    assert player.state == PlayerState.PLAYING
+    assert player.active_backend == "ffmpeg"
+    assert len(sources) == 1
+    assert q_track.metadata.encoded_track is None
+    assert len(ll.recorded_failures) == 1
+    assert ll.recorded_failures[0][0] == "youtube"
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
+async def test_lavalink_cooled_down_provider_routes_straight_to_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    class FakeLavalink:
+        available = True
+
+        def __init__(self) -> None:
+            self.play_calls = 0
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id, kwargs
+            self.play_calls += 1
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 0.0
+
+        def is_provider_cooled_down(self, provider: str) -> bool:
+            return provider == "youtube"
+
+    import dataclasses
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    bot = FakeBot(ll_config, db_manager, FakeResolver())
+    ll = FakeLavalink()
+    bot.lavalink = ll  # type: ignore[attr-defined]
+    guild = FakeGuild(48)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[48] = guild
+
+    player = bot.players.get(48)
+    q_track = _make_queued(11)
+    q_track.metadata.encoded_track = "ENCODED_YT_SKIP"
+    started, _ = await player.enqueue_and_play([q_track], vc_chan)  # type: ignore[arg-type]
+
+    assert started is True
+    assert player.active_backend == "ffmpeg"
+    assert ll.play_calls == 0
+    assert len(sources) == 1
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()

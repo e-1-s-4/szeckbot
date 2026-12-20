@@ -13,13 +13,54 @@ plugins:
     allowSearch: true
     allowDirectVideoIds: true
     allowDirectPlaylistIds: true
+    # Priority order tuned for youtube-plugin 1.18.2.
+    # Note: ANDROID_VR does NOT use OAuth by default and may return
+    # "This video requires login" on flagged/regional IPs. TV/MWEB/WEB
+    # rely on deciphering YouTube's player script (base.js); if YouTube
+    # updates base.js and you see "Must find sig function from script",
+    # enable `remoteCipher` below pointing to a self-hosted yt-cipher server.
     clients:
       - ANDROID_VR
+      - ANDROID_MUSIC
+      - IOS
       - TV
+      - TVHTML5_SIMPLY
       - MUSIC
       - MWEB
       - WEB
       - WEBEMBEDDED
+    clientOptions:
+      ANDROID_VR:
+        playback: true
+        playlistLoading: true
+        searching: true
+        videoLoading: true
+      ANDROID_MUSIC:
+        playback: true
+        playlistLoading: false
+        searching: true
+        videoLoading: true
+      IOS:
+        playback: true
+        playlistLoading: true
+        searching: true
+        videoLoading: true
+      TV:
+        playback: true
+        playlistLoading: false
+        searching: false
+        videoLoading: true
+      TVHTML5_SIMPLY:
+        playback: true
+        playlistLoading: false
+        searching: false
+        videoLoading: true
+    # Uncomment to offload YouTube signature deciphering to yt-cipher
+    # (fixes "Must find sig function from script" on youtube-plugin 1.18.2):
+    # remoteCipher:
+    #   url: "http://yt-cipher:8001" # or http://127.0.0.1:8001 locally
+    #   password: "${YT_CIPHER_PASSWORD:-}"
+    #   userAgent: "szeckbot-lavalink"
     oauth:
       # Enabled: on first Lavalink startup, open the https://www.google.com/device link
       # and enter the code printed in the Lavalink console (use a secondary YouTube account).
@@ -62,7 +103,7 @@ lavalink:
     trackStuckThresholdMs: 10000
     useSeekGhosting: true
     youtubePlaylistLoadLimit: 6
-    playerUpdateInterval: 5
+    playerUpdateInterval: 2
     youtubeSearchEnabled: true
     soundcloudSearchEnabled: true
     gc-warnings: true
