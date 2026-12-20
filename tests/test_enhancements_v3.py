@@ -34,7 +34,9 @@ def test_ffmpeg_options_and_pcm_peak() -> None:
     assert "-reconnect_on_network_error 1" in opts_http["before_options"]
     assert "-fflags +discardcorrupt" in opts_http["before_options"]
     assert "-thread_queue_size" not in opts_http["before_options"]
-    assert "-probesize" not in opts_http["before_options"]
+    # Fast-start probing keeps first-audio latency low without re-analyzing the stream
+    assert "-probesize 65536" in opts_http["before_options"]
+    assert "-analyzeduration 300000" in opts_http["before_options"]
 
     silence = b"\x00\x00" * 10
     assert _pcm_frame_peak(silence) == 0

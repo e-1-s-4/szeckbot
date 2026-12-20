@@ -26,6 +26,7 @@ from szeckbot.audio.state import PlayerState
 from szeckbot.db.repositories import TrackInput
 from szeckbot.orchestra import OrchestraBusyError
 from szeckbot.providers.models import PlaylistResolution, ProviderError
+from szeckbot.providers.resolver import is_http_url
 from szeckbot.security.moderation import (
     check_blocked_content,
     log_audit_event,
@@ -737,13 +738,41 @@ class ApiRouter:
                 text=json.dumps({"error": str(exc)}), content_type="application/json"
             ) from exc
 
-        query = request.query.get("q", "").strip()[:250]
+        query = request.query.get("q", "").strip()[:400]
         if not query:
             return web.json_response({"results": []})
         try:
             check_blocked_content(query, settings)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+
+        # Resolve links and radio exactly like /play (Spotify, Apple Music, Deezer,
+        # Tidal, YouTube playlists, direct audio, radio stations, attachments).
+        if is_http_url(query) or query.lower().startswith("radio:"):
+            try:
+                resolved = await self.bot.media_resolver.resolve_query(
+                    query,
+                    max_playlist_items=100,
+                    guild_id=gid,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+            except (ProviderError, SSRFError, ValueError) as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            if isinstance(resolved, PlaylistResolution):
+                return web.json_response(
+                    {
+                        "results": [serialize_track(t) for t in resolved.tracks],
+                        "playlist": {
+                            "title": resolved.title,
+                            "url": resolved.webpage_url,
+                            "count": len(resolved.tracks),
+                            "truncated": resolved.truncated,
+                        },
+                    }
+                )
+            return web.json_response({"results": [serialize_track(resolved)]})
+
         source = request.query.get("source", "youtube").strip().lower()
         if source not in {"youtube", "soundcloud", "bandcamp", "radio"}:
             source = "youtube"

@@ -220,7 +220,8 @@ class Szeckbot(commands.AutoShardedBot):
         used_bridge = bool(getattr(player, "_lavalink_used_http_bridge", False))
         tripped = False
         if not used_bridge:
-            record_fail = getattr(self.lavalink, "record_provider_failure", None)
+            lavalink_mgr = getattr(self, "lavalink", None)
+            record_fail = getattr(lavalink_mgr, "record_provider_failure", None)
             tripped = bool(record_fail(provider, exc_msg)) if callable(record_fail) else False
         hint = ""
         low_msg = exc_msg.lower()
@@ -237,7 +238,7 @@ class Szeckbot(commands.AutoShardedBot):
             exc_msg,
             hint,
         )
-        if self.config.alert_webhook_url:
+        if getattr(getattr(self, "config", None), "alert_webhook_url", ""):
             self.track_task(
                 self.send_alert(
                     "Lavalink Track Exception",
@@ -287,7 +288,7 @@ class Szeckbot(commands.AutoShardedBot):
             else ""
         )
         active_encoded = getattr(player, "_lavalink_active_encoded", None)
-        matches_active = self._lavalink_event_matches_player(player, payload_track)
+        matches_active = Szeckbot._lavalink_event_matches_player(player, payload_track)
 
         if not matches_active:
             # Lavalink can emit TrackExceptionEvent right after TrackEndEvent cleared active_encoded.
@@ -300,7 +301,7 @@ class Szeckbot(commands.AutoShardedBot):
                 and ended_gen == gen
                 and getattr(player, "_lavalink_exception_gen", None) != gen
             ):
-                self._record_lavalink_exception(guild_id, player, gen, payload)
+                Szeckbot._record_lavalink_exception(self, guild_id, player, gen, payload)
                 return
             logger.debug(
                 "Ignoring unmatched Lavalink %s in guild %s (gen=%s active=%s event=%s)",
@@ -336,7 +337,7 @@ class Szeckbot(commands.AutoShardedBot):
             player._lavalink_ended_encoded = active_encoded or evt_encoded or None
             player._lavalink_ended_gen = gen
             player._lavalink_active_encoded = None
-            self._record_lavalink_exception(guild_id, player, gen, payload)
+            Szeckbot._record_lavalink_exception(self, guild_id, player, gen, payload)
             if not already_ended:
                 self.schedule_track_end(guild_id, gen, True)
         elif event_type == "TrackStuckEvent":

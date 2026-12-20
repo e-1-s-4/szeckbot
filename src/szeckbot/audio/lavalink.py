@@ -793,7 +793,7 @@ class LavalinkManager:
         now = time.monotonic()
         active: dict[str, int] = {}
         for key, until in list(self._provider_cooldown_until.items()):
-            remaining = int(round(until - now))
+            remaining = round(until - now)
             if remaining > 0:
                 active[key] = remaining
             else:
