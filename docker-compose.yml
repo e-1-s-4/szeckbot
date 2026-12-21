@@ -29,7 +29,7 @@ services:
   # Then set in .env:
   #   SZECKBOT_AUDIO_BACKEND=lavalink   (or auto for hybrid Lavalink + FFmpeg DSP)
   #   SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<your-LAVALINK_SERVER_PASSWORD>
-  # To enable remote YouTube cipher deciphering, uncomment `remoteCipher` in lavalink/application.yml.
+  # Remote YouTube cipher deciphering is enabled in lavalink/application.docker.yml (set YT_CIPHER_PASSWORD in .env).
   lavalink:
     profiles: ["lavalink"]
     image: ghcr.io/lavalink-devs/lavalink:4.3.0
@@ -38,9 +38,10 @@ services:
     environment:
       SERVER_PORT: 2333
       LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:-youshallnotpass}
+      YT_CIPHER_PASSWORD: ${YT_CIPHER_PASSWORD:-}
       _JAVA_OPTIONS: "-Xmx768M"
     volumes:
-      - ./lavalink/application.yml:/opt/Lavalink/application.yml:ro
+      - ./lavalink/application.docker.yml:/opt/Lavalink/application.yml:ro
       - lavalink_plugins:/opt/Lavalink/plugins
     depends_on:
       - yt-cipher
@@ -60,11 +61,15 @@ services:
 
   yt-cipher:
     profiles: ["lavalink"]
-    image: ghcr.io/kikkia/yt-cipher:master
+    # Explicit Deno runtime tag (no semver releases published upstream).
+    # For strict immutability in production, pin a digest via:
+    #   docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno
+    image: ghcr.io/kikkia/yt-cipher:deno
     container_name: szeckbot-yt-cipher
     restart: unless-stopped
     environment:
       OVERRIDE_SCRIPT_VARIANT: IAS
+      API_TOKEN: ${YT_CIPHER_PASSWORD:-}
     networks:
       - szeckbot_internal
     deploy:

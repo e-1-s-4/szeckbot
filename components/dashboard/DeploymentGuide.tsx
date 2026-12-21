@@ -34,24 +34,25 @@ export function DeploymentGuide() {
         <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
             <Cpu className="h-3.5 w-3.5" />
-            Extraction &amp; FFmpeg
+            FFmpeg &amp; Optional Lavalink
           </div>
           <p className="text-xs leading-relaxed text-zinc-400">
-            <code className="font-mono text-zinc-200">yt-dlp[default]</code> + Deno JS runtime
-            resolve streams without blocking the event loop, while managed FFmpeg subprocesses
-            enforce SSRF header sanitization and capture bounded stderr diagnostics.
+            <code className="font-mono text-zinc-200">yt-dlp[default]</code> + Deno power the
+            default FFmpeg pipeline (equal-power dual-deck crossfade &amp; proactive refresh),
+            with an opt-in Lavalink v4.3+ pool supporting draining, guild migration, and session
+            recovery.
           </p>
         </div>
 
         <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
             <TerminalSquare className="h-3.5 w-3.5" />
-            SQLite v5 Persistence
+            SQLite v6 Persistence
           </div>
           <p className="text-xs leading-relaxed text-zinc-400">
             WAL-mode <code className="font-mono text-zinc-200">aiosqlite</code> stores guild
-            policies, shared playlists with voting, queue snapshots, user sync offsets, and
-            play analytics across restarts (forward migrations v1–v5).
+            policies, shared playlists with voting, queue snapshots, playback position &amp; filter
+            sessions, sync offsets, and play analytics (forward migrations v1–v6).
           </p>
         </div>
       </div>
@@ -72,8 +73,15 @@ pip install -e ".[dev]"
 python -m szeckbot --check   # Preflight voice, FFmpeg, Deno & SQLite check
 python -m szeckbot           # Start Discord gateway & voice engine
 
-# Or deploy via Docker Compose (includes Deno, FFmpeg, SQLite volume)
-docker compose up -d --build`}
+# 3. Docker Compose (default bot only)
+docker compose up -d --build
+
+# 4. Docker Compose with optional Lavalink v4.3 + yt-cipher
+# Set LAVALINK_SERVER_PASSWORD, YT_CIPHER_PASSWORD, SZECKBOT_AUDIO_BACKEND=lavalink
+# (or auto), and SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<password>
+docker compose --profile lavalink up -d --build
+# Note: Compose mounts lavalink/application.docker.yml (remoteCipher enabled).
+# Use lavalink/application.yml for standalone host Lavalink without yt-cipher.`}
         </pre>
       </div>
     </div>

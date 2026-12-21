@@ -7,10 +7,18 @@
 2. Verify Deno `>= 2.3.0` is on `PATH` and reachable inside the container.
 3. Update `yt-dlp[default]` in a staging environment first, pin the working version in `pyproject.toml`, run `pytest` and a live `/play` smoke test, then roll out. Keep the previous wheel version recorded for instant rollback.
 
-## 2. Optional Lavalink v4.2+ Audio Node Down
-1. Check container status: `docker compose --profile lavalink ps` and health endpoint `http://127.0.0.1:2333/version` inside the Docker network.
-2. Confirm `LAVALINK_SERVER_PASSWORD` matches `SZECKBOT_LAVALINK_NODES`.
-3. To fail back immediately to the default in-process FFmpeg engine, set `SZECKBOT_AUDIO_BACKEND=ffmpeg` in `.env` and restart `szeckbot`.
+## 2. Optional Lavalink v4.3+ Audio Node Ops & Maintenance
+1. **Docker config separation:** Compose mounts `lavalink/application.docker.yml` (with `remoteCipher` pointing at `http://yt-cipher:8001` and `nonAllocatingFrameBuffer: true`). Use `lavalink/application.yml` only for standalone host Lavalink without `yt-cipher`.
+2. **Verify credentials & health:** Check `docker compose --profile lavalink ps` and confirm `LAVALINK_SERVER_PASSWORD` matches `SZECKBOT_LAVALINK_NODES` and `YT_CIPHER_PASSWORD` is set identically for both `lavalink` and `yt-cipher`.
+3. **Production image pinning:** `ghcr.io/kikkia/yt-cipher:deno` publishes runtime tags rather than semver tags. Pin its digest in `docker-compose.yml` for strict immutability:
+   `docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno`
+4. **Zero-downtime node maintenance (bot owner only):**
+   - **Drain:** Toggle **Drain** in the Telemetry panel or run `/lavalink drain node:<name> draining:true migrate:true`.
+   - **Migrate manually (if needed):** Click **Migrate** or run `/lavalink migrate node:<name>` to move pinned guilds onto healthy non-draining peers.
+   - **Restart / upgrade** the node container, then wait until it reports `READY`.
+   - **Reconnect / clear cooldowns:** Use **Reconnect** (`/lavalink reconnect node:<name>`) to reset backoff immediately, and **Clear Cooldown** (`/lavalink clearcooldown [provider]`) after fixing YouTube cipher/cookie issues.
+   - **Resume:** Click **Resume** or run `/lavalink drain node:<name> draining:false`.
+5. **Emergency fallback:** To fail back immediately to the default in-process FFmpeg engine, set `SZECKBOT_AUDIO_BACKEND=ffmpeg` in `.env` and restart `szeckbot`.
 
 ## 3. Token & Secret Rotation
 - **Discord Bot Token / Worker Tokens:** Rotate in Discord Developer Portal → update `DISCORD_TOKEN` / `SZECKBOT_WORKER_TOKENS` in `.env` → restart `szeckbot`.

@@ -1,7 +1,68 @@
 "use client";
 
-import React from "react";
-import { Activity, Database, Lock, RefreshCw, Server, ShieldCheck } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowRightLeft,
+  Database,
+  Lock,
+  PauseCircle,
+  PlayCircle,
+  Radio,
+  RefreshCw,
+  RotateCw,
+  Server,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+import { apiRequest, type ApiClientOptions, type PlayerStatePayload } from "@/lib/bot-api";
+
+interface LavalinkNodeSnapshot {
+  name: string;
+  uri: string;
+  connected: boolean;
+  draining?: boolean;
+  resumed: boolean;
+  version: string | null;
+  pingMs: number | null;
+  players: number;
+  playingPlayers: number;
+  assignedGuilds?: number;
+  cpuCores?: number;
+  systemLoad?: number;
+  lavalinkLoad?: number;
+  memoryUsedMb?: number;
+  framesSent?: number;
+  framesNulled?: number;
+  framesDeficit?: number;
+  plugins?: string[];
+  pluginFeatures?: {
+    sponsorblock?: boolean;
+    lavasrc?: boolean;
+  };
+  lastError?: string | null;
+}
+
+interface LavalinkStatusPayload {
+  audioBackend?: string;
+  canManage?: boolean;
+  configured: boolean;
+  available: boolean;
+  healthy: boolean;
+  detail: string;
+  nodeCount: number;
+  healthyNodes: number;
+  failoverEvents: number;
+  providerCooldowns?: Record<string, number>;
+  nodes: LavalinkNodeSnapshot[];
+  migration?: {
+    migrated: number;
+    skipped: number;
+    failed: number;
+    targets: string[];
+  };
+  cleared?: string[];
+}
 
 export interface StatusPayload {
   appVersion: string;
@@ -55,6 +116,9 @@ interface TelemetryPanelProps {
   onRefresh: () => void;
   onLogin?: () => void;
   oauthConfigured?: boolean;
+  authenticated?: boolean;
+  apiOpts?: ApiClientOptions;
+  playerState?: PlayerStatePayload | null;
 }
 
 export function TelemetryPanel({
@@ -63,8 +127,102 @@ export function TelemetryPanel({
   onRefresh,
   onLogin,
   oauthConfigured,
+  authenticated = false,
+  apiOpts,
+  playerState = null,
 }: TelemetryPanelProps) {
   const restricted = Boolean(status?.restricted);
+  const [lavalinkStatus, setLavalinkStatus] = useState<LavalinkStatusPayload | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [opsNotice, setOpsNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const loadLavalink = useCallback(async () => {
+    if (!authenticated || !apiOpts) {
+      return;
+    }
+    try {
+      const data = await apiRequest<LavalinkStatusPayload>(
+        "/lavalink",
+        { method: "GET" },
+        apiOpts,
+      );
+      setLavalinkStatus(data);
+    } catch {
+      // keep previous snapshot on transient failure
+    }
+  }, [authenticated, apiOpts]);
+
+  useEffect(() => {
+    if (!authenticated || !apiOpts) {
+      return;
+    }
+    let active = true;
+    const fetchOnce = () => {
+      apiRequest<LavalinkStatusPayload>("/lavalink", { method: "GET" }, apiOpts)
+        .then((data) => {
+          if (active) {
+            setLavalinkStatus(data);
+          }
+        })
+        .catch(() => {
+          // keep previous snapshot on transient failure
+        });
+    };
+    fetchOnce();
+    if (!autoRefresh) {
+      return () => {
+        active = false;
+      };
+    }
+    const id = window.setInterval(fetchOnce, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [authenticated, apiOpts, autoRefresh]);
+
+  const runLavalinkAction = useCallback(
+    async (
+      actionKey: string,
+      path: string,
+      body: Record<string, unknown>,
+      describeSuccess: (res: LavalinkStatusPayload) => string,
+    ) => {
+      if (!authenticated || !apiOpts) {
+        return;
+      }
+      setBusyAction(actionKey);
+      setOpsNotice(null);
+      try {
+        const res = await apiRequest<LavalinkStatusPayload>(
+          path,
+          { method: "POST", body: JSON.stringify(body) },
+          apiOpts,
+        );
+        setLavalinkStatus(res);
+        setOpsNotice({ kind: "ok", text: describeSuccess(res) });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Lavalink action failed.";
+        setOpsNotice({ kind: "error", text: msg });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [authenticated, apiOpts],
+  );
+
+  const handleRefresh = () => {
+    onRefresh();
+    if (authenticated && apiOpts) {
+      void loadLavalink();
+    }
+  };
+
+  const bufferHealth = playerState?.bufferHealth ?? null;
+  const audioLevel = playerState?.audioLevel ?? null;
+  const cooldownEntries = Object.entries(lavalinkStatus?.providerCooldowns ?? {});
+  const canManageLavalink = Boolean(lavalinkStatus?.canManage);
 
   return (
     <div className="space-y-6">
@@ -75,18 +233,33 @@ export function TelemetryPanel({
             Runtime &amp; SQLite Telemetry
           </h2>
           <p className="text-sm text-slate-400">
-            Read-only inspection of host audio binaries, bot heartbeat, and SQLite persistence state.
+            Inspect host audio binaries, bot heartbeat, SQLite state, and live Lavalink node health.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading}
-          className="inline-flex min-h-[40px] items-center gap-2 self-start rounded-md border border-white/10 bg-[#121722] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50 cursor-pointer"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh Probe
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {authenticated && (
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium cursor-pointer transition-colors ${
+                autoRefresh
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                  : "border-white/10 bg-[#121722] text-slate-400 hover:bg-white/10"
+              }`}
+            >
+              Auto-sync 10s: {autoRefresh ? "ON" : "OFF"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={loading}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-md border border-white/10 bg-[#121722] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh Probe
+          </button>
+        </div>
       </div>
 
       {restricted && (
@@ -216,6 +389,273 @@ export function TelemetryPanel({
               </div>
             </div>
           </div>
+
+          {authenticated && (bufferHealth || lavalinkStatus) && (
+            <div className="rounded-lg border border-white/10 bg-[#121722] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-slate-400">
+                  <Radio className="h-3.5 w-3.5 text-indigo-400" />
+                  Live Audio &amp; Lavalink Health
+                </div>
+                {lavalinkStatus && (
+                  <span
+                    className={`font-mono text-xs tabular-nums ${
+                      lavalinkStatus.healthy
+                        ? "text-emerald-400"
+                        : lavalinkStatus.configured
+                          ? "text-amber-400"
+                          : "text-slate-400"
+                    }`}
+                  >
+                    {lavalinkStatus.healthyNodes}/{lavalinkStatus.nodeCount} nodes ready ·{" "}
+                    {lavalinkStatus.failoverEvents} failovers
+                  </span>
+                )}
+              </div>
+
+              {bufferHealth && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                  {[
+                    ["Backend", (playerState?.activeBackend ?? "ffmpeg").toUpperCase()],
+                    ["Buffer Cushion", `${bufferHealth.bufferFrames * 20} ms`],
+                    ["Underruns", String(bufferHealth.underruns)],
+                    ["PCM Frames", String(bufferHealth.pcmFrames)],
+                    [
+                      "Level (RMS/Pk)",
+                      audioLevel
+                        ? `${Math.round(audioLevel.rms * 100)}% / ${Math.round(audioLevel.peak * 100)}%`
+                        : "—",
+                    ],
+                  ].map(([label, val]) => (
+                    <div
+                      key={String(label)}
+                      className="rounded-md border border-white/5 bg-[#0D111A] p-3"
+                    >
+                      <div className="text-[11px] uppercase tracking-wider text-slate-500">
+                        {label}
+                      </div>
+                      <div className="mt-1 font-mono text-sm font-semibold text-slate-100 tabular-nums">
+                        {val}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {opsNotice && (
+                <div
+                  className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+                    opsNotice.kind === "ok"
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                      : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                  }`}
+                >
+                  <span>{opsNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setOpsNotice(null)}
+                    className="shrink-0 text-current/70 hover:text-current cursor-pointer"
+                    aria-label="Dismiss notice"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {cooldownEntries.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  <div>
+                    Native Lavalink source cooldown active:{" "}
+                    <span className="font-mono">
+                      {cooldownEntries.map(([k, secs]) => `${k} (${secs}s)`).join(", ")}
+                    </span>
+                  </div>
+                  {canManageLavalink && (
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() =>
+                        void runLavalinkAction(
+                          "clear-cooldowns",
+                          "/lavalink/cooldowns/clear",
+                          {},
+                          (res) =>
+                            res.cleared && res.cleared.length > 0
+                              ? `Cleared cooldown(s): ${res.cleared.join(", ")}.`
+                              : "No active provider cooldowns remained.",
+                        )
+                      }
+                      className="inline-flex items-center gap-1 rounded border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-50 cursor-pointer"
+                    >
+                      Clear Cooldowns
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {lavalinkStatus && lavalinkStatus.nodes.length > 0 && (
+                <div className="space-y-3">
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {lavalinkStatus.nodes.map((node) => {
+                      const assigned = node.assignedGuilds ?? 0;
+                      const otherReady = lavalinkStatus.nodes.some(
+                        (peer) => peer.name !== node.name && peer.connected,
+                      );
+                      const isDraining = Boolean(node.draining);
+                      const encodedName = encodeURIComponent(node.name);
+                      const drainBusy = busyAction === `drain:${node.name}`;
+                      const migrateBusy = busyAction === `migrate:${node.name}`;
+                      const reconnectBusy = busyAction === `reconnect:${node.name}`;
+
+                      return (
+                        <div
+                          key={node.name}
+                          className="rounded-md border border-white/5 bg-[#0D111A] p-3 space-y-2.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono font-semibold text-slate-100 truncate">
+                              {node.name}
+                            </span>
+                            <span
+                              className={`font-mono text-[11px] ${
+                                !node.connected
+                                  ? "text-rose-400"
+                                  : isDraining
+                                    ? "text-amber-400"
+                                    : "text-emerald-400"
+                              }`}
+                            >
+                              {!node.connected ? "OFFLINE" : isDraining ? "DRAINING" : "READY"}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                            <span>Ping: {node.pingMs != null ? `${node.pingMs} ms` : "—"}</span>
+                            <span>
+                              Players: {node.playingPlayers}/{node.players}
+                            </span>
+                            <span>Pinned Guilds: {assigned}</span>
+                            <span>
+                              Deficit / Nulled: {node.framesDeficit ?? 0}/{node.framesNulled ?? 0}
+                            </span>
+                            <span>
+                              CPU:{" "}
+                              {node.lavalinkLoad != null
+                                ? `${(node.lavalinkLoad * 100).toFixed(1)}%`
+                                : "—"}
+                            </span>
+                            <span>
+                              RAM: {node.memoryUsedMb != null ? `${node.memoryUsedMb} MB` : "—"}
+                            </span>
+                          </div>
+                          {(node.pluginFeatures?.sponsorblock || node.pluginFeatures?.lavasrc) && (
+                            <div className="font-mono text-[10px] text-indigo-300">
+                              Plugins:{" "}
+                              {[
+                                node.pluginFeatures.sponsorblock ? "SponsorBlock" : null,
+                                node.pluginFeatures.lavasrc ? "LavaSrc" : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          )}
+                          {node.lastError && !node.connected && (
+                            <p className="font-mono text-[10px] text-rose-300 truncate">
+                              {node.lastError}
+                            </p>
+                          )}
+
+                          {canManageLavalink && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/5">
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() =>
+                                  void runLavalinkAction(
+                                    `drain:${node.name}`,
+                                    `/lavalink/nodes/${encodedName}/drain`,
+                                    { draining: !isDraining },
+                                    () =>
+                                      !isDraining
+                                        ? `Node ${node.name} marked DRAINING.`
+                                        : `Node ${node.name} resumed accepting new guilds.`,
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${
+                                  isDraining
+                                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                                    : "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                                }`}
+                              >
+                                {isDraining ? (
+                                  <PlayCircle className="h-3 w-3" />
+                                ) : (
+                                  <PauseCircle className="h-3 w-3" />
+                                )}
+                                {drainBusy ? "Working…" : isDraining ? "Resume" : "Drain"}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busyAction !== null || assigned === 0 || !otherReady}
+                                title={
+                                  assigned === 0
+                                    ? "No guilds pinned to this node"
+                                    : !otherReady
+                                      ? "Need another connected node to migrate onto"
+                                      : "Move pinned guilds onto healthy peers"
+                                }
+                                onClick={() =>
+                                  void runLavalinkAction(
+                                    `migrate:${node.name}`,
+                                    `/lavalink/nodes/${encodedName}/migrate`,
+                                    {},
+                                    (res) => {
+                                      const m = res.migration;
+                                      if (!m) return `Migration completed for ${node.name}.`;
+                                      return `Migrated ${m.migrated} guild(s) from ${node.name}${m.targets.length ? ` to ${m.targets.join(", ")}` : ""}${m.skipped ? ` (${m.skipped} skipped)` : ""}${m.failed ? ` (${m.failed} failed)` : ""}.`;
+                                    },
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-indigo-500/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/20 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                <ArrowRightLeft className="h-3 w-3" />
+                                {migrateBusy ? "Moving…" : "Migrate"}
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() =>
+                                  void runLavalinkAction(
+                                    `reconnect:${node.name}`,
+                                    `/lavalink/nodes/${encodedName}/reconnect`,
+                                    {},
+                                    () => `Reconnect triggered for ${node.name}.`,
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10 cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCw
+                                  className={`h-3 w-3 ${reconnectBusy ? "animate-spin" : ""}`}
+                                />
+                                {reconnectBusy ? "Reconnecting…" : "Reconnect"}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {!canManageLavalink && (
+                    <p className="text-[11px] text-slate-500">
+                      Read-only view — node drain, migration, and reconnect require the bot
+                      application owner.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="rounded-lg border border-white/10 bg-[#121722] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

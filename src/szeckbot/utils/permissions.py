@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,47 @@ def is_dj_or_admin(member: discord.Member, settings: GuildSettings) -> bool:
         return True
     if settings.dj_role_id is not None:
         return any(role.id == settings.dj_role_id for role in member.roles)
+    return False
+
+
+async def is_bot_owner_async(bot: Any, user_id: int) -> bool:
+    """Return True if user_id owns the bot application (single owner or team member)."""
+    uid = int(user_id)
+    if uid <= 0:
+        return False
+
+    owner_id = getattr(bot, "owner_id", None)
+    if isinstance(owner_id, int) and owner_id == uid:
+        return True
+
+    owner_ids = getattr(bot, "owner_ids", None)
+    if owner_ids is not None and uid in owner_ids:
+        return True
+
+    if owner_id is not None or (owner_ids is not None and len(owner_ids) > 0):
+        return False
+
+    # Lazy fallback for fresh boots before discord.py populates owner_id/owner_ids.
+    app_info_fn = getattr(bot, "application_info", None)
+    if callable(app_info_fn):
+        try:
+            app_info = await app_info_fn()
+        except Exception:
+            return False
+        team = getattr(app_info, "team", None)
+        if team is not None:
+            members = getattr(team, "members", None) or ()
+            team_ids = {int(m.id) for m in members if getattr(m, "id", None) is not None}
+            if team_ids:
+                with contextlib.suppress(Exception):
+                    bot.owner_ids = team_ids
+                return uid in team_ids
+        owner = getattr(app_info, "owner", None)
+        raw_oid = getattr(owner, "id", None)
+        if isinstance(raw_oid, int):
+            with contextlib.suppress(Exception):
+                bot.owner_id = raw_oid
+            return raw_oid == uid
     return False
 
 

@@ -74,10 +74,11 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Open interactive Now-Playing panel, inspect listening session summary, or launch the Discord Activity.",
   },
   {
-    command: "/lavalink status | nodes",
+    command: "/lavalink status | nodes | drain | migrate | reconnect | clearcooldown",
     category: "Settings & Diagnostics",
-    permission: "Everyone",
-    description: "Inspect configured audio backend, Lavalink v4.2+ pool health, node latency, CPU/RAM load, and loaded plugins.",
+    permission: "Manage Server",
+    description:
+      "Inspect audio backend and Lavalink v4.2+ node health, latency, CPU/RAM, and plugins; bot owner can drain, migrate, reconnect nodes, or clear source cooldowns.",
   },
   {
     command: "/chapters / /sleeptimer",

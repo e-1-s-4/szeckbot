@@ -308,3 +308,163 @@ async def test_ws_hub_bucket_indexing_and_monotonic_seq() -> None:
     # Remove from bucket cleans up cleanly.
     hub._move_sub_bucket(sub, (200, 0), None)
     assert hub._guild_buckets == {}
+
+
+async def test_lavalink_position_respects_timescale_speed() -> None:
+    from szeckbot.audio.lavalink import LavalinkManager
+
+    mgr = LavalinkManager(["http://127.0.0.1:2333:pass@word"])
+    assert mgr.specs[0].password == "pass@word"
+
+    st = mgr._state(77)
+    st.encoded_track = "ENC_NC"
+    st.position_ms = 10_000
+    st.updated_at = time.monotonic() - 4.0
+    st.paused = False
+    st.filters = {"timescale": {"speed": 1.25, "pitch": 1.25, "rate": 1.0}}
+
+    pos = mgr.position_seconds(77)
+    # 10s + 4s * 1.25 = 15s
+    assert pos == pytest.approx(15.0, abs=0.2)
+
+
+async def test_lavalink_stale_track_end_does_not_clear_new_track() -> None:
+    from szeckbot.audio.lavalink import LavalinkManager
+
+    mgr = LavalinkManager(["http://127.0.0.1:2333:secret"])
+    st = mgr._state(55)
+    st.encoded_track = "ENC_NEW"
+    st.position_ms = 5000
+
+    await mgr._dispatch_event(
+        "TrackEndEvent",
+        55,
+        {"reason": "finished", "track": {"encoded": "ENC_OLD", "info": {"uri": "https://old"}}},
+    )
+    assert st.encoded_track == "ENC_NEW"
+    assert st.position_ms == 5000
+
+    await mgr._dispatch_event(
+        "TrackEndEvent",
+        55,
+        {"reason": "finished", "track": {"encoded": "ENC_NEW", "info": {"uri": "https://new"}}},
+    )
+    assert st.encoded_track is None
+    assert st.position_ms == 0
+
+
+async def test_lavalink_failover_preserves_identifier_stream() -> None:
+    from szeckbot.audio.lavalink import LavalinkManager
+
+    mgr = LavalinkManager(["http://n1:2333:pw1", "http://n2:2333:pw2"])
+    dead = MagicMock()
+    dead.name = "lavalink-1"
+    dead.is_ready = False
+    backup = MagicMock()
+    backup.name = "lavalink-2"
+    backup.is_ready = True
+    backup.stats.load_penalty.return_value = 0.0
+    backup.stats.playing_players = 0
+    backup.update_player = AsyncMock(return_value={})
+    mgr.nodes = [dead, backup]
+    mgr._guild_nodes[88] = dead
+
+    st = mgr._state(88)
+    st.voice_token = "tok"
+    st.voice_endpoint = "ep.discord.media:443"
+    st.voice_session_id = "sid"
+    st.channel_id = 123456
+    st.encoded_track = None
+    st.identifier = "https://stream.example.com/live.opus"
+    st.position_ms = 2000
+    st.updated_at = time.monotonic()
+
+    await mgr._handle_node_disconnect(dead)
+    backup.update_player.assert_awaited_once()
+    kwargs = backup.update_player.await_args.kwargs
+    assert kwargs["identifier"] == "https://stream.example.com/live.opus"
+    assert kwargs["encoded_track"] is None
+
+
+def test_crossfade_audio_source_blends_cleans_up_and_passes_through() -> None:
+    from szeckbot.audio.crossfade import CrossfadeAudioSource
+
+    frame_out = struct.pack("<h", 20000) * (discord.opus.Encoder.FRAME_SIZE // 2)
+    frame_in = struct.pack("<h", 10000) * (discord.opus.Encoder.FRAME_SIZE // 2)
+    out_cleaned = False
+
+    class _Deck(discord.AudioSource):
+        def __init__(self, payload: bytes, mark_cleanup: bool = False) -> None:
+            self._payload = payload
+            self._mark_cleanup = mark_cleanup
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def cleanup(self) -> None:
+            nonlocal out_cleaned
+            if self._mark_cleanup:
+                out_cleaned = True
+
+    mixed = CrossfadeAudioSource(
+        _Deck(frame_out, mark_cleanup=True),
+        _Deck(frame_in),
+        crossfade_seconds=0.1,  # 5 frames
+    )
+    assert mixed.is_crossfading is True
+    first = mixed.read()
+    assert len(first) == discord.opus.Encoder.FRAME_SIZE
+    first_sample = struct.unpack("<h", first[:2])[0]
+    assert first_sample > 10000
+
+    for _ in range(4):
+        mixed.read()
+    # Outgoing deck released right as crossfade finishes.
+    assert out_cleaned is True
+    assert mixed.is_crossfading is False
+    # Post-fade reads pass straight through from incoming deck.
+    assert mixed.read() is frame_in
+
+
+def test_lavalink_draining_and_plugin_features() -> None:
+    from pathlib import Path
+
+    from szeckbot.audio.lavalink import LavalinkManager
+
+    mgr = LavalinkManager(["http://n1:2333:pw1", "http://n2:2333:pw2"])
+    n1 = MagicMock()
+    n1.name = "lavalink-1"
+    n1.is_ready = True
+    n1.draining = False
+    n1.stats.load_penalty.return_value = 0.0
+    n1.stats.playing_players = 0
+    n2 = MagicMock()
+    n2.name = "lavalink-2"
+    n2.is_ready = True
+    n2.draining = False
+    n2.stats.load_penalty.return_value = 10.0
+    n2.stats.playing_players = 5
+    mgr.nodes = [n1, n2]
+
+    assert mgr.best_node() is n1
+    assert mgr.set_draining("lavalink-1", True) is True
+    assert mgr.best_node() is n2
+    # Falls back to draining node if it's the only ready one left.
+    n2.is_ready = False
+    assert mgr.best_node() is n1
+
+    from szeckbot.audio.backend import LavalinkNodeSpec
+    from szeckbot.audio.lavalink import LavalinkNode
+
+    node = LavalinkNode(LavalinkNodeSpec(uri="http://127.0.0.1:2333", password="pw"), user_id=1)
+    node.plugins = ("youtube-plugin", "sponsorblock-plugin", "lavasrc-plugin")
+    feats = node.plugin_features()
+    assert feats == {"sponsorblock": True, "lavasrc": True}
+    assert node.snapshot()["draining"] is False
+
+    docker_yml = (
+        Path(__file__).resolve().parents[1] / "lavalink" / "application.docker.yml"
+    ).read_text(encoding="utf-8")
+    assert "http://yt-cipher:8001" in docker_yml
+    assert "nonAllocatingFrameBuffer: true" in docker_yml
+    assert "dev.lavalink.youtube:youtube-plugin:1.18.2" in docker_yml

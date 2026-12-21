@@ -24,6 +24,7 @@ from szeckbot.diagnostics import run_preflight
 from szeckbot.ui.embeds import error_embed, info_embed
 from szeckbot.ui.views import HelpView
 from szeckbot.utils.formatting import format_duration
+from szeckbot.utils.permissions import is_bot_owner_async
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
@@ -342,11 +343,50 @@ class StatsCog(
 class LavalinkCog(
     commands.GroupCog,
     name="lavalink",
-    description="Inspect Lavalink v4.2+ node pool status and health",
+    description="Inspect and manage Lavalink v4.2+ node pool status and health",
 ):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
         super().__init__()
+
+    async def _require_owner(self, interaction: discord.Interaction) -> bool:
+        if await is_bot_owner_async(self.bot, interaction.user.id):
+            return True
+        await interaction.response.send_message(
+            embed=error_embed(
+                "Owner Only",
+                "Only the bot application owner can control Lavalink nodes.",
+            ),
+            ephemeral=True,
+        )
+        return False
+
+    async def _node_name_autocomplete(
+        self, _interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not getattr(ll, "nodes", None):
+            return []
+        needle = current.strip().lower()
+        return [
+            app_commands.Choice(name=n.name, value=n.name)
+            for n in ll.nodes
+            if not needle or needle in n.name.lower()
+        ][:25]
+
+    async def _cooldown_provider_autocomplete(
+        self, _interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None:
+            return []
+        cooldowns = ll.provider_cooldowns()
+        needle = current.strip().lower()
+        return [
+            app_commands.Choice(name=f"{k} ({secs}s)", value=k)
+            for k, secs in cooldowns.items()
+            if not needle or needle in k.lower()
+        ][:25]
 
     @app_commands.command(
         name="status", description="Show active audio backend and Lavalink pool summary"
@@ -373,13 +413,19 @@ class LavalinkCog(
 
         h = ll.health()
         st = ll.stats()
+        draining_count = sum(1 for n in getattr(ll, "nodes", ()) if getattr(n, "draining", False))
+        cooldowns = ll.provider_cooldowns()
+        cd_text = (
+            ", ".join(f"`{k}` ({secs}s)" for k, secs in cooldowns.items()) if cooldowns else "none"
+        )
         embed = info_embed(
             "Lavalink Pool Status",
             (
                 f"**Configured Mode:** `{backend_mode}`\n"
                 f"**Active Backend Here:** `{active_here}`\n"
                 f"**Pool Health:** {'Healthy' if h.healthy else 'Degraded'} — {h.detail}\n"
-                f"**Playing Players:** `{st.active_players}` | **Failovers:** `{st.failover_events}`\n"
+                f"**Draining Nodes:** `{draining_count}` | **Failovers:** `{st.failover_events}`\n"
+                f"**Playing Players:** `{st.active_players}` | **Cooldowns:** {cd_text}\n"
                 f"**Avg CPU Load:** `{f'{st.cpu_load * 100:.1f}%' if st.cpu_load is not None else 'n/a'}` | "
                 f"**Total RAM Used:** `{f'{st.memory_mb:.1f} MiB' if st.memory_mb is not None else 'n/a'}`"
             ),
@@ -400,20 +446,167 @@ class LavalinkCog(
         snap = ll.snapshot()
         lines: list[str] = []
         for node in snap.get("nodes", []):
-            state = "ONLINE" if node.get("connected") else "OFFLINE"
+            if not node.get("connected"):
+                state = "OFFLINE"
+            elif node.get("draining"):
+                state = "DRAINING"
+            else:
+                state = "READY"
             ver = node.get("version") or "unknown"
             ping = f"{node['pingMs']}ms" if node.get("pingMs") is not None else "n/a"
             plugins = ", ".join(node.get("plugins") or []) or "none"
+            assigned = node.get("assignedGuilds", 0)
             lines.append(
                 f"**[{state}] {node.get('name')}** (`{node.get('uri')}`)\n"
                 f"Version: `{ver}` | Ping: `{ping}` | Players: `{node.get('playingPlayers', 0)}/{node.get('players', 0)}` "
-                f"| Penalty: `{node.get('penalty', 0)}`\n"
+                f"| Pinned Guilds: `{assigned}` | Penalty: `{node.get('penalty', 0)}`\n"
                 f"CPU: `{node.get('lavalinkLoad', 0) * 100:.1f}%` | RAM: `{node.get('memoryUsedMb', 0)} MiB` | Plugins: `{plugins}`"
             )
             if node.get("lastError"):
                 lines.append(f"Last Error: `{str(node['lastError'])[:140]}`")
         await interaction.response.send_message(
             embed=info_embed("Lavalink Nodes", "\n\n".join(lines) or "No nodes."),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="drain",
+        description="Toggle draining mode on a Lavalink node (bot owner only)",
+    )
+    @app_commands.describe(
+        node="Target Lavalink node name",
+        draining="True to drain new guilds away, False to resume accepting guilds",
+        migrate="Also migrate currently pinned guilds to healthy peers",
+    )
+    @app_commands.autocomplete(node=_node_name_autocomplete)
+    async def drain_cmd(
+        self,
+        interaction: discord.Interaction,
+        node: str,
+        draining: bool = True,
+        migrate: bool = False,
+    ) -> None:
+        if not await self._require_owner(interaction):
+            return
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            await interaction.response.send_message(
+                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                ephemeral=True,
+            )
+            return
+        if not ll.set_draining(node, draining=draining):
+            await interaction.response.send_message(
+                embed=error_embed("Node Not Found", f"Unknown Lavalink node `{node}`."),
+                ephemeral=True,
+            )
+            return
+        details = [f"**Node `{node}`:** {'`DRAINING`' if draining else '`READY`'}"]
+        if draining and migrate:
+            result = await ll.migrate_node_guilds(node, mark_draining=True)
+            targets = ", ".join(result["targets"]) or "none"
+            details.append(
+                f"**Migration:** `{result['migrated']}` moved, `{result['skipped']}` skipped, "
+                f"`{result['failed']}` failed (targets: `{targets}`)"
+            )
+        await interaction.response.send_message(
+            embed=info_embed("Lavalink Node Updated", "\n".join(details)),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="migrate",
+        description="Move pinned guilds off a Lavalink node onto healthy peers (bot owner only)",
+    )
+    @app_commands.describe(node="Source Lavalink node name")
+    @app_commands.autocomplete(node=_node_name_autocomplete)
+    async def migrate_cmd(self, interaction: discord.Interaction, node: str) -> None:
+        if not await self._require_owner(interaction):
+            return
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            await interaction.response.send_message(
+                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                ephemeral=True,
+            )
+            return
+        result = await ll.migrate_node_guilds(node, mark_draining=False)
+        if result.get("error") == "node_not_found":
+            await interaction.response.send_message(
+                embed=error_embed("Node Not Found", f"Unknown Lavalink node `{node}`."),
+                ephemeral=True,
+            )
+            return
+        targets = ", ".join(result["targets"]) or "none"
+        msg = (
+            f"**Source:** `{result['node']}`\n"
+            f"**Migrated:** `{result['migrated']}` | **Skipped:** `{result['skipped']}` | "
+            f"**Failed:** `{result['failed']}`\n"
+            f"**Targets:** `{targets}`"
+        )
+        embed = (
+            info_embed("Lavalink Migration Complete", msg)
+            if result["ok"]
+            else error_embed("Lavalink Migration Partial", msg)
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @app_commands.command(
+        name="reconnect",
+        description="Force an immediate WebSocket reconnect for a Lavalink node (bot owner only)",
+    )
+    @app_commands.describe(node="Target Lavalink node name")
+    @app_commands.autocomplete(node=_node_name_autocomplete)
+    async def reconnect_cmd(self, interaction: discord.Interaction, node: str) -> None:
+        if not await self._require_owner(interaction):
+            return
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            await interaction.response.send_message(
+                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                ephemeral=True,
+            )
+            return
+        if not await ll.reconnect_node(node):
+            await interaction.response.send_message(
+                embed=error_embed("Node Not Found", f"Unknown Lavalink node `{node}`."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=info_embed(
+                "Lavalink Reconnect Triggered",
+                f"Backoff reset and WebSocket reconnect initiated for `{node}`.",
+            ),
+            ephemeral=True,
+        )
+
+    @app_commands.command(
+        name="clearcooldown",
+        description="Clear native Lavalink source cooldown(s) (bot owner only)",
+    )
+    @app_commands.describe(provider="Optional provider key (leave blank to clear all)")
+    @app_commands.autocomplete(provider=_cooldown_provider_autocomplete)
+    async def clearcooldown_cmd(
+        self, interaction: discord.Interaction, provider: str | None = None
+    ) -> None:
+        if not await self._require_owner(interaction):
+            return
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            await interaction.response.send_message(
+                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                ephemeral=True,
+            )
+            return
+        cleared = ll.clear_provider_cooldown(provider)
+        summary = (
+            f"Cleared cooldown(s): {', '.join(f'`{k}`' for k in cleared)}"
+            if cleared
+            else "No matching active provider cooldowns."
+        )
+        await interaction.response.send_message(
+            embed=info_embed("Lavalink Cooldowns", summary),
             ephemeral=True,
         )
 

@@ -44,6 +44,7 @@ from szeckbot.security.ssrf import (
 from szeckbot.utils.permissions import (
     can_control_track,
     compute_vote_skip_threshold,
+    is_bot_owner_async,
     is_dj_or_admin,
 )
 from szeckbot.web.auth import (
@@ -228,6 +229,10 @@ class ApiRouter:
         app.router.add_get("/api/sources", self.sources_list)
         app.router.add_get("/api/radio/stations", self.radio_stations_list)
         app.router.add_get("/api/lavalink", self.lavalink_status)
+        app.router.add_post("/api/lavalink/nodes/{node_name}/drain", self.lavalink_drain)
+        app.router.add_post("/api/lavalink/nodes/{node_name}/migrate", self.lavalink_migrate)
+        app.router.add_post("/api/lavalink/nodes/{node_name}/reconnect", self.lavalink_reconnect)
+        app.router.add_post("/api/lavalink/cooldowns/clear", self.lavalink_clear_cooldowns)
         app.router.add_get("/api/guilds/{guild_id}/settings", self.settings_get)
         app.router.add_patch("/api/guilds/{guild_id}/settings", self.settings_patch)
         app.router.add_post("/api/guilds/{guild_id}/dj", self.guild_dj)
@@ -236,25 +241,127 @@ class ApiRouter:
         _ = self._require_session(request)
         return web.json_response({"sources": self.bot.provider_registry.health_snapshot()})
 
-    async def lavalink_status(self, request: web.Request) -> web.Response:
-        _ = self._require_session(request)
-        ll = getattr(self.bot, "lavalink", None)
-        if ll is None:
-            return web.json_response(
-                {
-                    "audioBackend": self.bot.config.audio_backend,
-                    "configured": False,
-                    "available": False,
-                    "healthy": False,
-                    "detail": "Lavalink manager not initialized.",
-                    "nodeCount": 0,
-                    "healthyNodes": 0,
-                    "failoverEvents": 0,
-                    "nodes": [],
-                }
+    async def _require_bot_owner(self, sess: WebSession) -> None:
+        if not await is_bot_owner_async(self.bot, sess.user_id):
+            raise web.HTTPForbidden(
+                text=json.dumps(
+                    {"error": "Bot application owner permission required for Lavalink controls."}
+                ),
+                content_type="application/json",
             )
-        payload = ll.snapshot()
+
+    def _parse_node_name(self, request: web.Request) -> str:
+        node_name = (request.match_info.get("node_name") or "").strip()
+        if not node_name or len(node_name) > 128 or "\0" in node_name:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": "Invalid Lavalink node name."}),
+                content_type="application/json",
+            )
+        return node_name
+
+    def _lavalink_payload(self, ll: Any, *, can_manage: bool) -> dict[str, Any]:
+        if ll is None:
+            return {
+                "audioBackend": self.bot.config.audio_backend,
+                "canManage": can_manage,
+                "configured": False,
+                "available": False,
+                "healthy": False,
+                "detail": "Lavalink manager not initialized.",
+                "nodeCount": 0,
+                "healthyNodes": 0,
+                "failoverEvents": 0,
+                "providerCooldowns": {},
+                "nodes": [],
+            }
+        payload = dict(ll.snapshot())
         payload["audioBackend"] = self.bot.config.audio_backend
+        payload["canManage"] = can_manage
+        return payload
+
+    async def lavalink_status(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        ll = getattr(self.bot, "lavalink", None)
+        can_manage = await is_bot_owner_async(self.bot, sess.user_id)
+        return web.json_response(self._lavalink_payload(ll, can_manage=can_manage))
+
+    async def lavalink_drain(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        await self._require_bot_owner(sess)
+        node_name = self._parse_node_name(request)
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            return web.json_response({"error": "Lavalink is not configured."}, status=404)
+        body = await _json_body(request) if request.can_read_body else {}
+        raw_draining = body.get("draining", True)
+        if not isinstance(raw_draining, bool):
+            return web.json_response({"error": "'draining' must be a boolean."}, status=400)
+        raw_migrate = body.get("migrate", False)
+        if not isinstance(raw_migrate, bool):
+            return web.json_response({"error": "'migrate' must be a boolean."}, status=400)
+        if not ll.set_draining(node_name, draining=raw_draining):
+            return web.json_response({"error": f"Unknown Lavalink node: {node_name}"}, status=404)
+        migration: dict[str, Any] | None = None
+        if raw_draining and raw_migrate:
+            migration = await ll.migrate_node_guilds(node_name, mark_draining=True)
+        payload = self._lavalink_payload(ll, can_manage=True)
+        payload["ok"] = True
+        payload["node"] = node_name
+        payload["draining"] = raw_draining
+        if migration is not None:
+            payload["migration"] = migration
+        return web.json_response(payload)
+
+    async def lavalink_migrate(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        await self._require_bot_owner(sess)
+        node_name = self._parse_node_name(request)
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            return web.json_response({"error": "Lavalink is not configured."}, status=404)
+        result = await ll.migrate_node_guilds(node_name, mark_draining=False)
+        if result.get("error") == "node_not_found":
+            return web.json_response({"error": f"Unknown Lavalink node: {node_name}"}, status=404)
+        status_code = 200 if result.get("migrated", 0) > 0 or result.get("skipped", 0) == 0 else 409
+        payload = self._lavalink_payload(ll, can_manage=True)
+        payload["ok"] = bool(result.get("ok"))
+        payload["migration"] = result
+        return web.json_response(payload, status=status_code)
+
+    async def lavalink_reconnect(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        await self._require_bot_owner(sess)
+        node_name = self._parse_node_name(request)
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            return web.json_response({"error": "Lavalink is not configured."}, status=404)
+        ok = await ll.reconnect_node(node_name)
+        if not ok:
+            return web.json_response({"error": f"Unknown Lavalink node: {node_name}"}, status=404)
+        payload = self._lavalink_payload(ll, can_manage=True)
+        payload["ok"] = True
+        payload["node"] = node_name
+        return web.json_response(payload)
+
+    async def lavalink_clear_cooldowns(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        await self._require_bot_owner(sess)
+        ll = getattr(self.bot, "lavalink", None)
+        if ll is None or not ll.configured:
+            return web.json_response({"error": "Lavalink is not configured."}, status=404)
+        body = await _json_body(request) if request.can_read_body else {}
+        raw_provider = body.get("provider")
+        provider: str | None = None
+        if raw_provider is not None:
+            if not isinstance(raw_provider, str) or len(raw_provider) > 64:
+                return web.json_response(
+                    {"error": "'provider' must be a short string."}, status=400
+                )
+            provider = raw_provider.strip() or None
+        cleared = ll.clear_provider_cooldown(provider)
+        payload = self._lavalink_payload(ll, can_manage=True)
+        payload["ok"] = True
+        payload["cleared"] = cleared
         return web.json_response(payload)
 
     def _check_limit(self, key: str, *, limit: int, window: float) -> None:
@@ -419,6 +526,7 @@ class ApiRouter:
                     "wsUrl": ws_url,
                 }
             )
+        is_owner = await is_bot_owner_async(self.bot, sess.user_id)
         return web.json_response(
             {
                 "authenticated": True,
@@ -431,6 +539,7 @@ class ApiRouter:
                     "username": sess.username,
                     "avatarUrl": sess.avatar_url,
                     "authType": sess.auth_type,
+                    "isBotOwner": is_owner,
                 },
             }
         )

@@ -287,6 +287,7 @@ class LavalinkNode:
         self.last_error: str | None = None
         self.last_ready_at: float | None = None
         self.ping_ms: float | None = None
+        self.draining: bool = False
         self._reconnect_attempt: int = 0
         self._closed: bool = False
         self._ready_event = asyncio.Event()
@@ -323,7 +324,8 @@ class LavalinkNode:
             raise LavalinkError("aiohttp is required for Lavalink runtime connections.")
         if self._owned_session is None or self._owned_session.closed:
             timeout = aiohttp.ClientTimeout(total=15, connect=5)
-            self._owned_session = aiohttp.ClientSession(timeout=timeout)
+            connector = aiohttp.TCPConnector(limit=64, keepalive_timeout=60)
+            self._owned_session = aiohttp.ClientSession(timeout=timeout, connector=connector)
         return self._owned_session
 
     async def start(self) -> None:
@@ -341,6 +343,20 @@ class LavalinkNode:
             return self.is_ready
         except TimeoutError:
             return False
+
+    async def reconnect(self) -> None:
+        """Reset backoff and force an immediate WebSocket reconnect without closing the node."""
+        self._closed = False
+        self._reconnect_attempt = 0
+        self.connected = False
+        self._ready_event.clear()
+        ws = self._ws
+        self._ws = None
+        if ws is not None:
+            with contextlib.suppress(Exception):
+                await ws.close()
+        if self._ws_task is None or self._ws_task.done():
+            await self.start()
 
     async def close(self) -> None:
         self._closed = True
@@ -411,7 +427,15 @@ class LavalinkNode:
                 break
             except Exception as exc:
                 self.last_error = str(exc)
-                log.warning("Lavalink node %s websocket error: %s", self.spec.name, exc)
+                status = getattr(exc, "status", None)
+                if status in {401, 403}:
+                    log.error(
+                        "Lavalink node %s rejected credentials (HTTP %s). Verify LAVALINK_SERVER_PASSWORD matches SZECKBOT_LAVALINK_NODES.",
+                        self.spec.name,
+                        status,
+                    )
+                else:
+                    log.warning("Lavalink node %s websocket error: %s", self.spec.name, exc)
             finally:
                 was_connected = self.connected
                 self.connected = False
@@ -548,6 +572,24 @@ class LavalinkNode:
                         )
                     elif resp.status >= 400:
                         text = await resp.text()
+                        if (
+                            resp.status == 404
+                            and "/v4/sessions/" in path
+                            and "session" in text.lower()
+                        ):
+                            log.warning(
+                                "Lavalink node %s reported missing session (%s); triggering reconnect.",
+                                self.spec.name,
+                                text[:120],
+                            )
+                            self.session_id = None
+                            self.connected = False
+                            self._ready_event.clear()
+                            if self._ws is not None and not self._ws.closed:
+                                self._spawn_task(
+                                    self._ws.close(),
+                                    name=f"lavalink-session-reset-{self.spec.name}",
+                                )
                         raise LavalinkError(
                             f"Lavalink {self.spec.name} HTTP {resp.status}: {text[:240]}"
                         )
@@ -666,12 +708,20 @@ class LavalinkNode:
                 "Failed to destroy Lavalink player for guild %s on %s", guild_id, self.spec.name
             )
 
+    def plugin_features(self) -> dict[str, bool]:
+        lowered = {p.lower() for p in self.plugins}
+        return {
+            "sponsorblock": any("sponsorblock" in p for p in lowered),
+            "lavasrc": any("lavasrc" in p for p in lowered),
+        }
+
     def snapshot(self) -> dict[str, Any]:
         """Public JSON-safe node telemetry snapshot (password never included)."""
         return {
             "name": self.spec.name,
             "uri": self.spec.uri,
             "connected": self.is_ready,
+            "draining": self.draining,
             "resumed": self.resumed,
             "version": self.version,
             "pingMs": self.ping_ms,
@@ -689,6 +739,7 @@ class LavalinkNode:
             "framesDeficit": self.stats.frames_deficit,
             "penalty": round(self.stats.load_penalty(), 2),
             "plugins": list(self.plugins),
+            "pluginFeatures": self.plugin_features(),
             "sources": list(self.source_managers),
             "filters": list(self.filters_supported),
             "lastError": self.last_error,
@@ -837,14 +888,58 @@ class LavalinkManager:
         self.nodes.clear()
         self._guild_nodes.clear()
 
+    def set_draining(self, node_name: str, draining: bool = True) -> bool:
+        """Mark a node as draining so new guilds route elsewhere before maintenance."""
+        for node in self.nodes:
+            if node.name == node_name:
+                node.draining = bool(draining)
+                log.info("Lavalink node %s draining=%s", node.name, node.draining)
+                return True
+        return False
+
+    def get_node(self, node_name: str) -> LavalinkNode | None:
+        for node in self.nodes:
+            if node.name == node_name:
+                return node
+        return None
+
+    async def reconnect_node(self, node_name: str) -> bool:
+        """Force an immediate WebSocket reconnect on the named node."""
+        node = self.get_node(node_name)
+        if node is None:
+            return False
+        log.info("Operator requested reconnect for Lavalink node %s", node.name)
+        await node.reconnect()
+        return True
+
+    def clear_provider_cooldown(self, provider: str | None = None) -> list[str]:
+        """Clear a single native-source cooldown (or all active cooldowns)."""
+        if provider is None or not provider.strip():
+            cleared = sorted(
+                set(self._provider_cooldown_until.keys()) | set(self._provider_failures.keys())
+            )
+            self._provider_cooldown_until.clear()
+            self._provider_failures.clear()
+            if cleared:
+                log.info("Cleared Lavalink provider cooldowns: %s", ", ".join(cleared))
+            return cleared
+        key = provider.strip().lower()
+        existed = key in self._provider_cooldown_until or key in self._provider_failures
+        self._provider_cooldown_until.pop(key, None)
+        self._provider_failures.pop(key, None)
+        if existed:
+            log.info("Cleared Lavalink provider cooldown for %s", key)
+            return [key]
+        return []
+
     def best_node(self, *, exclude: set[str] | None = None) -> LavalinkNode | None:
         excluded = exclude or set()
         candidates = [n for n in self.nodes if n.is_ready and n.name not in excluded]
         if not candidates:
             return None
-        return min(
-            candidates, key=lambda n: (n.stats.load_penalty(), n.stats.playing_players, n.name)
-        )
+        active = [n for n in candidates if not n.draining]
+        pool = active if active else candidates
+        return min(pool, key=lambda n: (n.stats.load_penalty(), n.stats.playing_players, n.name))
 
     def get_guild_node(self, guild_id: int, *, assign: bool = True) -> LavalinkNode | None:
         existing = self._guild_nodes.get(guild_id)
@@ -864,17 +959,45 @@ class LavalinkManager:
             self._cached_players[guild_id] = st
         return st
 
+    @staticmethod
+    def _state_speed(st: _CachedPlayerState) -> float:
+        ts = st.filters.get("timescale") if isinstance(st.filters, dict) else None
+        if isinstance(ts, dict):
+            raw_speed = ts.get("speed")
+            if isinstance(raw_speed, (int, float)) and raw_speed > 0:
+                return max(0.5, min(2.0, float(raw_speed)))
+        return 1.0
+
     async def _dispatch_event(
         self, event_type: str, guild_id: int, payload: dict[str, Any]
     ) -> None:
-        if event_type in {"TrackEndEvent", "TrackExceptionEvent"}:
+        if event_type == "TrackEndEvent":
             st = self._cached_players.get(guild_id)
-            if st is not None and event_type == "TrackEndEvent":
+            if st is not None:
                 reason = str(payload.get("reason") or "")
                 if reason != "replaced":
-                    st.encoded_track = None
-                    st.identifier = None
-                    st.position_ms = 0
+                    payload_track = payload.get("track")
+                    evt_encoded = (
+                        str(payload_track.get("encoded") or "").strip()
+                        if isinstance(payload_track, dict)
+                        else ""
+                    )
+                    evt_info = (
+                        payload_track.get("info") if isinstance(payload_track, dict) else None
+                    )
+                    evt_uri = (
+                        str(evt_info.get("uri") or "").strip() if isinstance(evt_info, dict) else ""
+                    )
+                    matches_current = (
+                        (not st.encoded_track and not st.identifier)
+                        or (evt_encoded and st.encoded_track and evt_encoded == st.encoded_track)
+                        or (evt_uri and st.identifier and evt_uri == st.identifier)
+                        or (not evt_encoded and not evt_uri)
+                    )
+                    if matches_current:
+                        st.encoded_track = None
+                        st.identifier = None
+                        st.position_ms = 0
         for cb in list(self._event_callbacks):
             await cb(event_type, guild_id, payload)
 
@@ -887,6 +1010,128 @@ class LavalinkManager:
         for cb in list(self._player_update_callbacks):
             await cb(guild_id, state)
 
+    async def _migrate_guild(
+        self,
+        guild_id: int,
+        source_node: LavalinkNode,
+        replacement: LavalinkNode,
+        *,
+        count_failover: bool = True,
+        destroy_source: bool = False,
+    ) -> bool:
+        self._guild_nodes[guild_id] = replacement
+        if count_failover:
+            self._failover_events += 1
+        log.warning(
+            "Migrating guild %s from Lavalink %s -> %s",
+            guild_id,
+            source_node.name,
+            replacement.name,
+        )
+        st = self._cached_players.get(guild_id)
+        if st is None or not (
+            st.voice_token and st.voice_endpoint and st.voice_session_id and st.channel_id
+        ):
+            return True
+        try:
+            voice_payload = build_lavalink_voice_state_payload(
+                token=st.voice_token,
+                endpoint=st.voice_endpoint,
+                session_id=st.voice_session_id,
+                channel_id=st.channel_id,
+            )
+            has_track = bool(st.encoded_track or st.identifier)
+            resume_pos = st.position_ms
+            if has_track and not st.paused and st.updated_at > 0:
+                resume_pos += int(
+                    (time.monotonic() - st.updated_at) * 1000.0 * self._state_speed(st)
+                )
+            await replacement.update_player(
+                guild_id,
+                voice=voice_payload,
+                encoded_track=st.encoded_track,
+                identifier=st.identifier if not st.encoded_track else None,
+                position_ms=resume_pos if has_track else None,
+                volume=st.volume,
+                paused=st.paused,
+                filters=st.filters or None,
+            )
+            if destroy_source and source_node.is_ready:
+                await source_node.destroy_player(guild_id)
+            return True
+        except Exception as exc:
+            # Roll back pin if migration failed while source is still connected.
+            if source_node.is_ready:
+                self._guild_nodes[guild_id] = source_node
+            log.warning(
+                "Failed migrating guild %s to Lavalink %s: %s",
+                guild_id,
+                replacement.name,
+                exc,
+            )
+            return False
+
+    async def migrate_node_guilds(
+        self, node_name: str, *, mark_draining: bool = False
+    ) -> dict[str, Any]:
+        """Move all guilds pinned to node_name onto healthy non-draining peers."""
+        source = self.get_node(node_name)
+        if source is None:
+            return {
+                "ok": False,
+                "error": "node_not_found",
+                "node": node_name,
+                "migrated": 0,
+                "skipped": 0,
+                "failed": 0,
+                "targets": [],
+            }
+        if mark_draining:
+            source.draining = True
+            log.info("Lavalink node %s draining=True", source.name)
+
+        affected = [gid for gid, node in list(self._guild_nodes.items()) if node is source]
+        if not affected:
+            return {
+                "ok": True,
+                "node": source.name,
+                "migrated": 0,
+                "skipped": 0,
+                "failed": 0,
+                "targets": [],
+            }
+
+        migrated = 0
+        skipped = 0
+        failed = 0
+        targets: set[str] = set()
+        for guild_id in affected:
+            replacement = self.best_node(exclude={source.name})
+            if replacement is None:
+                skipped += 1
+                continue
+            ok = await self._migrate_guild(
+                guild_id,
+                source,
+                replacement,
+                count_failover=False,
+                destroy_source=True,
+            )
+            if ok:
+                migrated += 1
+                targets.add(replacement.name)
+            else:
+                failed += 1
+
+        return {
+            "ok": failed == 0 and skipped == 0,
+            "node": source.name,
+            "migrated": migrated,
+            "skipped": skipped,
+            "failed": failed,
+            "targets": sorted(targets),
+        }
+
     async def _handle_node_disconnect(self, dead_node: LavalinkNode) -> None:
         affected = [gid for gid, node in list(self._guild_nodes.items()) if node is dead_node]
         if not affected:
@@ -895,45 +1140,13 @@ class LavalinkManager:
             replacement = self.best_node(exclude={dead_node.name})
             if replacement is None:
                 continue
-            self._guild_nodes[guild_id] = replacement
-            self._failover_events += 1
-            log.warning(
-                "Failover guild %s from Lavalink %s -> %s",
+            await self._migrate_guild(
                 guild_id,
-                dead_node.name,
-                replacement.name,
+                dead_node,
+                replacement,
+                count_failover=True,
+                destroy_source=False,
             )
-            st = self._cached_players.get(guild_id)
-            if st is None or not (
-                st.voice_token and st.voice_endpoint and st.voice_session_id and st.channel_id
-            ):
-                continue
-            try:
-                voice_payload = build_lavalink_voice_state_payload(
-                    token=st.voice_token,
-                    endpoint=st.voice_endpoint,
-                    session_id=st.voice_session_id,
-                    channel_id=st.channel_id,
-                )
-                resume_pos = st.position_ms
-                if st.encoded_track and not st.paused and st.updated_at > 0:
-                    resume_pos += int((time.monotonic() - st.updated_at) * 1000.0)
-                await replacement.update_player(
-                    guild_id,
-                    voice=voice_payload,
-                    encoded_track=st.encoded_track,
-                    position_ms=resume_pos if st.encoded_track else None,
-                    volume=st.volume,
-                    paused=st.paused,
-                    filters=st.filters or None,
-                )
-            except Exception as exc:
-                log.warning(
-                    "Failed migrating guild %s to Lavalink %s: %s",
-                    guild_id,
-                    replacement.name,
-                    exc,
-                )
 
     async def load_tracks(
         self,
@@ -1025,8 +1238,10 @@ class LavalinkManager:
 
     async def set_paused(self, guild_id: int, paused: bool) -> None:
         st = self._state(guild_id)
-        if st.encoded_track and not st.paused and paused and st.updated_at > 0:
-            st.position_ms += int((time.monotonic() - st.updated_at) * 1000.0)
+        if (st.encoded_track or st.identifier) and not st.paused and paused and st.updated_at > 0:
+            st.position_ms += int(
+                (time.monotonic() - st.updated_at) * 1000.0 * self._state_speed(st)
+            )
         st.paused = paused
         st.updated_at = time.monotonic()
         node = self.get_guild_node(guild_id, assign=False)
@@ -1100,8 +1315,8 @@ class LavalinkManager:
         if st is None:
             return 0.0
         pos_ms = st.position_ms
-        if st.encoded_track and not st.paused and st.updated_at > 0:
-            pos_ms += int((time.monotonic() - st.updated_at) * 1000.0)
+        if (st.encoded_track or st.identifier) and not st.paused and st.updated_at > 0:
+            pos_ms += int((time.monotonic() - st.updated_at) * 1000.0 * self._state_speed(st))
         return max(0.0, pos_ms / 1000.0)
 
     def health(self) -> BackendHealth:
@@ -1160,6 +1375,29 @@ class LavalinkManager:
 
     def snapshot(self) -> dict[str, Any]:
         h = self.health()
+        assigned_counts: dict[str, int] = {}
+        for pinned_node in self._guild_nodes.values():
+            assigned_counts[pinned_node.name] = assigned_counts.get(pinned_node.name, 0) + 1
+        nodes_payload = (
+            [{**n.snapshot(), "assignedGuilds": assigned_counts.get(n.name, 0)} for n in self.nodes]
+            if self.nodes
+            else [
+                {
+                    "name": s.name,
+                    "uri": s.uri,
+                    "connected": False,
+                    "draining": False,
+                    "resumed": False,
+                    "version": None,
+                    "pingMs": None,
+                    "players": 0,
+                    "playingPlayers": 0,
+                    "assignedGuilds": 0,
+                    "lastError": "Not started",
+                }
+                for s in self.specs
+            ]
+        )
         return {
             "configured": self.configured,
             "available": self.available,
@@ -1169,22 +1407,7 @@ class LavalinkManager:
             "healthyNodes": h.healthy_nodes,
             "failoverEvents": self._failover_events,
             "providerCooldowns": self.provider_cooldowns(),
-            "nodes": [n.snapshot() for n in self.nodes]
-            if self.nodes
-            else [
-                {
-                    "name": s.name,
-                    "uri": s.uri,
-                    "connected": False,
-                    "resumed": False,
-                    "version": None,
-                    "pingMs": None,
-                    "players": 0,
-                    "playingPlayers": 0,
-                    "lastError": "Not started",
-                }
-                for s in self.specs
-            ],
+            "nodes": nodes_payload,
         }
 
 
@@ -1202,6 +1425,7 @@ if discord is not None:  # pragma: no cover - requires discord.py runtime
             self._token: str | None = None
             self._endpoint: str | None = None
             self._dispatch_ready = asyncio.Event()
+            self._dispatch_lock = asyncio.Lock()
 
         def _lavalink(self) -> LavalinkManager | None:
             return getattr(self.client, "lavalink", None)
@@ -1210,33 +1434,46 @@ if discord is not None:  # pragma: no cover - requires discord.py runtime
             return self._connected
 
         def is_playing(self) -> bool:
-            return False
+            manager = self._lavalink()
+            if manager is None:
+                return False
+            st = manager.cached_player_state(self.guild.id)
+            return bool(
+                st and (st.get("encoded_track") or st.get("identifier")) and not st.get("paused")
+            )
 
         def is_paused(self) -> bool:
-            return False
+            manager = self._lavalink()
+            if manager is None:
+                return False
+            st = manager.cached_player_state(self.guild.id)
+            return bool(
+                st and (st.get("encoded_track") or st.get("identifier")) and st.get("paused")
+            )
 
         async def _try_dispatch_voice(self) -> None:
-            manager = self._lavalink()
-            if (
-                manager is None
-                or not self._token
-                or not self._endpoint
-                or not self._session_id
-                or self.channel is None
-            ):
-                return
-            channel_id = getattr(self.channel, "id", None)
-            if channel_id is None:
-                return
-            await manager.update_voice(
-                self.guild.id,
-                token=self._token,
-                endpoint=self._endpoint,
-                session_id=self._session_id,
-                channel_id=channel_id,
-            )
-            self._connected = True
-            self._dispatch_ready.set()
+            async with self._dispatch_lock:
+                manager = self._lavalink()
+                if (
+                    manager is None
+                    or not self._token
+                    or not self._endpoint
+                    or not self._session_id
+                    or self.channel is None
+                ):
+                    return
+                channel_id = getattr(self.channel, "id", None)
+                if channel_id is None:
+                    return
+                await manager.update_voice(
+                    self.guild.id,
+                    token=self._token,
+                    endpoint=self._endpoint,
+                    session_id=self._session_id,
+                    channel_id=channel_id,
+                )
+                self._connected = True
+                self._dispatch_ready.set()
 
         async def on_voice_state_update(self, data: dict[str, Any]) -> None:  # type: ignore[override]
             channel_id = data.get("channel_id")
@@ -1256,7 +1493,13 @@ if discord is not None:  # pragma: no cover - requires discord.py runtime
 
         async def on_voice_server_update(self, data: dict[str, Any]) -> None:  # type: ignore[override]
             self._token = data.get("token")
-            self._endpoint = data.get("endpoint")
+            endpoint = data.get("endpoint")
+            self._endpoint = endpoint
+            if not endpoint:
+                # Discord briefly sends endpoint=null during voice region handoffs.
+                self._connected = False
+                self._dispatch_ready.clear()
+                return
             await self._try_dispatch_voice()
 
         async def connect(

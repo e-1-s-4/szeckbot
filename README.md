@@ -11,7 +11,7 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 ## Features
 
 ### Core Playback, Queues & Audio Engine
-- **Multi-Guild & Multi-Bot Orchestra:** Independent per-guild players, async locks, automatic stream-expiry recovery, loop states (`off`, `track`, `queue`), PCM volume (`0–200%`), crossfade fade-ins, and Multi-Bot Orchestra support (`SZECKBOT_WORKER_TOKENS`) so Primary + Worker bots can play in separate voice channels simultaneously (`/instances`).
+- **Multi-Guild & Multi-Bot Orchestra:** Independent per-guild players, async locks, **proactive stream-URL refresh** (90 seconds before expiry) with expiry recovery, loop states (`off`, `track`, `queue`), PCM volume (`0–200%`), **equal-power dual-deck FFmpeg crossfades**, opt-in **Lavalink v4.2+ / v4.3+** backend (`ffmpeg`, `lavalink`, or hybrid `auto`) with node draining and automatic session recovery, and Multi-Bot Orchestra support (`SZECKBOT_WORKER_TOKENS`) so Primary + Worker bots can play in separate voice channels simultaneously (`/instances`).
 - **Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`, `/session`, `/activity`, plus `Message → Apps → Add to Queue` context menu.
 - **Advanced Queue Management (`/queue`):** `view`, `remove` (single or range `2-5`), `removeuser`, `move`, `swap`, `jump`, `search`, `shuffle`, `smartshuffle` (artist-spaced), `reverse`, `clear`, `dedupe`, `leavecleanup`, `snapshot-save`, `snapshot-load`, `export`, `import` (JSON), **Fair-Play Queue** interleaving, and per-user quotas.
 - **Persistent Interactive Now-Playing Panel & Request Channel:** Rich embed with progress bar, artwork, requester, filter/loop badges, and persistent buttons (`Pause/Resume`, `Previous`, `Skip`, `Stop`, `Loop`, `Shuffle`, `Vol -/+`, `Queue`, `Favorite ♥`, `Lyrics 📄`, quick-select with 18 filter presets) registered on boot and coordinated across Orchestra bots, plus optional auto-queue `/settings request-channel`.
@@ -29,13 +29,14 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 
 ### Companion Web Console & Discord Activity (Next.js)
 - **Live Web Player (`/`):** Discord OAuth2 sign-in with CSRF protection and RBAC parity, real-time WebSocket state updates, drag-and-drop queue reordering, one-click queue **Reverse**, smooth commit-on-release volume control, decimal crossfade stepping (`0.5s`), guild settings editor, and Orchestra bot switcher.
-- **Discord Activity (`/activity`):** Embedded App SDK launch inside Discord Voice channels featuring live Canvas audio spectrum visualization, collaborative queue, search provider selector (`youtube`, `soundcloud`, `bandcamp`, `radio`), synced karaoke lyrics, live emoji bursts, real-time Music Trivia updates, fallback state polling if the WebSocket drops, all built-in filter presets, and browser `<audio>` listen-along strictly gated to open `browserPlayable` sources (`radio`, `direct`, `attachment`).
-- **Filter Studio, Command Explorer & Telemetry:** Real-time FFmpeg `-af` filtergraph generator, searchable command catalog, and live runtime/DB diagnostics (`/api/status`).
+- **Discord Activity (`/activity`):** Embedded App SDK launch inside Discord Voice channels featuring live Canvas **Web Audio FFT spectrum visualization** (`AnalyserNode` for browser-playable streams, with seamless fallback to live backend RMS/peak audio levels), collaborative queue, search provider selector (`youtube`, `soundcloud`, `bandcamp`, `radio`), synced karaoke lyrics, live emoji bursts, real-time Music Trivia updates, fallback state polling if the WebSocket drops, all built-in filter presets, and browser `<audio>` listen-along strictly gated to open `browserPlayable` sources (`radio`, `direct`, `attachment`).
+- **Filter Studio, Command Explorer & Live Telemetry:** Real-time FFmpeg `-af` filtergraph generator, searchable command catalog, runtime/DB diagnostics (`/api/status`), and authenticated **Live Audio & Lavalink Health** metrics (buffer cushion, underruns, PCM frames, RMS/peak levels, provider cooldowns, and per-node ping, players, frame deficit/nulled, CPU/RAM, draining state, and SponsorBlock/LavaSrc plugin flags).
 
 ### Hardening & Reliability
 - **Network & Redirect Safety:** Verified host/IP resolution on stream and radio redirects, rate-limited stream proxying, and explicit transient error handling across providers.
 - **Moderation & Quota Consistency:** Text-channel allowlists, source allow/blocklists, phrase blocklists, and per-user queue limits are enforced consistently across playback, playlist loading, queue snapshots, soundboard cues, and the Web API.
 - **Strict Numeric & WebSocket Validation:** API and filter parameters validate finite numeric ranges; WebSocket subscriptions authorize before mutating state and clamp Orchestra bot indices cleanly.
+- **Resilient Lavalink & Docker Isolation:** Dedicated `lavalink/application.docker.yml` isolates Compose `remoteCipher` (`yt-cipher:8001` with `YT_CIPHER_PASSWORD` and explicit `:deno` runtime tag) from standalone host `lavalink/application.yml`, while runtime clients support `nonAllocatingFrameBuffer`, node draining, plugin feature detection, and automatic reconnect on HTTP `404` missing-session errors.
 
 ---
 
@@ -90,9 +91,21 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `SZECKBOT_PUBLIC_URL` / `SZECKBOT_PUBLIC_WS_URL` | For Web/Activity | `http://localhost:3000` | Public console origin and optional `wss://` endpoint |
 | `SZECKBOT_API_INTERNAL_URL` | For Next.js | `http://127.0.0.1:8765` | Server-side Next.js proxy target to Python API |
 | `SZECKBOT_CORS_ORIGINS` | No | — | Extra allowed CORS origins for `/api/bot/*` |
+| `SZECKBOT_PUBLIC_STATUS` | No | `false` | Opt-in public exposure of extended status details on `/api/status` |
+| `SZECKBOT_MAX_CONCURRENT_EXTRACTIONS` | No | `4` | Max concurrent `yt-dlp` extractions (`1–16`) |
+| `SZECKBOT_MAX_CONCURRENT_FFMPEG` | No | `32` | Max concurrent FFmpeg processes (`1–256`) |
+| `SZECKBOT_DEFAULT_SEARCH_SOURCE` | No | `youtube` | Default search provider (`youtube` or `soundcloud`) |
+| `SZECKBOT_YTDLP_COOKIES_FILE` / `COOKIES_FROM_BROWSER` | No | — | Optional cookie file or browser profile for `yt-dlp` |
+| `SZECKBOT_YTDLP_HEALTH_PROBE` | No | `false` | Enable optional startup `yt-dlp` extraction health probe |
 | `SZECKBOT_DJ_LLM_ENDPOINT` / `API_KEY` / `MODEL` | No | — | Optional OpenAI-compatible JSON endpoint for `/dj` prompt enhancement |
-| `SZECKBOT_AUDIO_BACKEND` | No | `ffmpeg` | Default audio backend (`ffmpeg` default, `lavalink` opt-in) |
-| `SZECKBOT_LAVALINK_NODES` | No | — | Comma-separated Lavalink v4.2+ node URIs (`http://host:2333:password`) for opt-in backend |
+| `SZECKBOT_AUDIO_BACKEND` | No | `ffmpeg` | Audio backend: `ffmpeg`, `lavalink`, or hybrid `auto` (Compose defaults to `auto`) |
+| `SZECKBOT_LAVALINK_NODES` | No | — | Comma-separated Lavalink v4.2+ node URIs (`http://host:2333:password`) or JSON array |
+| `SZECKBOT_LAVALINK_CLIENT_NAME` | No | — | Optional custom `Client-Name` header sent to Lavalink |
+| `SZECKBOT_LAVALINK_RESUME_TIMEOUT` | No | `60` | Lavalink session resume timeout in seconds (`0–3600`) |
+| `SZECKBOT_LAVALINK_RETRY_AMOUNT` | No | `3` | Retry count for transient Lavalink requests (`1–10`) |
+| `SZECKBOT_LAVALINK_SEARCH_PREFIX` | No | `ytsearch:` | Default Lavalink search identifier prefix |
+| `LAVALINK_SERVER_PASSWORD` | For Docker Lavalink | `youshallnotpass` | Server password shared by the Compose `lavalink` container |
+| `YT_CIPHER_PASSWORD` | For Docker Lavalink | — | Shared token between Compose `lavalink` (`remoteCipher`) and `yt-cipher` (`API_TOKEN`) |
 | `SZECKBOT_ALERT_WEBHOOK_URL` | No | — | Optional Discord webhook URL for circuit-breaker and node-failover alerts |
 
 ---
@@ -124,6 +137,20 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+#### Optional Lavalink v4.3 + `yt-cipher` Profile
+```bash
+# Set LAVALINK_SERVER_PASSWORD and YT_CIPHER_PASSWORD in .env, plus:
+#   SZECKBOT_AUDIO_BACKEND=lavalink   # or auto for hybrid Lavalink + FFmpeg DSP
+#   SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<your-LAVALINK_SERVER_PASSWORD>
+docker compose --profile lavalink up -d --build
+```
+- Compose mounts `lavalink/application.docker.yml` (with `remoteCipher` pointing at `http://yt-cipher:8001` and `nonAllocatingFrameBuffer: true`). For a standalone host Lavalink server without `yt-cipher`, use `lavalink/application.yml` instead.
+- `yt-cipher` uses the explicit `ghcr.io/kikkia/yt-cipher:deno` runtime tag (no semver tags are published upstream). For strict immutability in production, pin its digest via:
+  ```bash
+  docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno
+  ```
+- See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for operations, node draining, and troubleshooting.
+
 ---
 
 ## Command Reference
@@ -143,6 +170,7 @@ docker compose up -d --build
 | `/lyrics [query] [artist] [offset]` / `/filter preset\|eq\|custom\|save\|load\|list\|delete` | Live LRCLIB lyrics & real-time FFmpeg DSP/10-band EQ |
 | `/wrapped [period]` / `/leaderboard` / `/quiz [rounds]` / `/soundboard <sound>` / `/privacy [opt_out]` | Listening cards, server leaderboards, trivia, soundboard cues, analytics privacy |
 | `/instances` | Inspect Multi-Bot Orchestra status and voice assignments |
+| `/lavalink status\|nodes\|drain\|migrate\|reconnect\|clearcooldown` | Inspect Lavalink pool health; bot owner can drain, migrate, reconnect nodes, or clear cooldowns |
 | `/settings view\|dj_role\|request-channel\|default_volume\|max_queue_size\|max_track_duration\|autoplay_mode\|crossfade\|user_queue_limit\|dj_only_queue\|sources\|blocklist\|command_channels\|audit_channel\|soundboard\|language\|...` | Server configuration, moderation policies, audit log, and locale (Manage Server) |
 | `/stats bot\|server\|me` / `/help` / `/about` / `/ping` / `/diagnostics` | Runtime telemetry, uptime, and preflight diagnostics |
 
@@ -150,5 +178,5 @@ docker compose up -d --build
 
 ## Contributing & License
 
-Pull requests are welcome. Run `.venv/bin/ruff check src tests`, `.venv/bin/mypy`, `.venv/bin/pytest`, `npx tsc --noEmit`, and `npm run lint && npm run build` before opening a PR.  
+Pull requests are welcome. Run `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src/szeckbot`, `.venv/bin/pytest`, `npx tsc --noEmit`, `npm test`, and `npm run lint && npm run build` before opening a PR.  
 Licensed under the MIT License — see [LICENSE](LICENSE).

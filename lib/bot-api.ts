@@ -3,6 +3,7 @@ export interface AuthUser {
   username: string;
   avatarUrl: string | null;
   authType: "oauth" | "activity";
+  isBotOwner?: boolean;
 }
 
 export interface AuthMePayload {

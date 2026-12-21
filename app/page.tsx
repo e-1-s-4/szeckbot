@@ -561,6 +561,9 @@ export default function SzeckbotCompanionPage() {
             onRefresh={() => void loadStatus(true)}
             onLogin={handleLogin}
             oauthConfigured={Boolean(auth?.oauthConfigured)}
+            authenticated={Boolean(auth?.authenticated)}
+            apiOpts={apiOpts}
+            playerState={playerState}
           />
         )}
         {activeTab === "commands" && <CommandExplorer />}

@@ -151,6 +151,10 @@ export function ActivityApp() {
   // Synced browser <audio> listen-along (ONLY for browserPlayable open tracks)
   const [listenAlongEnabled, setListenAlongEnabled] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const mediaSrcNodeRef = useRef<{ el: HTMLAudioElement; node: MediaElementAudioSourceNode } | null>(null);
+  const fftBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
   // Lyrics & Karaoke
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -723,13 +727,45 @@ export function ActivityApp() {
     currentTrackId,
   ]);
 
-  // Play/pause effect only fires on streamSrc or playbackState change (never on 250ms clock)
+  // Play/pause effect + lazy Web Audio AnalyserNode attachment for true FFT spectrum
   useEffect(() => {
     const el = audioRef.current;
     if (!el || !streamSrc) {
       return;
     }
     if (playbackState === "playing") {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          let ctx = audioCtxRef.current;
+          if (!ctx || ctx.state === "closed") {
+            ctx = new AudioCtx();
+            audioCtxRef.current = ctx;
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 128;
+            analyser.smoothingTimeConstant = 0.78;
+            analyserRef.current = analyser;
+            fftBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+            analyser.connect(ctx.destination);
+          }
+          const analyser = analyserRef.current;
+          if (analyser && mediaSrcNodeRef.current?.el !== el) {
+            mediaSrcNodeRef.current?.node.disconnect();
+            const srcNode = ctx.createMediaElementSource(el);
+            srcNode.connect(analyser);
+            mediaSrcNodeRef.current = { el, node: srcNode };
+          }
+          if (ctx.state === "suspended") {
+            void ctx.resume().catch(() => {
+              // Autoplay policy will resume on next user gesture
+            });
+          }
+        }
+      } catch {
+        // Unsupported Web Audio / CORS restriction: fall back to backend RMS/peak envelope
+      }
       el.play().catch(() => {
         // Browser autoplay blocked until user gesture
       });
@@ -737,6 +773,20 @@ export function ActivityApp() {
       el.pause();
     }
   }, [streamSrc, playbackState]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        mediaSrcNodeRef.current?.node.disconnect();
+        mediaSrcNodeRef.current = null;
+        if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
+          void audioCtxRef.current.close();
+        }
+      } catch {
+        // Ignore teardown errors
+      }
+    };
+  }, []);
 
   // Drift check only fires when authoritative server state updates
   const serverTimeMs = playerState?.serverTimeMs ?? 0;
@@ -804,22 +854,45 @@ export function ActivityApp() {
         ? Math.min(1.35, Math.max(0.08, smoothRms * 2.2 + smoothPeak * 0.45))
         : 1.0;
 
+      const analyser = analyserRef.current;
+      const fftBins = fftBinsRef.current;
+      let useFft = false;
+      if (isPlaying && streamSrc && analyser && fftBins && audioCtxRef.current?.state === "running") {
+        analyser.getByteFrequencyData(fftBins);
+        let energySum = 0;
+        for (let k = 0; k < fftBins.length; k += 1) {
+          energySum += fftBins[k];
+        }
+        useFft = energySum > 32;
+      }
+
       for (let i = 0; i < bars; i += 1) {
-        const bassWeight = i < 10 ? 1 + Math.max(0, bassBoost) * 0.04 : 1;
-        const centerShape = 1 - Math.abs(i - (bars - 1) / 2) / (bars * 0.85);
-        const energy = isPlaying
-          ? (0.22 +
-              0.4 * Math.abs(Math.sin(phase + i * 0.42)) +
-              0.24 * Math.abs(Math.cos(phase * 0.7 - i * 0.25))) *
-            bassWeight *
-            (liveLevel.live ? drive * (0.65 + 0.55 * centerShape) : 1.0)
-          : 0.12;
-        const clamped = Math.min(0.95, Math.max(0.06, energy));
+        let clamped: number;
+        if (useFft && fftBins) {
+          const binIdx = Math.min(
+            fftBins.length - 1,
+            Math.floor((i / bars) * (fftBins.length * 0.78)),
+          );
+          const norm = fftBins[binIdx] / 255.0;
+          const bassWeight = i < 10 ? 1 + Math.max(0, bassBoost) * 0.03 : 1;
+          clamped = Math.min(0.96, Math.max(0.06, norm * bassWeight));
+        } else {
+          const bassWeight = i < 10 ? 1 + Math.max(0, bassBoost) * 0.04 : 1;
+          const centerShape = 1 - Math.abs(i - (bars - 1) / 2) / (bars * 0.85);
+          const energy = isPlaying
+            ? (0.22 +
+                0.4 * Math.abs(Math.sin(phase + i * 0.42)) +
+                0.24 * Math.abs(Math.cos(phase * 0.7 - i * 0.25))) *
+              bassWeight *
+              (liveLevel.live ? drive * (0.65 + 0.55 * centerShape) : 1.0)
+            : 0.12;
+          clamped = Math.min(0.95, Math.max(0.06, energy));
+        }
         const barH = Math.round(clamped * (h - 6));
         const x = i * (barWidth + gap);
         const y = h - barH;
         ctx.fillStyle = isPlaying
-          ? liveLevel.live && smoothPeak > 0.85 && clamped > 0.78
+          ? (useFft && clamped > 0.82) || (liveLevel.live && smoothPeak > 0.85 && clamped > 0.78)
             ? "#A5B4FC"
             : i % 3 === 0
               ? "#818CF8"
@@ -839,7 +912,7 @@ export function ActivityApp() {
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [playbackState, effectiveSpeed, bassBoost]);
+  }, [playbackState, effectiveSpeed, bassBoost, streamSrc]);
 
   const postAction = async (
     subpath: string,
@@ -1528,6 +1601,7 @@ export function ActivityApp() {
                   <audio
                     ref={audioRef}
                     src={streamSrc}
+                    crossOrigin="anonymous"
                     controls
                     onLoadedMetadata={(e) => {
                       if (!currentIsLive && Number.isFinite(syncAnchorRef.current.pos)) {

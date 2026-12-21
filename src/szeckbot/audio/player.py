@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 import discord
 
 from szeckbot.audio.backend import select_backend_for_profile
+from szeckbot.audio.crossfade import CrossfadeAudioSource
 from szeckbot.audio.ffmpeg import (
     ManagedFFmpegAudio,
     build_ffmpeg_options,
@@ -54,8 +55,18 @@ class FastPCMVolumeTransformer(discord.PCMVolumeTransformer):
         return super().read()
 
 
+class _NoopAudioSource(discord.AudioSource):
+    """Placeholder substituted during crossfade deck handoff so vc.stop() leaves outgoing alive."""
+
+    def read(self) -> bytes:
+        return b""
+
+    def cleanup(self) -> None:
+        return None
+
+
 def _create_volume_transformer(
-    source: ManagedFFmpegAudio,
+    source: discord.AudioSource,
     volume: float,
 ) -> discord.PCMVolumeTransformer:
     if discord.PCMVolumeTransformer is _ORIGINAL_PCM_VOLUME_TRANSFORMER:
@@ -177,7 +188,7 @@ class GuildPlayer:
         self.session_listeners: set[int] = set()
 
         self._volume_loaded: bool = False
-        self._active_source: ManagedFFmpegAudio | None = None
+        self._active_source: ManagedFFmpegAudio | CrossfadeAudioSource | None = None
         self._transformer: discord.PCMVolumeTransformer | None = None
         self._generation: int = 0
         self._consecutive_failures: int = 0
@@ -825,16 +836,33 @@ class GuildPlayer:
             self._stop_playback_locked()
             return False
 
-        if self._active_backend == "ffmpeg" and (vc.is_playing() or vc.is_paused()):
+        crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
+        decision = self._resolve_backend_decision(self.filter_profile, fade_in_seconds=crossfade)
+
+        outgoing_source: discord.AudioSource | None = None
+        can_dual_deck_crossfade = (
+            crossfade > 0.05
+            and start_seconds <= 0.1
+            and decision.target_backend == "ffmpeg"
+            and self._active_backend == "ffmpeg"
+            and self._active_source is not None
+            and not getattr(self._active_source, "_pcm_eof", True)
+            and vc.is_playing()
+        )
+        if can_dual_deck_crossfade and self._active_source is not None:
+            outgoing_source = self._active_source
+            if isinstance(self._transformer, discord.PCMVolumeTransformer):
+                self._transformer.original = _NoopAudioSource()
+            self._active_source = None
             vc.stop()
-        self._cleanup_active_source()
+        else:
+            if self._active_backend == "ffmpeg" and (vc.is_playing() or vc.is_paused()):
+                vc.stop()
+            self._cleanup_active_source()
         self._cancel_sponsor_task()
         self._cancel_lavalink_watchdog_task()
         self.transition(PlayerState.LOADING)
         self.vote_skips.clear()
-
-        crossfade = float(getattr(settings, "crossfade_seconds", 0.0) or 0.0)
-        decision = self._resolve_backend_decision(self.filter_profile, fade_in_seconds=crossfade)
         ll = self._lavalink_manager()
         ready_meta = track.metadata
         cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
@@ -1007,6 +1035,10 @@ class GuildPlayer:
                     extra={"guild_id": self.guild_id, "track_id": track.metadata.track_id},
                 )
                 self._consecutive_failures += 1
+                if outgoing_source is not None:
+                    with contextlib.suppress(Exception):
+                        outgoing_source.cleanup()
+                    outgoing_source = None
                 self.transition(PlayerState.IDLE)
                 await self._send_notice(
                     "Track Unavailable",
@@ -1021,24 +1053,38 @@ class GuildPlayer:
                 return False
 
             if active_gen != self._generation:
+                if outgoing_source is not None:
+                    with contextlib.suppress(Exception):
+                        outgoing_source.cleanup()
                 return False
 
+            effective_fade_in = 0.0 if outgoing_source is not None else crossfade
             ffmpeg_opts = build_ffmpeg_options(
                 ready_meta.stream_url,
                 start_seconds=start_seconds,
                 filter_profile=self.filter_profile,
                 http_headers=ready_meta.http_headers,
-                fade_in_seconds=crossfade,
+                fade_in_seconds=effective_fade_in,
             )
 
             try:
-                source = ManagedFFmpegAudio(
+                raw_source = ManagedFFmpegAudio(
                     ready_meta.stream_url,
                     before_options=ffmpeg_opts.get("before_options", ""),
                     options=ffmpeg_opts.get("options", "-vn"),
                 )
-                transformer = _create_volume_transformer(source, self.volume / 100.0)
-                self._active_source = source
+                playable_source: discord.AudioSource
+                if outgoing_source is not None:
+                    playable_source = CrossfadeAudioSource(
+                        outgoing_source,
+                        raw_source,
+                        crossfade_seconds=crossfade,
+                    )
+                    outgoing_source = None
+                else:
+                    playable_source = raw_source
+                transformer = _create_volume_transformer(playable_source, self.volume / 100.0)
+                self._active_source = playable_source
                 self._transformer = transformer
 
                 def after_playing(err: Exception | None) -> None:
@@ -1069,7 +1115,7 @@ class GuildPlayer:
                         )
 
                 ensure_windows_high_res_timer()
-                prefill_fn = getattr(source, "ensure_prefilled", None)
+                prefill_fn = getattr(playable_source, "ensure_prefilled", None)
                 if callable(prefill_fn):
                     await asyncio.gather(
                         self._wait_for_dave_ready(vc, timeout=8.0),
@@ -1108,6 +1154,10 @@ class GuildPlayer:
                     exc,
                     extra={"guild_id": self.guild_id},
                 )
+                if outgoing_source is not None:
+                    with contextlib.suppress(Exception):
+                        outgoing_source.cleanup()
+                    outgoing_source = None
                 self._cleanup_active_source()
                 self._consecutive_failures += 1
                 self.transition(PlayerState.IDLE)
@@ -1426,10 +1476,16 @@ class GuildPlayer:
         }
 
     def _schedule_preresolve_locked(self) -> None:
+        now = time.monotonic()
         candidates = [
             track
             for track in self.queue.items[:3]
-            if not track.metadata.stream_url or track.metadata.needs_stream_refresh
+            if not track.metadata.stream_url
+            or track.metadata.needs_stream_refresh
+            or (
+                track.metadata.stream_expires_at is not None
+                and track.metadata.stream_expires_at <= now + 90.0
+            )
         ]
         if not candidates:
             return
@@ -1446,7 +1502,16 @@ class GuildPlayer:
             ytdlp = getattr(self.bot, "ytdlp_provider", None)
             for track in candidates:
                 try:
-                    if not track.metadata.stream_url or track.metadata.needs_stream_refresh:
+                    check_now = time.monotonic()
+                    expiring = (
+                        track.metadata.stream_expires_at is not None
+                        and track.metadata.stream_expires_at <= check_now + 90.0
+                    )
+                    if (
+                        not track.metadata.stream_url
+                        or track.metadata.needs_stream_refresh
+                        or expiring
+                    ):
                         is_deferred_meta = bool(getattr(track.metadata, "search_query", None)) or (
                             is_metadata_only_url(track.metadata.webpage_url)
                         )
@@ -1464,8 +1529,11 @@ class GuildPlayer:
                         ):
                             resolved = await ytdlp.resolve_stream(track.metadata)
                         else:
-                            resolved = await self.bot.media_resolver.ensure_stream_ready(
-                                track.metadata
+                            resolved = await _call_ensure_stream_ready(
+                                self.bot.media_resolver,
+                                track.metadata,
+                                guild_id=self.guild_id,
+                                force_ffmpeg=self._active_backend == "ffmpeg",
                             )
                         track.metadata = resolved
                 except asyncio.CancelledError:
@@ -1755,6 +1823,7 @@ class GuildPlayer:
                 while self.state in {PlayerState.PLAYING, PlayerState.PAUSED}:
                     await asyncio.sleep(7.0)
                     if self.state == PlayerState.PLAYING:
+                        self._schedule_preresolve_locked()
                         if self.assigned_bot_index != 0:
                             await self.bot.refresh_now_playing_panel(
                                 self.guild_id, bot_index=self.assigned_bot_index
