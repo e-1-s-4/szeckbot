@@ -1138,7 +1138,7 @@ class GuildPlayer:
 
                 install_audio_player_pacing_patch()
                 self._tune_voice_encoder(vc)
-                vc.play(transformer, after=after_playing)
+                vc.play(transformer, **self._build_vc_play_kwargs(vc, after=after_playing))
                 self._tune_voice_encoder(vc)
                 logger.info(
                     "Started playback: '%s' (provider=%s, backend=%s, volume=%d%%, filter=%s, start=%.1fs)",
@@ -1444,14 +1444,43 @@ class GuildPlayer:
         self._schedule_inactivity_check_locked(settings)
         await self._refresh_panel_soon(force=True)
 
+    @staticmethod
+    def _target_opus_kbps(vc: Any) -> int:
+        channel = getattr(vc, "channel", None)
+        raw_bitrate = getattr(channel, "bitrate", 128000) or 128000
+        return max(64, min(384, int(raw_bitrate) // 1000))
+
+    def _build_vc_play_kwargs(
+        self, vc: Any, *, after: Callable[[Exception | None], Any]
+    ) -> dict[str, Any]:
+        """Supply studio Opus parameters only when vc.play supports them cleanly."""
+        kwargs: dict[str, Any] = {"after": after}
+        desired = {
+            "application": "audio",
+            "bitrate": self._target_opus_kbps(vc),
+            "fec": True,
+            "expected_packet_loss": 0.02,
+            "bandwidth": "full",
+            "signal_type": "music",
+        }
+        side_effect = getattr(vc.play, "side_effect", None)
+        inspect_fn = side_effect if callable(side_effect) else vc.play
+        try:
+            params = inspect.signature(inspect_fn).parameters
+        except (TypeError, ValueError):
+            return kwargs
+        accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        for k, v in desired.items():
+            if accepts_var_kw or k in params:
+                kwargs[k] = v
+        return kwargs
+
     def _tune_voice_encoder(self, vc: Any) -> None:
-        """Align Opus encoder bitrate/bandwidth/signal/complexity with voice channel capability and enable FEC."""
+        """Align Opus encoder bitrate/bandwidth/signal/complexity/VBR with voice channel capability."""
         encoder = getattr(vc, "encoder", None)
         if encoder is None:
             return
-        channel = getattr(vc, "channel", None)
-        raw_bitrate = getattr(channel, "bitrate", 128000) or 128000
-        target_kbps = max(64, min(256, int(raw_bitrate) // 1000))
+        target_kbps = self._target_opus_kbps(vc)
         with contextlib.suppress(Exception):
             if hasattr(encoder, "set_bitrate"):
                 encoder.set_bitrate(target_kbps)
@@ -1459,14 +1488,48 @@ class GuildPlayer:
                 encoder.set_fec(True)
             if hasattr(encoder, "set_expected_packet_loss_percent"):
                 encoder.set_expected_packet_loss_percent(0.02)
-            if hasattr(encoder, "set_bandwidth") and hasattr(discord.opus, "BANDWIDTH_FULL"):
-                encoder.set_bandwidth(discord.opus.BANDWIDTH_FULL)
-            if hasattr(encoder, "set_signal_type") and hasattr(discord.opus, "SIGNAL_MUSIC"):
-                encoder.set_signal_type(discord.opus.SIGNAL_MUSIC)
-            if hasattr(encoder, "set_application") and hasattr(discord.opus, "APPLICATION_AUDIO"):
-                encoder.set_application(discord.opus.APPLICATION_AUDIO)
+            if hasattr(encoder, "set_bandwidth"):
+                bw_legacy = getattr(discord.opus, "BANDWIDTH_FULL", None)
+                try:
+                    encoder.set_bandwidth("full")
+                except (TypeError, ValueError, KeyError):
+                    if bw_legacy is not None:
+                        encoder.set_bandwidth(bw_legacy)
+            if hasattr(encoder, "set_signal_type"):
+                sig_legacy = getattr(discord.opus, "SIGNAL_MUSIC", None)
+                try:
+                    encoder.set_signal_type("music")
+                except (TypeError, ValueError, KeyError):
+                    if sig_legacy is not None:
+                        encoder.set_signal_type(sig_legacy)
+            if hasattr(encoder, "set_application"):
+                app_legacy = getattr(discord.opus, "APPLICATION_AUDIO", None)
+                try:
+                    encoder.set_application("audio")
+                except (TypeError, ValueError, KeyError):
+                    if app_legacy is not None:
+                        encoder.set_application(app_legacy)
             if hasattr(encoder, "set_complexity"):
                 encoder.set_complexity(10)
+
+            # Configure native libopus CTL options only on genuine discord.opus.Encoder C pointers.
+            if isinstance(encoder, discord.opus.Encoder):
+                opus_lib = getattr(discord.opus, "_lib", None)
+                enc_state = getattr(encoder, "_state", None)
+                if opus_lib is not None and enc_state is not None and hasattr(opus_lib, "opus_encoder_ctl"):
+                    for req_id, val in (
+                        (4000, 2049),  # OPUS_SET_APPLICATION_REQUEST -> OPUS_APPLICATION_AUDIO
+                        (4006, 1),     # OPUS_SET_VBR_REQUEST -> enabled
+                        (4020, 0),     # OPUS_SET_VBR_CONSTRAINT_REQUEST -> unconstrained VBR
+                        (4010, 10),    # OPUS_SET_COMPLEXITY_REQUEST -> max quality (10)
+                        (4036, 16),    # OPUS_SET_LSB_DEPTH_REQUEST -> 16-bit PCM depth
+                    ):
+                        with contextlib.suppress(Exception):
+                            opus_lib.opus_encoder_ctl(enc_state, req_id, val)
+
+    def schedule_preresolve(self) -> None:
+        """Schedule stream URL pre-resolution for head-of-queue tracks after queue edits."""
+        self._schedule_preresolve_locked()
 
     def audio_health(self) -> dict[str, Any]:
         """Return non-blocking snapshot of PCM buffer health and live audio levels."""
@@ -1852,17 +1915,28 @@ class GuildPlayer:
         async def _ticker() -> None:
             try:
                 while self.state in {PlayerState.PLAYING, PlayerState.PAUSED}:
-                    await asyncio.sleep(7.0)
-                    if self.state == PlayerState.PLAYING:
-                        self._panel_tick_count += 1
-                        if self._panel_tick_count % 4 == 0:
-                            self._schedule_preresolve_locked()
+                    await asyncio.sleep(2.0)
+                    if self.state != PlayerState.PLAYING:
+                        continue
+                    self._panel_tick_count += 1
+                    if self._panel_tick_count % 14 == 0:
+                        self._schedule_preresolve_locked()
+                    if self._panel_tick_count % 4 == 0:
                         if self.assigned_bot_index != 0:
                             await self.bot.refresh_now_playing_panel(
                                 self.guild_id, bot_index=self.assigned_bot_index
                             )
                         else:
                             await self.bot.refresh_now_playing_panel(self.guild_id)
+                        continue
+                    web_srv = getattr(self.bot, "web_server", None)
+                    ws_hub = getattr(web_srv, "ws_hub", None) if web_srv is not None else None
+                    has_subs = getattr(ws_hub, "has_subscribers", None) if ws_hub is not None else None
+                    if callable(has_subs) and has_subs(self.guild_id, self.assigned_bot_index):
+                        with contextlib.suppress(Exception):
+                            await ws_hub.broadcast_state(  # type: ignore[union-attr]
+                                self.guild_id, bot_index=self.assigned_bot_index
+                            )
             except asyncio.CancelledError:
                 return
 
@@ -2203,7 +2277,7 @@ class GuildPlayer:
 
             install_audio_player_pacing_patch()
             self._tune_voice_encoder(vc)
-            vc.play(clip_tx, after=_after_clip)
+            vc.play(clip_tx, **self._build_vc_play_kwargs(vc, after=_after_clip))
             self._tune_voice_encoder(vc)
 
         with contextlib.suppress(TimeoutError):

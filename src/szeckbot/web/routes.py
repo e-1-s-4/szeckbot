@@ -203,6 +203,7 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/player/filter", self.player_filter)
 
         app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
+        app.router.add_post("/api/guilds/{guild_id}/queue/jump", self.queue_jump)
         app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
         app.router.add_post("/api/guilds/{guild_id}/queue/reverse", self.queue_reverse)
         app.router.add_post("/api/guilds/{guild_id}/queue/dedupe", self.queue_dedupe)
@@ -1383,12 +1384,31 @@ class ApiRouter:
         async with player.lock:
             try:
                 player.queue.move(from_pos, to_pos)
+                player.schedule_preresolve()
             except IndexError as exc:
                 return web.json_response({"error": str(exc)}, status=400)
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
                 "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_jump(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        pos = _safe_int(body.get("position", body.get("pos", 0)), "queue position")
+        if pos < 1:
+            return web.json_response({"error": "Queue position must be >= 1."}, status=400)
+        try:
+            jumped = await player.jump(pos)
+        except IndexError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "jumpedTitle": jumped.metadata.title,
                 "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
             }
         )
@@ -1404,6 +1424,7 @@ class ApiRouter:
                 player.queue.smart_shuffle(recent_urls=recent)
             else:
                 player.queue.shuffle()
+            player.schedule_preresolve()
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
@@ -1416,6 +1437,7 @@ class ApiRouter:
         _, gid, bidx, member, player, _ = await self._control_guard(request)
         async with player.lock:
             count = player.queue.reverse()
+            player.schedule_preresolve()
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
@@ -1429,6 +1451,7 @@ class ApiRouter:
         _, gid, bidx, member, player, _ = await self._control_guard(request)
         async with player.lock:
             removed = player.queue.dedupe()
+            player.schedule_preresolve()
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
@@ -1489,6 +1512,7 @@ class ApiRouter:
                     status=403,
                 )
             removed = player.queue.remove(pos)
+            player.schedule_preresolve()
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {

@@ -112,6 +112,8 @@ class CrossfadeAudioSource(discord.AudioSource):
         duration = max(0.1, min(8.0, float(crossfade_seconds)))
         self._total_frames = max(5, round(duration * _FRAMES_PER_SECOND))
         self._frame_idx = 0
+        self._last_in_gain = 1.0
+        self._early_eof_recovery = False
         self._cleaned = False
 
     def is_opus(self) -> bool:
@@ -160,7 +162,14 @@ class CrossfadeAudioSource(discord.AudioSource):
         if out is None or self._frame_idx >= self._total_frames:
             if out is not None:
                 self._release_outgoing()
-            return self._incoming.read()
+            in_frame = self._incoming.read()
+            if not in_frame:
+                return b""
+            if self._early_eof_recovery and self._last_in_gain < 0.995:
+                self._last_in_gain = min(1.0, self._last_in_gain + 0.08)
+                return _mix_s16le_frames(b"", in_frame, 0.0, self._last_in_gain)
+            self._early_eof_recovery = False
+            return in_frame
 
         progress = (self._frame_idx + 1) / self._total_frames
         angle = progress * (math.pi * 0.5)
@@ -172,11 +181,16 @@ class CrossfadeAudioSource(discord.AudioSource):
         if not out_frame:
             self._release_outgoing()
             in_frame = self._incoming.read()
-            return in_frame if in_frame else b""
+            if not in_frame:
+                return b""
+            self._early_eof_recovery = in_gain < 0.95
+            self._last_in_gain = in_gain
+            return _mix_s16le_frames(b"", in_frame, 0.0, in_gain)
 
         in_frame = self._incoming.read()
         if self._frame_idx >= self._total_frames:
             self._release_outgoing()
+        self._last_in_gain = in_gain
         if not in_frame:
             return _mix_s16le_frames(out_frame, b"", out_gain, in_gain)
         return _mix_s16le_frames(out_frame, in_frame, out_gain, in_gain)

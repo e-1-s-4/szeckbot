@@ -62,13 +62,61 @@ _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
 _PCM_BUFFER_FRAMES = 750  # 15.0s of 20ms 48kHz stereo s16le frames (~2.88 MB)
-_PCM_PREFILL_FRAMES = 40  # 800ms startup cushion before voice thread starts reading
+_PCM_PREFILL_FRAMES = 50  # 1.0s startup cushion before voice thread starts reading
 _PCM_PREFILL_MAX_WAIT_SECONDS = 2.0  # Wait for slow YouTube TLS handshakes before vc.play()
 _PCM_PREFILL_QUIET_SECONDS = 0.08  # Start once frames arrive and the stream pauses
 _PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
 
 
 _SILENCE_FRAME = b"\x00" * discord.opus.Encoder.FRAME_SIZE
+_ARESAMPLE_SPEC_LOCK = threading.Lock()
+_ARESAMPLE_SPEC_CACHE: str | None = None
+
+
+def _get_aresample_spec() -> str:
+    """Return highest-quality aresample filter spec supported by the local FFmpeg binary."""
+    global _ARESAMPLE_SPEC_CACHE
+    with _ARESAMPLE_SPEC_LOCK:
+        if _ARESAMPLE_SPEC_CACHE is not None:
+            return _ARESAMPLE_SPEC_CACHE
+        spec = "aresample=48000:async=1:first_pts=0"
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            with contextlib.suppress(Exception):
+                res = subprocess.run(  # noqa: S603
+                    [ffmpeg_bin, "-hide_banner", "-h", "filter=aresample"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                    check=False,
+                )
+                if res.returncode == 0 and "soxr" in (res.stdout or "").lower():
+                    spec = "aresample=48000:async=1:first_pts=0:resampler=soxr:precision=28:cheby=1"
+        _ARESAMPLE_SPEC_CACHE = spec
+        return spec
+
+
+def _fade_in_pcm_head(frame: bytes, ramp_samples: int = 96) -> bytes:
+    """Apply a 1ms micro-ramp to frame onset after an underrun so resumption is clickless."""
+    usable = len(frame) - (len(frame) % 2)
+    if usable <= 4:
+        return frame
+    samples = array("h")
+    total_samples = usable // 2
+    n = min(ramp_samples, total_samples)
+    if n <= 1:
+        return frame
+    samples.frombytes(frame[: n * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    denom = float(n)
+    for i in range(n):
+        # Stereo pairs share gain so L/R image stays centered during ramp-in.
+        gain = ((i // 2) * 2 + 1) / denom
+        samples[i] = int(samples[i] * gain)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes() + frame[n * 2 :]
 
 
 def _pcm_frame_peak(frame: bytes) -> int:
@@ -224,18 +272,19 @@ def build_ffmpeg_options(
         filtergraph = build_ffmpeg_filtergraph(filter_profile, fade_in_seconds=effective_fade)
     elif effective_fade > 0.05:
         filtergraph = build_ffmpeg_filtergraph(FilterProfile(), fade_in_seconds=effective_fade)
+    resample_spec = _get_aresample_spec()
     if filtergraph:
         if "aresample=" not in filtergraph:
-            filtergraph = f"{filtergraph},aresample=48000:async=1:first_pts=0"
+            filtergraph = f"{filtergraph},{resample_spec}"
         elif "async=" not in filtergraph:
             filtergraph = re.sub(
                 r"aresample=48000(?![:\w])",
-                "aresample=48000:async=1:first_pts=0",
+                resample_spec,
                 filtergraph,
             )
         option_parts.append(f'-af "{filtergraph}"')
     else:
-        option_parts.append('-af "aresample=48000:async=1:first_pts=0"')
+        option_parts.append(f'-af "{resample_spec}"')
 
     return {
         "before_options": " ".join(before_parts),
@@ -266,6 +315,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         self._underrun_count = 0
         self._last_rms = 0.0
         self._last_peak = 0.0
+        self._last_real_frame: bytes | None = None
+        self._had_recent_underrun = False
         self._pcm_queue: queue.Queue[bytes] = queue.Queue(maxsize=max(1, int(buffer_frames)))
         self._pcm_stop = threading.Event()
         self._pcm_eof = False
@@ -335,7 +386,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
     def _pcm_reader_loop(self) -> None:
         """Continuously drain FFmpeg stdout in chunks into a bounded jitter buffer off the voice thread."""
         frame_size = discord.opus.Encoder.FRAME_SIZE
-        chunk_size = frame_size * 16
+        chunk_size = frame_size * 32
         stdout: Any = getattr(self, "_stdout", None)
         read1_fn = getattr(stdout, "read1", None) if stdout is not None else None
         buf = bytearray()
@@ -434,6 +485,10 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 self._pcm_eof = True
                 return b""
             self._consecutive_underruns = 0
+            self._last_real_frame = frame
+            if getattr(self, "_had_recent_underrun", False):
+                self._had_recent_underrun = False
+                return _fade_in_pcm_head(frame)
             return frame
 
         while not self._pcm_stop.is_set():
@@ -448,13 +503,18 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                     self._pcm_eof = True
                     return b""
                 self._consecutive_underruns = 0
+                self._last_real_frame = frame
+                if getattr(self, "_had_recent_underrun", False):
+                    self._had_recent_underrun = False
+                    return _fade_in_pcm_head(frame)
                 return frame
             if self._pcm_frames_read > 0 and self._consecutive_underruns < _PCM_UNDERRUN_LIMIT:
                 self._consecutive_underruns += 1
                 self._underrun_count = getattr(self, "_underrun_count", 0) + 1
+                self._had_recent_underrun = True
                 if self._consecutive_underruns in {5, 50}:
                     logger.debug(
-                        "FFmpeg PCM buffer underrun; padding 20ms silence (%d/%d)",
+                        "FFmpeg PCM buffer underrun; injecting silence frame (%d/%d)",
                         self._consecutive_underruns,
                         _PCM_UNDERRUN_LIMIT,
                     )
@@ -473,6 +533,10 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 self._pcm_eof = True
                 return b""
             self._consecutive_underruns = 0
+            self._last_real_frame = frame
+            if getattr(self, "_had_recent_underrun", False):
+                self._had_recent_underrun = False
+                return _fade_in_pcm_head(frame)
             return frame
         self._pcm_eof = True
         return b""
@@ -481,7 +545,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         frame = self._read_buffered_frame()
         if frame:
             self._pcm_frames_read += 1
-            if self._pcm_frames_read % 10 == 1:
+            if self._pcm_frames_read % 5 == 1:
                 rms, peak_norm = _pcm_frame_levels(frame)
                 self._last_rms = rms
                 self._last_peak = peak_norm

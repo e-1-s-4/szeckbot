@@ -190,6 +190,7 @@ class QueueCog(
                     return
 
             removed = player.queue.remove_range(start, end)
+            player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         if len(removed) == 1:
             msg = f"Removed **{removed[0].metadata.title}** from position #{start}."
@@ -220,6 +221,7 @@ class QueueCog(
         async with player.lock:
             try:
                 moved = player.queue.move(from_pos, to_pos)
+                player.schedule_preresolve()
             except IndexError as exc:
                 await interaction.response.send_message(
                     embed=error_embed("Invalid Position", str(exc)),
@@ -257,6 +259,7 @@ class QueueCog(
         async with player.lock:
             try:
                 track_a, track_b = player.queue.swap(pos_a, pos_b)
+                player.schedule_preresolve()
             except IndexError as exc:
                 await interaction.response.send_message(
                     embed=error_embed("Invalid Position", str(exc)),
@@ -336,6 +339,7 @@ class QueueCog(
                 )
                 return
             player.queue.shuffle()
+            player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
@@ -374,6 +378,7 @@ class QueueCog(
                 )
                 return
             count = player.queue.reverse()
+            player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed("Queue Reversed", f"Reversed **{count}** queued tracks.")
@@ -422,6 +427,7 @@ class QueueCog(
         player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             removed = player.queue.dedupe()
+            player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=info_embed("Queue Deduplicated", f"Removed **{removed}** duplicate track(s).")
@@ -481,6 +487,7 @@ class QueueCog(
                 )
                 return
             player.queue.smart_shuffle(recent_urls=recent_urls)
+            player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(

@@ -36,6 +36,47 @@ interface FilterStudioProps {
   onApplied?: () => void;
 }
 
+const PRESET_DSP_NOTES: Record<string, string> = {
+  off: "Bit-exact clean PCM passthrough (zero DSP coloration).",
+  bassboost: "+9 dB @ 60 Hz sub-bass + +5 dB @ 120 Hz punch shelf.",
+  bassboost_high: "+13 dB @ 50 Hz, +9 dB @ 100 Hz, +4 dB @ 200 Hz heavy club low-end.",
+  nightcore: "1.25x tempo & pitch shift with SOXR resampling.",
+  vaporwave: "0.80x slowed tempo & pitch shift.",
+  daycore: "0.85x relaxed tempo & pitch shift.",
+  chipmunk: "1.40x high-pitch shift with SOXR resampling.",
+  "8d": "Continuous 0.125 Hz 360-degree stereo orbital autopanner.",
+  tremolo: "4.0 Hz amplitude modulation (0.6 depth).",
+  vibrato: "6.0 Hz pitch vibrato modulation.",
+  party: "+6 dB low-end, +4 dB highs, subtle 4 Hz shimmer.",
+  karaoke: "Mid-channel center vocal attenuation (stereotools mlev=0.03).",
+  treble: "+7 dB @ 8 kHz & +5 dB @ 12 kHz crisp air boost.",
+  soft: "4.5 kHz warm low-pass roll-off with +2 dB @ 300 Hz body.",
+  slowed_reverb: "0.85x tempo/pitch + warm studio hall tail.",
+  lofi: "0.96x warm vinyl pitch, 140 Hz–3.6 kHz analog tape bandpass.",
+};
+
+function profileToFilterConfig(profile: FilterProfilePayload): FilterConfig {
+  return {
+    key: profile.key || "custom",
+    label: profile.label || "Custom",
+    speed: profile.speed,
+    pitch: profile.pitch,
+    bass: profile.bass,
+    treble: profile.treble,
+    loudnorm: profile.loudnorm,
+    compressor: profile.compressor,
+    stereoWidth: profile.stereoWidth,
+    mono: profile.mono,
+    vocalBoost: profile.vocalBoost,
+    reverb: profile.reverb,
+    echo: profile.echo,
+    eqBands:
+      Array.isArray(profile.eqBands) && profile.eqBands.length === 10
+        ? [...profile.eqBands]
+        : [...ZERO_EQ],
+  };
+}
+
 export function FilterStudio({
   guildId = null,
   botIndex = 0,
@@ -45,7 +86,9 @@ export function FilterStudio({
   apiOpts,
   onApplied,
 }: FilterStudioProps) {
-  const [config, setConfig] = useState<FilterConfig>(BUILTIN_PRESETS[0]);
+  const [config, setConfig] = useState<FilterConfig>(() =>
+    activeProfile ? profileToFilterConfig(activeProfile) : BUILTIN_PRESETS[0],
+  );
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedGraph, setCopiedGraph] = useState(false);
   const [savedPresets, setSavedPresets] = useState<UserFilterPreset[]>([]);
@@ -96,29 +139,11 @@ export function FilterStudio({
     };
   }, [authenticated, apiOpts]);
 
-  const syncFromPlayer = () => {
+  const handleManualSync = () => {
     if (!activeProfile) {
       return;
     }
-    setConfig({
-      key: activeProfile.key || "custom",
-      label: activeProfile.label || "Custom",
-      speed: activeProfile.speed,
-      pitch: activeProfile.pitch,
-      bass: activeProfile.bass,
-      treble: activeProfile.treble,
-      loudnorm: activeProfile.loudnorm,
-      compressor: activeProfile.compressor,
-      stereoWidth: activeProfile.stereoWidth,
-      mono: activeProfile.mono,
-      vocalBoost: activeProfile.vocalBoost,
-      reverb: activeProfile.reverb,
-      echo: activeProfile.echo,
-      eqBands:
-        Array.isArray(activeProfile.eqBands) && activeProfile.eqBands.length === 10
-          ? [...activeProfile.eqBands]
-          : [...ZERO_EQ],
-    });
+    setConfig(profileToFilterConfig(activeProfile));
     setFeedback({ kind: "ok", text: `Synced from active filter (${activeProfile.label}).` });
   };
 
@@ -318,7 +343,7 @@ export function FilterStudio({
           {authenticated && activeProfile && (
             <button
               type="button"
-              onClick={syncFromPlayer}
+              onClick={handleManualSync}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-white/10 bg-[#121722] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -391,6 +416,11 @@ export function FilterStudio({
               );
             })}
           </div>
+          {PRESET_DSP_NOTES[config.key] && (
+            <p className="mt-2.5 font-mono text-[11px] text-slate-400">
+              DSP Stage ({config.label}): {PRESET_DSP_NOTES[config.key]}
+            </p>
+          )}
         </div>
 
         {authenticated && (

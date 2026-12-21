@@ -282,6 +282,11 @@ class WebSocketHub:
             if sub not in bucket:
                 bucket.append(sub)
 
+    def has_subscribers(self, guild_id: int, bot_index: int = 0) -> bool:
+        """Return True if at least one live WebSocket subscriber is watching this player."""
+        bucket = self._guild_buckets.get((guild_id, bot_index))
+        return bool(bucket and any(not s.ws.closed for s in bucket))
+
     async def handle_ws(self, request: web.Request) -> web.StreamResponse:
         ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=65536)
         await ws.prepare(request)

@@ -31,6 +31,7 @@ from szeckbot.utils.permissions import (
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+    from szeckbot.db.models import GuildSettings
 
 logger = logging.getLogger(__name__)
 _AUTOCOMPLETE_TTL_SECONDS = 20.0
@@ -1100,6 +1101,15 @@ class PlaybackCog(commands.Cog):
             with contextlib.suppress(Exception):
                 await message.delete()
 
+    def _guild_players(self, guild_id: int) -> list[Any]:
+        all_fn = getattr(self.bot.players, "all_for_guild", None)
+        if callable(all_fn):
+            res = all_fn(guild_id)
+            if isinstance(res, (list, tuple)) and res:
+                return list(res)
+        existing = self.bot.players.get_existing(guild_id)
+        return [existing] if existing is not None else []
+
     @commands.Cog.listener()
     async def on_voice_state_update(
         self,
@@ -1126,28 +1136,29 @@ class PlaybackCog(commands.Cog):
                 await player.evaluate_voice_presence(settings)
             return
 
-        vc = player.get_voice_client()
-        vc_channel = getattr(vc, "channel", None) if vc is not None else None
-        if (
-            vc is not None
-            and vc.is_connected()
-            and vc_channel is not None
-            and (before.channel == vc_channel or after.channel == vc_channel)
-        ):
-            settings = await self.bot.settings_repo.get_settings(guild.id)
-            await player.evaluate_voice_presence(settings)
+        cached_settings: GuildSettings | None = None
+        for p in self._guild_players(guild.id):
+            vc = p.get_voice_client()
+            vc_channel = getattr(vc, "channel", None) if vc is not None else None
+            if (
+                vc is not None
+                and vc.is_connected()
+                and vc_channel is not None
+                and (before.channel == vc_channel or after.channel == vc_channel)
+            ):
+                if cached_settings is None:
+                    cached_settings = await self.bot.settings_repo.get_settings(guild.id)
+                await p.evaluate_voice_presence(cached_settings)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
             return
-        player = self.bot.players.get_existing(channel.guild.id, bot_index=0)
-        if player is None:
-            return
-        vc = player.get_voice_client()
-        vc_channel = getattr(vc, "channel", None) if vc is not None else None
-        if vc_channel is not None and getattr(vc_channel, "id", None) == channel.id:
-            await player.handle_bot_disconnected()
+        for player in self._guild_players(channel.guild.id):
+            vc = player.get_voice_client()
+            vc_channel = getattr(vc, "channel", None) if vc is not None else None
+            if vc_channel is not None and getattr(vc_channel, "id", None) == channel.id:
+                await player.handle_bot_disconnected()
 
 
 @app_commands.context_menu(name="Add to Queue")

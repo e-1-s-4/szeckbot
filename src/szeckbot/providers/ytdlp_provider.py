@@ -348,6 +348,9 @@ class YtDlpProvider:
         )
         self._search_cache: OrderedDict[str, tuple[float, list[TrackMetadata]]] = OrderedDict()
         self._stream_cache: OrderedDict[str, tuple[float, TrackMetadata]] = OrderedDict()
+        self._inflight_searches: dict[str, asyncio.Task[list[TrackMetadata]]] = {}
+        self._inflight_urls: dict[str, asyncio.Task[TrackMetadata | PlaylistResolution]] = {}
+        self._inflight_streams: dict[str, asyncio.Task[TrackMetadata]] = {}
 
     @property
     def default_search_source(self) -> str:
@@ -470,39 +473,52 @@ class YtDlpProvider:
         if self._metrics is not None:
             self._metrics.cache_misses += 1
 
-        if norm_source == "bandcamp":
-            raise TrackUnavailableError(
-                "Bandcamp does not support keyword search here; paste a direct Bandcamp track or album URL instead."
-            )
-        prefix = "scsearch" if norm_source == "soundcloud" else "ytsearch"
-        search_expr = f"{prefix}{bounded_limit}:{clean}"
-        opts = self._base_options(flat=True, playlist_end=bounded_limit)
-        breaker_key = "soundcloud" if norm_source == "soundcloud" else "youtube"
+        existing = self._inflight_searches.get(cache_key)
+        if existing is not None and not existing.done():
+            return list(await asyncio.shield(existing))
 
+        async def _execute() -> list[TrackMetadata]:
+            if norm_source == "bandcamp":
+                raise TrackUnavailableError(
+                    "Bandcamp does not support keyword search here; paste a direct Bandcamp track or album URL instead."
+                )
+            prefix = "scsearch" if norm_source == "soundcloud" else "ytsearch"
+            search_expr = f"{prefix}{bounded_limit}:{clean}"
+            opts = self._base_options(flat=True, playlist_end=bounded_limit)
+            breaker_key = "soundcloud" if norm_source == "soundcloud" else "youtube"
+
+            try:
+                info = await self._run_extract(search_expr, opts, provider_key=breaker_key)
+            except Exception as exc:
+                if isinstance(exc, (ProviderRateLimitError, ProviderTemporaryError)):
+                    raise
+                raise _classify_ytdlp_error(exc) from exc
+
+            entries = info.get("entries")
+            if not entries:
+                raise TrackNotFoundError(f"No results found for '{clean}'.")
+
+            results: list[TrackMetadata] = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                track = _info_to_track(entry, include_stream=False)
+                if track.webpage_url:
+                    results.append(track)
+
+            if not results:
+                raise TrackNotFoundError(f"No playable results found for '{clean}'.")
+            final = results[:bounded_limit]
+            self._set_cached_search(cache_key, final)
+            return final
+
+        task = asyncio.create_task(_execute())
+        self._inflight_searches[cache_key] = task
         try:
-            info = await self._run_extract(search_expr, opts, provider_key=breaker_key)
-        except Exception as exc:
-            if isinstance(exc, (ProviderRateLimitError, ProviderTemporaryError)):
-                raise
-            raise _classify_ytdlp_error(exc) from exc
-
-        entries = info.get("entries")
-        if not entries:
-            raise TrackNotFoundError(f"No results found for '{clean}'.")
-
-        results: list[TrackMetadata] = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            track = _info_to_track(entry, include_stream=False)
-            if track.webpage_url:
-                results.append(track)
-
-        if not results:
-            raise TrackNotFoundError(f"No playable results found for '{clean}'.")
-        final = results[:bounded_limit]
-        self._set_cached_search(cache_key, final)
-        return final
+            return list(await asyncio.shield(task))
+        finally:
+            if self._inflight_searches.get(cache_key) is task and task.done():
+                self._inflight_searches.pop(cache_key, None)
 
     async def search_best_match(
         self,
@@ -557,43 +573,57 @@ class YtDlpProvider:
         self, url: str, *, max_playlist_items: int = 100
     ) -> TrackMetadata | PlaylistResolution:
         validated_url = await validate_http_url_async(url)
-        is_playlist = _is_playlist_url(validated_url)
-        opts = self._base_options(
-            flat=is_playlist,
-            playlist_end=max_playlist_items if is_playlist else None,
-        )
+        dedupe_key = f"{max_playlist_items}:{validated_url.strip()}"
+        existing = self._inflight_urls.get(dedupe_key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
 
+        async def _execute() -> TrackMetadata | PlaylistResolution:
+            is_playlist = _is_playlist_url(validated_url)
+            opts = self._base_options(
+                flat=is_playlist,
+                playlist_end=max_playlist_items if is_playlist else None,
+            )
+
+            try:
+                info = await self._run_extract(
+                    validated_url, opts, provider_key=_detect_provider(validated_url)
+                )
+            except Exception as exc:
+                if isinstance(exc, (ProviderRateLimitError, ProviderTemporaryError)):
+                    raise
+                raise _classify_ytdlp_error(exc) from exc
+
+            entries = info.get("entries")
+            if isinstance(entries, list) or info.get("_type") == "playlist":
+                raw_entries = list(entries or [])
+                tracks: list[TrackMetadata] = []
+                for entry in raw_entries[:max_playlist_items]:
+                    if isinstance(entry, dict):
+                        track = _info_to_track(entry, include_stream=False)
+                        if track.webpage_url:
+                            tracks.append(track)
+                if not tracks:
+                    raise TrackNotFoundError("Playlist contained no playable tracks.")
+                playlist_title = sanitize_input_text(
+                    str(info.get("title") or "Playlist"), max_length=200
+                )
+                return PlaylistResolution(
+                    title=playlist_title or "Playlist",
+                    webpage_url=validated_url,
+                    tracks=tracks,
+                    truncated=len(raw_entries) > max_playlist_items,
+                )
+
+            return _info_to_track(info, include_stream=True)
+
+        task = asyncio.create_task(_execute())
+        self._inflight_urls[dedupe_key] = task
         try:
-            info = await self._run_extract(
-                validated_url, opts, provider_key=_detect_provider(validated_url)
-            )
-        except Exception as exc:
-            if isinstance(exc, (ProviderRateLimitError, ProviderTemporaryError)):
-                raise
-            raise _classify_ytdlp_error(exc) from exc
-
-        entries = info.get("entries")
-        if isinstance(entries, list) or info.get("_type") == "playlist":
-            raw_entries = list(entries or [])
-            tracks: list[TrackMetadata] = []
-            for entry in raw_entries[:max_playlist_items]:
-                if isinstance(entry, dict):
-                    track = _info_to_track(entry, include_stream=False)
-                    if track.webpage_url:
-                        tracks.append(track)
-            if not tracks:
-                raise TrackNotFoundError("Playlist contained no playable tracks.")
-            playlist_title = sanitize_input_text(
-                str(info.get("title") or "Playlist"), max_length=200
-            )
-            return PlaylistResolution(
-                title=playlist_title or "Playlist",
-                webpage_url=validated_url,
-                tracks=tracks,
-                truncated=len(raw_entries) > max_playlist_items,
-            )
-
-        return _info_to_track(info, include_stream=True)
+            return await asyncio.shield(task)
+        finally:
+            if self._inflight_urls.get(dedupe_key) is task and task.done():
+                self._inflight_urls.pop(dedupe_key, None)
 
     async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
         now = time.monotonic()
@@ -610,49 +640,67 @@ class YtDlpProvider:
                 self._metrics.cache_hits += 1
             return cached_stream
 
-        client_ladder: tuple[str | None, ...] = (
-            (None, "android_vr", "web_safari") if track.provider == "youtube" else (None,)
-        )
+        existing = self._inflight_streams.get(cache_key)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
 
-        last_exc: Exception | None = None
-        info: dict[str, Any] | None = None
-        for yt_client in client_ladder:
-            opts = self._base_options(flat=False, playlist_end=None, youtube_client=yt_client)
-            try:
-                info = await self._run_extract(
-                    validated_url, opts, provider_key=track.provider or "ytdlp"
-                )
-                break
-            except (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError, BotCheckError):
-                raise
-            except Exception as exc:
-                last_exc = exc
-                classified = _classify_ytdlp_error(exc)
-                if isinstance(
-                    classified,
-                    (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError, BotCheckError),
-                ):
-                    raise classified from exc
-                continue
-
-        if info is None:
-            if last_exc is not None:
-                raise _classify_ytdlp_error(last_exc) from last_exc
-            raise TrackUnavailableError(f"Could not extract '{track.title}'.")
-
-        if "entries" in info and isinstance(info["entries"], list) and info["entries"]:
-            first = info["entries"][0]
-            if isinstance(first, dict):
-                info = first
-
-        refreshed = _info_to_track(info, include_stream=True)
-        if not refreshed.stream_url:
-            raise TrackUnavailableError(
-                f"Could not extract playable audio stream for '{track.title}'."
+        async def _execute() -> TrackMetadata:
+            client_ladder: tuple[str | None, ...] = (
+                (None, "android_vr", "web_safari") if track.provider == "youtube" else (None,)
             )
-        if not refreshed.is_live:
-            self._set_cached_stream(cache_key, refreshed)
-        return refreshed
+
+            last_exc: Exception | None = None
+            info: dict[str, Any] | None = None
+            for yt_client in client_ladder:
+                opts = self._base_options(flat=False, playlist_end=None, youtube_client=yt_client)
+                try:
+                    info = await self._run_extract(
+                        validated_url, opts, provider_key=track.provider or "ytdlp"
+                    )
+                    break
+                except (
+                    CircuitOpenError,
+                    ProviderRateLimitError,
+                    AgeRestrictedError,
+                    BotCheckError,
+                ):
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    classified = _classify_ytdlp_error(exc)
+                    if isinstance(
+                        classified,
+                        (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError, BotCheckError),
+                    ):
+                        raise classified from exc
+                    continue
+
+            if info is None:
+                if last_exc is not None:
+                    raise _classify_ytdlp_error(last_exc) from last_exc
+                raise TrackUnavailableError(f"Could not extract '{track.title}'.")
+
+            if "entries" in info and isinstance(info["entries"], list) and info["entries"]:
+                first = info["entries"][0]
+                if isinstance(first, dict):
+                    info = first
+
+            refreshed = _info_to_track(info, include_stream=True)
+            if not refreshed.stream_url:
+                raise TrackUnavailableError(
+                    f"Could not extract playable audio stream for '{track.title}'."
+                )
+            if not refreshed.is_live:
+                self._set_cached_stream(cache_key, refreshed)
+            return refreshed
+
+        task = asyncio.create_task(_execute())
+        self._inflight_streams[cache_key] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if self._inflight_streams.get(cache_key) is task and task.done():
+                self._inflight_streams.pop(cache_key, None)
 
     async def get_related(
         self,

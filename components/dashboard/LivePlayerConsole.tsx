@@ -550,6 +550,26 @@ export function LivePlayerConsole({
     }
   };
 
+  const handleDeletePlaylist = async (playlistName: string) => {
+    if (!selectedGuildId) {
+      return;
+    }
+    setActionBusy(true);
+    try {
+      await apiRequest(
+        `/guilds/${selectedGuildId}/playlists/${encodeURIComponent(playlistName)}`,
+        { method: "DELETE" },
+        apiOpts,
+      );
+      await loadLibrary();
+      showNotice("ok", `Deleted playlist '${playlistName}'.`);
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not delete playlist.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedGuildId || !guildSettings) {
@@ -862,6 +882,40 @@ export function LivePlayerConsole({
                     listeners)
                   </p>
                 )}
+
+                {isPlaying && (playerState?.audioLevel || playerState?.bufferHealth) && (
+                  <div className="flex flex-wrap items-center gap-3 pt-1 font-mono text-[10px] text-slate-400">
+                    {playerState.audioLevel && (
+                      <div className="flex items-center gap-1.5" title="Live Voice PCM Signal">
+                        <span>DSP</span>
+                        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/10">
+                          <div
+                            className="h-full bg-indigo-400 transition-[width] duration-100"
+                            style={{
+                              width: `${Math.min(100, Math.round(playerState.audioLevel.rms * 240))}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="tabular-nums text-slate-300">
+                          {Math.round(playerState.audioLevel.peak * 100)}% pk
+                        </span>
+                      </div>
+                    )}
+                    {playerState.bufferHealth && activeBackend === "FFMPEG" && (
+                      <span
+                        className={`tabular-nums ${
+                          playerState.bufferHealth.underruns > 0
+                            ? "text-amber-300"
+                            : "text-emerald-400/90"
+                        }`}
+                        title="PCM Ring Buffer Depth & Underrun Count"
+                      >
+                        BUF {(playerState.bufferHealth.bufferFrames * 0.02).toFixed(2)}s ·{" "}
+                        {playerState.bufferHealth.underruns} drops
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -875,7 +929,7 @@ export function LivePlayerConsole({
                 disabled={!current || !duration || current.isLive || !canControl}
                 value={duration ? Math.min(duration, Math.floor(effectivePos)) : 0}
                 onChange={(e) => setScrubPos(Number(e.target.value))}
-                onMouseUp={() => {
+                onPointerUp={() => {
                   if (scrubPos != null && selectedGuildId) {
                     const target = scrubPos;
                     setScrubPos(null);
@@ -884,15 +938,7 @@ export function LivePlayerConsole({
                     });
                   }
                 }}
-                onTouchEnd={() => {
-                  if (scrubPos != null && selectedGuildId) {
-                    const target = scrubPos;
-                    setScrubPos(null);
-                    void postAction(`/guilds/${selectedGuildId}/player/seek`, {
-                      seconds: target,
-                    });
-                  }
-                }}
+                onPointerCancel={() => setScrubPos(null)}
                 onKeyUp={() => {
                   if (scrubPos != null && selectedGuildId) {
                     const target = scrubPos;
@@ -1026,12 +1072,33 @@ export function LivePlayerConsole({
               </div>
 
               {/* Volume */}
-              <div className="flex items-center gap-2 min-w-[155px]">
-                {(draftVolume ?? playerState?.volume ?? 80) === 0 ? (
-                  <VolumeX className="h-4 w-4 text-slate-500" />
-                ) : (
-                  <Volume2 className="h-4 w-4 text-slate-400" />
-                )}
+              <div className="flex items-center gap-2 min-w-[165px]">
+                <button
+                  type="button"
+                  disabled={!canControl || actionBusy}
+                  onClick={() => {
+                    if (!selectedGuildId || !playerState) {
+                      return;
+                    }
+                    const nextVol =
+                      (draftVolume ?? playerState.volume) === 0
+                        ? lastNonZeroVolumeRef.current || 80
+                        : 0;
+                    setDraftVolume(null);
+                    void postAction(`/guilds/${selectedGuildId}/player/volume`, {
+                      volume: nextVol,
+                    });
+                  }}
+                  aria-label={(draftVolume ?? playerState?.volume ?? 80) === 0 ? "Unmute" : "Mute"}
+                  title="Mute / Unmute (M)"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
+                >
+                  {(draftVolume ?? playerState?.volume ?? 80) === 0 ? (
+                    <VolumeX className="h-4 w-4 text-rose-400" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 text-slate-300" />
+                  )}
+                </button>
                 <input
                   type="range"
                   min={0}
@@ -1040,7 +1107,7 @@ export function LivePlayerConsole({
                   disabled={!canControl || actionBusy}
                   value={draftVolume ?? playerState?.volume ?? 80}
                   onChange={(e) => setDraftVolume(Number(e.target.value))}
-                  onMouseUp={() => {
+                  onPointerUp={() => {
                     if (draftVolume != null && selectedGuildId) {
                       const target = draftVolume;
                       setDraftVolume(null);
@@ -1049,15 +1116,7 @@ export function LivePlayerConsole({
                       });
                     }
                   }}
-                  onTouchEnd={() => {
-                    if (draftVolume != null && selectedGuildId) {
-                      const target = draftVolume;
-                      setDraftVolume(null);
-                      void postAction(`/guilds/${selectedGuildId}/player/volume`, {
-                        volume: target,
-                      });
-                    }
-                  }}
+                  onPointerCancel={() => setDraftVolume(null)}
                   onKeyUp={() => {
                     if (draftVolume != null && selectedGuildId) {
                       const target = draftVolume;
@@ -1291,6 +1350,23 @@ export function LivePlayerConsole({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {canControl && (
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            aria-label={`Play ${item.title} now`}
+                            title="Play now (jump to track)"
+                            onClick={() =>
+                              selectedGuildId &&
+                              void postAction(`/guilds/${selectedGuildId}/queue/jump`, {
+                                position: item.position,
+                              })
+                            }
+                            className="inline-flex h-8 w-8 items-center justify-center rounded border border-indigo-400/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-45 cursor-pointer"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         {canControl && item.position > 1 && (
                           <button
                             type="button"
@@ -1746,14 +1822,7 @@ export function LivePlayerConsole({
                                   type="button"
                                   disabled={actionBusy}
                                   aria-label={`Delete playlist ${pl.name}`}
-                                  onClick={() =>
-                                    selectedGuildId &&
-                                    void apiRequest(
-                                      `/guilds/${selectedGuildId}/playlists/${encodeURIComponent(pl.name)}`,
-                                      { method: "DELETE" },
-                                      apiOpts,
-                                    ).then(() => loadLibrary())
-                                  }
+                                  onClick={() => void handleDeletePlaylist(pl.name)}
                                   className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />

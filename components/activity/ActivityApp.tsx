@@ -33,6 +33,7 @@ import {
   Trophy,
   Users,
   Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -147,6 +148,7 @@ export function ActivityApp() {
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const isSeekingRef = useRef(false);
   const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
+  const lastNonZeroVolumeRef = useRef(80);
 
   // Synced browser <audio> listen-along (ONLY for browserPlayable open tracks)
   const [listenAlongEnabled, setListenAlongEnabled] = useState(false);
@@ -221,6 +223,9 @@ export function ActivityApp() {
       lastSeqRef.current = seq;
     }
     setPlayerState(next);
+    if (typeof next.volume === "number" && next.volume > 0) {
+      lastNonZeroVolumeRef.current = next.volume;
+    }
     const pos = next.positionSeconds || 0;
     syncAnchorRef.current = {
       pos,
@@ -1414,6 +1419,10 @@ export function ActivityApp() {
                   setSeekDraft(null);
                   void postAction(`/guilds/${selectedGuildId}/player/seek`, { seconds: val });
                 }}
+                onPointerCancel={() => {
+                  isSeekingRef.current = false;
+                  setSeekDraft(null);
+                }}
                 className="w-full h-2 cursor-pointer"
               />
             ) : (
@@ -1529,8 +1538,28 @@ export function ActivityApp() {
                   <Sparkles className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">Auto</span>
                 </button>
-                <div className="flex items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 h-10">
-                  <Volume2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <div className="flex items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2 h-10">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      const nextVol =
+                        displayedVolume === 0 ? lastNonZeroVolumeRef.current || 80 : 0;
+                      setVolumeDraft(null);
+                      void postAction(`/guilds/${selectedGuildId}/player/volume`, {
+                        volume: nextVol,
+                      });
+                    }}
+                    aria-label={displayedVolume === 0 ? "Unmute" : "Mute"}
+                    title="Mute / Unmute"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-300 hover:bg-white/10 cursor-pointer"
+                  >
+                    {displayedVolume === 0 ? (
+                      <VolumeX className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    )}
+                  </button>
                   <input
                     type="range"
                     aria-label={dict.activity.volumeLabel}
@@ -1545,6 +1574,7 @@ export function ActivityApp() {
                       setVolumeDraft(null);
                       void postAction(`/guilds/${selectedGuildId}/player/volume`, { volume: val });
                     }}
+                    onPointerCancel={() => setVolumeDraft(null)}
                     onKeyUp={(e) => {
                       const val = Number(e.currentTarget.value);
                       setVolumeDraft(null);
@@ -1978,6 +2008,20 @@ export function ActivityApp() {
                       </div>
                       {canControl && (
                         <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Play ${item.title} now`}
+                            title="Play now (jump)"
+                            onClick={() =>
+                              void postAction(`/guilds/${selectedGuildId}/queue/jump`, {
+                                position: item.position,
+                              })
+                            }
+                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-400/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-45 cursor-pointer"
+                          >
+                            <Play className="h-3 w-3" />
+                          </button>
                           {item.position > 1 && (
                             <button
                               type="button"

@@ -324,7 +324,12 @@ class LavalinkNode:
             raise LavalinkError("aiohttp is required for Lavalink runtime connections.")
         if self._owned_session is None or self._owned_session.closed:
             timeout = aiohttp.ClientTimeout(total=15, connect=5)
-            connector = aiohttp.TCPConnector(limit=64, keepalive_timeout=60)
+            connector = aiohttp.TCPConnector(
+                limit=64,
+                keepalive_timeout=60,
+                ttl_dns_cache=300,
+                enable_cleanup_closed=True,
+            )
             self._owned_session = aiohttp.ClientSession(timeout=timeout, connector=connector)
         return self._owned_session
 
