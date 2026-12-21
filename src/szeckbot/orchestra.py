@@ -99,6 +99,19 @@ class WorkerClient(discord.Client):
             settings = await self._orchestrator.primary.settings_repo.get_settings(guild.id)
             await player.evaluate_voice_presence(settings)
 
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+            return
+        player = self._orchestrator.primary.players.get_existing(
+            channel.guild.id, bot_index=self.bot_index
+        )
+        if player is None:
+            return
+        vc = player.get_voice_client()
+        vc_channel = getattr(vc, "channel", None) if vc is not None else None
+        if vc_channel is not None and getattr(vc_channel, "id", None) == channel.id:
+            await player.handle_bot_disconnected()
+
 
 class BotOrchestrator:
     """Coordinates primary control bot (index 0) and optional voice-only workers (indices 1..N)."""

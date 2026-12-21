@@ -50,6 +50,7 @@ import {
   TrackItem,
   apiRequest,
   formatDuration,
+  resolveEffectiveSpeed,
   resolveWebSocketUrl,
 } from "@/lib/bot-api";
 import { ActivityBootstrapResult, bootstrapDiscordActivity } from "@/lib/discord-activity";
@@ -191,6 +192,12 @@ export function ActivityApp() {
   // Visualizer canvas & socket ref
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const lastSeqRef = useRef<number>(0);
+  const audioLevelRef = useRef<{ rms: number; peak: number; live: boolean }>({
+    rms: 0,
+    peak: 0,
+    live: false,
+  });
 
   const apiOpts: ApiClientOptions = useMemo(
     () => ({
@@ -201,14 +208,36 @@ export function ActivityApp() {
     [boot?.apiBase, boot?.bearerToken, boot?.csrfToken],
   );
 
-  const applyPlayerState = useCallback((next: PlayerStatePayload) => {
+  const applyPlayerState = useCallback((next: PlayerStatePayload, fromWs = false) => {
+    const seq = typeof next.seq === "number" && next.seq > 0 ? next.seq : null;
+    if (fromWs && seq !== null && seq < lastSeqRef.current) {
+      return;
+    }
+    if (seq !== null && seq > lastSeqRef.current) {
+      lastSeqRef.current = seq;
+    }
     setPlayerState(next);
     const pos = next.positionSeconds || 0;
     syncAnchorRef.current = {
       pos,
       atMs: Date.now(),
-      speed: next.filterProfile?.speed || 1,
+      speed: resolveEffectiveSpeed(next),
     };
+    const isPlaying = next.state === "playing";
+    const lvl = next.audioLevel;
+    const hasLiveTelemetry = Boolean(
+      lvl &&
+        typeof lvl.rms === "number" &&
+        typeof lvl.peak === "number" &&
+        (next.activeBackend === "ffmpeg" || lvl.rms > 0 || lvl.peak > 0),
+    );
+    audioLevelRef.current = isPlaying && lvl
+      ? {
+          rms: Math.max(0, Math.min(1, lvl.rms)),
+          peak: Math.max(0, Math.min(1, lvl.peak)),
+          live: hasLiveTelemetry,
+        }
+      : { rms: 0, peak: 0, live: hasLiveTelemetry };
     if (!isSeekingRef.current) {
       setDisplayPosition(pos);
     }
@@ -350,6 +379,7 @@ export function ActivityApp() {
 
   // Fetch initial state when guild/botIndex changes
   useEffect(() => {
+    lastSeqRef.current = 0;
     if (!boot || boot.mode === "unconfigured" || !selectedGuildId) {
       return;
     }
@@ -497,6 +527,7 @@ export function ActivityApp() {
           return;
         }
         attempt = 0;
+        lastSeqRef.current = 0;
         setWsConnected(true);
         ws.send(
           JSON.stringify({
@@ -511,6 +542,7 @@ export function ActivityApp() {
         try {
           const msg = JSON.parse(String(evt.data)) as {
             type?: string;
+            seq?: number;
             data?: PlayerStatePayload;
             state?: PlayerStatePayload;
             emoji?: string;
@@ -531,7 +563,11 @@ export function ActivityApp() {
               nextState.guildId === selectedGuildId &&
               nextState.botIndex === selectedBotIndex
             ) {
-              applyPlayerState(nextState);
+              const merged =
+                nextState.seq === undefined && typeof msg.seq === "number"
+                  ? { ...nextState, seq: msg.seq }
+                  : nextState;
+              applyPlayerState(merged, true);
             }
           } else if (msg.type === "reaction" && msg.emoji) {
             burstSeqRef.current += 1;
@@ -718,8 +754,8 @@ export function ActivityApp() {
     }
   }, [streamSrc, playbackState, currentIsLive, serverTimeMs]);
 
-  // Interactive HTML5 Canvas spectrum visualizer
-  const speedFactor = playerState?.filterProfile?.speed ?? 1;
+  // Interactive HTML5 Canvas spectrum visualizer driven by effective speed & live PCM audio levels
+  const effectiveSpeed = playerState ? resolveEffectiveSpeed(playerState) : 1;
   const bassBoost = playerState?.filterProfile?.bass ?? 0;
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -736,6 +772,8 @@ export function ActivityApp() {
 
     let rafId = 0;
     let phase = 0;
+    let smoothRms = 0;
+    let smoothPeak = 0;
 
     const drawFrame = () => {
       const w = canvas.width;
@@ -745,26 +783,47 @@ export function ActivityApp() {
       const gap = 3;
       const barWidth = Math.max(3, (w - gap * (bars - 1)) / bars);
       const isPlaying = playbackState === "playing";
-      if (isPlaying && !reducedMotion) {
-        phase += 0.085 * speedFactor;
+      const liveLevel = audioLevelRef.current;
+
+      if (isPlaying && liveLevel.live) {
+        // Fast attack, smooth exponential decay toward live backend PCM RMS/peak levels
+        const targetRms = liveLevel.rms;
+        const targetPeak = liveLevel.peak;
+        smoothRms += (targetRms - smoothRms) * (targetRms > smoothRms ? 0.35 : 0.12);
+        smoothPeak += (targetPeak - smoothPeak) * (targetPeak > smoothPeak ? 0.4 : 0.1);
+      } else {
+        smoothRms *= 0.85;
+        smoothPeak *= 0.85;
       }
+
+      if (isPlaying && !reducedMotion) {
+        phase += 0.085 * effectiveSpeed;
+      }
+
+      const drive = liveLevel.live
+        ? Math.min(1.35, Math.max(0.08, smoothRms * 2.2 + smoothPeak * 0.45))
+        : 1.0;
 
       for (let i = 0; i < bars; i += 1) {
         const bassWeight = i < 10 ? 1 + Math.max(0, bassBoost) * 0.04 : 1;
+        const centerShape = 1 - Math.abs(i - (bars - 1) / 2) / (bars * 0.85);
         const energy = isPlaying
-          ? (0.28 +
-              0.38 * Math.abs(Math.sin(phase + i * 0.42)) +
+          ? (0.22 +
+              0.4 * Math.abs(Math.sin(phase + i * 0.42)) +
               0.24 * Math.abs(Math.cos(phase * 0.7 - i * 0.25))) *
-            bassWeight
+            bassWeight *
+            (liveLevel.live ? drive * (0.65 + 0.55 * centerShape) : 1.0)
           : 0.12;
-        const clamped = Math.min(0.95, Math.max(0.08, energy));
+        const clamped = Math.min(0.95, Math.max(0.06, energy));
         const barH = Math.round(clamped * (h - 6));
         const x = i * (barWidth + gap);
         const y = h - barH;
         ctx.fillStyle = isPlaying
-          ? i % 3 === 0
-            ? "#818CF8"
-            : "#6366F1"
+          ? liveLevel.live && smoothPeak > 0.85 && clamped > 0.78
+            ? "#A5B4FC"
+            : i % 3 === 0
+              ? "#818CF8"
+              : "#6366F1"
           : "rgba(148, 163, 184, 0.25)";
         ctx.fillRect(x, y, barWidth, barH);
       }
@@ -780,7 +839,7 @@ export function ActivityApp() {
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [playbackState, speedFactor, bassBoost]);
+  }, [playbackState, effectiveSpeed, bassBoost]);
 
   const postAction = async (
     subpath: string,

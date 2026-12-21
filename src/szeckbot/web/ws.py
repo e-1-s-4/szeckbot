@@ -140,6 +140,13 @@ async def _serialize_base_guild_state(
         for st in bot.orchestrator.status_list(guild_id=guild_id)
     ]
 
+    audio_health_fn = getattr(player, "audio_health", None)
+    audio_health = (
+        audio_health_fn()
+        if callable(audio_health_fn)
+        else {"bufferFrames": 0, "underruns": 0, "pcmFrames": 0, "rms": 0.0, "peak": 0.0}
+    )
+
     base_state = {
         "guildId": str(guild_id),
         "botIndex": bot_index,
@@ -152,7 +159,17 @@ async def _serialize_base_guild_state(
         "autoplayMode": settings.autoplay_mode,
         "crossfadeSeconds": settings.crossfade_seconds,
         "positionSeconds": round(player.playback_position(), 3),
+        "effectiveSpeed": round(float(fp.effective_speed), 4),
         "serverTimeMs": int(time.time() * 1000),
+        "audioLevel": {
+            "rms": float(audio_health.get("rms", 0.0)),
+            "peak": float(audio_health.get("peak", 0.0)),
+        },
+        "bufferHealth": {
+            "bufferFrames": int(audio_health.get("bufferFrames", 0)),
+            "underruns": int(audio_health.get("underruns", 0)),
+            "pcmFrames": int(audio_health.get("pcmFrames", 0)),
+        },
         "current": current_payload,
         "queue": queue_payload,
         "queueLength": len(queue_payload),
@@ -171,6 +188,7 @@ async def _serialize_base_guild_state(
             "reverb": fp.reverb,
             "echo": fp.echo,
             "eqBands": list(fp.eq_bands),
+            "effectiveSpeed": round(float(fp.effective_speed), 4),
         },
         "voteSkips": {
             "count": len(player.vote_skips),
@@ -240,7 +258,29 @@ class WebSocketHub:
     bot: Szeckbot
     sessions: SessionManager
     _subscribers: list[_Subscriber] = field(default_factory=list)
+    _guild_buckets: dict[tuple[int, int], list[_Subscriber]] = field(default_factory=dict)
+    _seq_counters: dict[tuple[int, int], int] = field(default_factory=dict)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    def _next_seq(self, guild_id: int, bot_index: int) -> int:
+        key = (guild_id, bot_index)
+        nxt = self._seq_counters.get(key, 0) + 1
+        self._seq_counters[key] = nxt
+        return nxt
+
+    def _move_sub_bucket(
+        self, sub: _Subscriber, old_key: tuple[int, int] | None, new_key: tuple[int, int] | None
+    ) -> None:
+        if old_key is not None and old_key in self._guild_buckets:
+            bucket = self._guild_buckets[old_key]
+            with contextlib.suppress(ValueError):
+                bucket.remove(sub)
+            if not bucket:
+                self._guild_buckets.pop(old_key, None)
+        if new_key is not None:
+            bucket = self._guild_buckets.setdefault(new_key, [])
+            if sub not in bucket:
+                bucket.append(sub)
 
     async def handle_ws(self, request: web.Request) -> web.StreamResponse:
         ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=65536)
@@ -328,6 +368,8 @@ class WebSocketHub:
             logger.debug("WebSocket closed with exception: %s", exc)
         finally:
             async with self._lock:
+                if sub.guild_id is not None:
+                    self._move_sub_bucket(sub, (sub.guild_id, sub.bot_index), None)
                 with contextlib.suppress(ValueError):
                     self._subscribers.remove(sub)
         return ws
@@ -346,19 +388,26 @@ class WebSocketHub:
                 await sub.ws.send_json({"type": "error", "error": str(exc)})
             return
 
-        sub.guild_id = guild_id
-        sub.bot_index = safe_bidx
+        old_key = (sub.guild_id, sub.bot_index) if sub.guild_id is not None else None
+        new_key = (guild_id, safe_bidx)
+        async with self._lock:
+            sub.guild_id = guild_id
+            sub.bot_index = safe_bidx
+            self._move_sub_bucket(sub, old_key, new_key)
+            seq = self._seq_counters.get(new_key, 0)
         state = await serialize_player_state(
             self.bot, sub.guild_id, bot_index=sub.bot_index, member=member
         )
+        state["seq"] = seq
         with contextlib.suppress(Exception):
-            await sub.ws.send_json({"type": "state_update", "data": state})
+            await sub.ws.send_json({"type": "state_update", "seq": seq, "data": state})
 
     async def _push_state_to_sub(
         self,
         sub: _Subscriber,
         *,
         base_snapshot: tuple[dict[str, Any], GuildPlayer, Any] | None = None,
+        seq: int | None = None,
     ) -> None:
         if sub.guild_id is None or sub.ws.closed:
             return
@@ -373,31 +422,40 @@ class WebSocketHub:
                 self.bot, sub.session, sub.guild_id, settings=settings
             )
         except (PermissionError, LookupError) as exc:
-            sub.guild_id = None
+            old_key = (sub.guild_id, sub.bot_index) if sub.guild_id is not None else None
+            async with self._lock:
+                sub.guild_id = None
+                self._move_sub_bucket(sub, old_key, None)
             with contextlib.suppress(Exception):
                 await sub.ws.send_json({"type": "error", "error": str(exc)})
             return
 
         state = _apply_member_overlay(base_state, player, settings, member)
+        if seq is not None:
+            state["seq"] = seq
+        envelope: dict[str, Any] = {"type": "state_update", "data": state}
+        if seq is not None:
+            envelope["seq"] = seq
         with contextlib.suppress(Exception):
             await asyncio.wait_for(
-                sub.ws.send_json({"type": "state_update", "data": state}),
+                sub.ws.send_json(envelope),
                 timeout=_WS_SEND_TIMEOUT_SECONDS,
             )
 
     async def broadcast_state(self, guild_id: int, *, bot_index: int = 0) -> None:
+        key = (guild_id, bot_index)
         async with self._lock:
-            targets = [
-                s
-                for s in self._subscribers
-                if s.guild_id == guild_id and s.bot_index == bot_index and not s.ws.closed
-            ]
+            seq = self._next_seq(guild_id, bot_index)
+            targets = [s for s in self._guild_buckets.get(key, ()) if not s.ws.closed]
         if targets:
             base_snapshot = await _serialize_base_guild_state(
                 self.bot, guild_id, bot_index=bot_index
             )
             await asyncio.gather(
-                *(self._push_state_to_sub(sub, base_snapshot=base_snapshot) for sub in targets),
+                *(
+                    self._push_state_to_sub(sub, base_snapshot=base_snapshot, seq=seq)
+                    for sub in targets
+                ),
                 return_exceptions=True,
             )
 
@@ -411,13 +469,18 @@ class WebSocketHub:
         self, guild_id: int, event: dict[str, Any], *, bot_index: int | None = None
     ) -> None:
         async with self._lock:
-            targets = [
-                s
-                for s in self._subscribers
-                if s.guild_id == guild_id
-                and (bot_index is None or s.bot_index == bot_index)
-                and not s.ws.closed
-            ]
+            if bot_index is not None:
+                targets = [
+                    s for s in self._guild_buckets.get((guild_id, bot_index), ()) if not s.ws.closed
+                ]
+            else:
+                targets = [
+                    s
+                    for (gid, _), bucket in self._guild_buckets.items()
+                    if gid == guild_id
+                    for s in bucket
+                    if not s.ws.closed
+                ]
         if targets:
             await asyncio.gather(
                 *(self._send_event_to_sub(sub, event) for sub in targets),
@@ -428,6 +491,8 @@ class WebSocketHub:
         async with self._lock:
             subs = list(self._subscribers)
             self._subscribers.clear()
+            self._guild_buckets.clear()
+            self._seq_counters.clear()
         for sub in subs:
             if not sub.ws.closed:
                 with contextlib.suppress(Exception):

@@ -380,7 +380,9 @@ class TestAudioBackendContracts(unittest.TestCase):
                 pkg_sec.__path__ = [str(SRC_DIR / "szeckbot" / "security")]
                 sys.modules["szeckbot.security"] = pkg_sec
             if "szeckbot.security.ssrf" not in sys.modules:
-                _load_module("szeckbot.security.ssrf", SRC_DIR / "szeckbot" / "security" / "ssrf.py")
+                _load_module(
+                    "szeckbot.security.ssrf", SRC_DIR / "szeckbot" / "security" / "ssrf.py"
+                )
             ffmpeg_mod = _load_module(
                 "szeckbot.audio.ffmpeg", SRC_DIR / "szeckbot" / "audio" / "ffmpeg.py"
             )

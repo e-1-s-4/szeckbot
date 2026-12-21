@@ -199,15 +199,10 @@ def _select_audio_stream(info: dict[str, Any]) -> tuple[str | None, dict[str, st
         proto = str(fmt.get("protocol") or "").lower()
         url = str(fmt.get("url") or "").lower()
         is_segmented = (
-            "m3u8" in proto
-            or "hls" in proto
-            or "dash" in proto
-            or ".m3u8" in url
-            or ".mpd" in url
+            "m3u8" in proto or "hls" in proto or "dash" in proto or ".m3u8" in url or ".mpd" in url
         )
-        is_direct_http = (
-            proto in {"http", "https"}
-            or (not proto and url.startswith(("http://", "https://")) and not is_segmented)
+        is_direct_http = proto in {"http", "https"} or (
+            not proto and url.startswith(("http://", "https://")) and not is_segmented
         )
         acodec = str(fmt.get("acodec") or "").lower()
         abr = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
@@ -603,13 +598,9 @@ class YtDlpProvider:
     async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
         now = time.monotonic()
         if not track.needs_stream_refresh and track.stream_url:
-            return track
-        if (
-            track.stream_url
-            and track.stream_expires_at is not None
-            and track.stream_expires_at > now + 60.0
-        ):
-            return track
+            if track.stream_expires_at is None or track.stream_expires_at > now + 60.0:
+                return track
+            logger.debug("Refreshing expired stream URL for '%s'", track.title)
 
         validated_url = await validate_http_url_async(track.webpage_url)
         cache_key = validated_url.strip()

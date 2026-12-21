@@ -986,4 +986,3 @@ async def test_lavalink_event_uri_fallback_and_late_exception_and_dedup() -> Non
         {"code": 4006, "byRemote": True, "reason": "Session is no longer valid."},
     )
     assert scheduled == [(99, 9, True)]
-

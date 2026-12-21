@@ -55,8 +55,13 @@ class DatabaseManager:
         await self.migrate()
 
     async def close(self) -> None:
-        """Close the SQLite connection cleanly."""
+        """Close the SQLite connection cleanly after flushing WAL checkpoints."""
         if self._conn is not None:
+            try:
+                await self._conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                await self._conn.execute("PRAGMA optimize;")
+            except Exception as exc:
+                logger.debug("SQLite shutdown optimization skipped: %s", exc)
             await self._conn.close()
             self._conn = None
 

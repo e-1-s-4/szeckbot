@@ -334,6 +334,15 @@ def build_ffmpeg_filtergraph(
 
     if profile.loudnorm or profile.key == "loudnorm":
         filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+    elif not profile.compressor:
+        has_heavy_boost = (
+            profile.key in {"bassboost", "bassboost_high", "party", "treble"}
+            or bass >= 5.0
+            or treble >= 5.0
+            or max(eq_bands) >= 5.0
+        )
+        if has_heavy_boost:
+            filters.append("alimiter=limit=0.95:attack=5:release=50")
 
     if not filters:
         return None

@@ -2263,7 +2263,9 @@ class ApiRouter:
                 ):
                     continue
                 try:
-                    check_blocked_content(f"{meta.title} {meta.artist} {meta.webpage_url}", settings)
+                    check_blocked_content(
+                        f"{meta.title} {meta.artist} {meta.webpage_url}", settings
+                    )
                 except ValueError:
                     continue
                 seen_urls.add(meta.webpage_url)

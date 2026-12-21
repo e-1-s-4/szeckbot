@@ -1479,15 +1479,20 @@ class SessionRepository:
         loop_mode: str,
         volume: int,
         autoplay: bool,
+        position_seconds: float = 0.0,
+        filter_json: str = "{}",
     ) -> None:
+        safe_pos = max(0.0, float(position_seconds or 0.0))
+        safe_filter = filter_json if isinstance(filter_json, str) and filter_json.strip() else "{}"
         async with self._db.lock:
             await self._db.conn.execute(
                 """
                 INSERT INTO guild_sessions (
                     guild_id, bot_index, voice_channel_id, text_channel_id,
-                    current_json, queue_json, loop_mode, volume, autoplay, updated_at
+                    current_json, queue_json, loop_mode, volume, autoplay,
+                    position_seconds, filter_json, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(guild_id, bot_index) DO UPDATE SET
                     voice_channel_id = excluded.voice_channel_id,
                     text_channel_id = excluded.text_channel_id,
@@ -1496,6 +1501,8 @@ class SessionRepository:
                     loop_mode = excluded.loop_mode,
                     volume = excluded.volume,
                     autoplay = excluded.autoplay,
+                    position_seconds = excluded.position_seconds,
+                    filter_json = excluded.filter_json,
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -1508,6 +1515,8 @@ class SessionRepository:
                     loop_mode,
                     volume,
                     1 if autoplay else 0,
+                    safe_pos,
+                    safe_filter,
                 ),
             )
             await self._db.conn.commit()
@@ -1516,25 +1525,36 @@ class SessionRepository:
         async with self._db.lock:
             cur = await self._db.conn.execute("SELECT * FROM guild_sessions")
             rows = await cur.fetchall()
-            return [
-                GuildSessionRecord(
-                    guild_id=int(r["guild_id"]),
-                    bot_index=int(r["bot_index"]),
-                    voice_channel_id=(
-                        int(r["voice_channel_id"]) if r["voice_channel_id"] is not None else None
-                    ),
-                    text_channel_id=(
-                        int(r["text_channel_id"]) if r["text_channel_id"] is not None else None
-                    ),
-                    current_json=str(r["current_json"]) if r["current_json"] is not None else None,
-                    queue_json=str(r["queue_json"]),
-                    loop_mode=str(r["loop_mode"]),
-                    volume=int(r["volume"]),
-                    autoplay=bool(r["autoplay"]),
-                    updated_at=str(r["updated_at"]),
+            out: list[GuildSessionRecord] = []
+            for r in rows:
+                keys = r.keys()
+                raw_pos = r["position_seconds"] if "position_seconds" in keys else 0.0
+                raw_filter = r["filter_json"] if "filter_json" in keys else "{}"
+                out.append(
+                    GuildSessionRecord(
+                        guild_id=int(r["guild_id"]),
+                        bot_index=int(r["bot_index"]),
+                        voice_channel_id=(
+                            int(r["voice_channel_id"])
+                            if r["voice_channel_id"] is not None
+                            else None
+                        ),
+                        text_channel_id=(
+                            int(r["text_channel_id"]) if r["text_channel_id"] is not None else None
+                        ),
+                        current_json=(
+                            str(r["current_json"]) if r["current_json"] is not None else None
+                        ),
+                        queue_json=str(r["queue_json"]),
+                        loop_mode=str(r["loop_mode"]),
+                        volume=int(r["volume"]),
+                        autoplay=bool(r["autoplay"]),
+                        updated_at=str(r["updated_at"]),
+                        position_seconds=max(0.0, float(raw_pos or 0.0)),
+                        filter_json=str(raw_filter or "{}"),
+                    )
                 )
-                for r in rows
-            ]
+            return out
 
     async def delete_session(self, guild_id: int, *, bot_index: int = 0) -> None:
         async with self._db.lock:

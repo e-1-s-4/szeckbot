@@ -22,7 +22,7 @@ from szeckbot.db.repositories import TrackInput
 
 async def test_migrations_idempotent_and_wal_enabled(db_manager: DatabaseManager) -> None:
     version = await db_manager.get_schema_version()
-    assert version == 5
+    assert version == 6
     second_run = await db_manager.migrate()
     assert second_run == []
 
@@ -242,3 +242,30 @@ async def test_queue_snapshots_and_user_preferences(db_manager: DatabaseManager)
     assert updated.preferred_lyrics_offset == pytest.approx(-1.5)
     assert updated.preferred_source == "soundcloud"
     assert updated.compact_mode is True
+
+
+async def test_session_position_and_filter_round_trip(db_manager: DatabaseManager) -> None:
+    from szeckbot.db import SessionRepository
+
+    repo = SessionRepository(db_manager)
+    filter_payload = json.dumps({"key": "nightcore", "speed": 1.1, "bass": 3.0})
+    await repo.save_session(
+        guild_id=42,
+        bot_index=0,
+        voice_channel_id=100,
+        text_channel_id=200,
+        current_json=json.dumps({"title": "Test Track", "webpage_url": "https://example.com/t"}),
+        queue_json="[]",
+        volume=75,
+        loop_mode="queue",
+        autoplay=True,
+        position_seconds=64.5,
+        filter_json=filter_payload,
+    )
+    sessions = await repo.list_sessions()
+    assert len(sessions) == 1
+    restored = sessions[0]
+    assert restored.guild_id == 42
+    assert restored.position_seconds == pytest.approx(64.5)
+    assert json.loads(restored.filter_json)["key"] == "nightcore"
+    assert json.loads(restored.filter_json)["speed"] == pytest.approx(1.1)

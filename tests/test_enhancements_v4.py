@@ -215,9 +215,7 @@ async def test_spotify_100_track_playlist_preview_and_deferred_resolution(
             for i in range(100)
         ]
 
-        async def fake_resolve(
-            sess: Any, url: str, *, max_items: int = 100
-        ) -> MetadataCollection:
+        async def fake_resolve(sess: Any, url: str, *, max_items: int = 100) -> MetadataCollection:
             return MetadataCollection(
                 title="Big 100 Playlist",
                 source_provider="spotify",

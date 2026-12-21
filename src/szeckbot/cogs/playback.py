@@ -1137,6 +1137,18 @@ class PlaybackCog(commands.Cog):
             settings = await self.bot.settings_repo.get_settings(guild.id)
             await player.evaluate_voice_presence(settings)
 
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+            return
+        player = self.bot.players.get_existing(channel.guild.id, bot_index=0)
+        if player is None:
+            return
+        vc = player.get_voice_client()
+        vc_channel = getattr(vc, "channel", None) if vc is not None else None
+        if vc_channel is not None and getattr(vc_channel, "id", None) == channel.id:
+            await player.handle_bot_disconnected()
+
 
 @app_commands.context_menu(name="Add to Queue")
 async def add_to_queue_context_menu(

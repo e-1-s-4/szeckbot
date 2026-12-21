@@ -270,4 +270,15 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             ON skip_signals (guild_id, created_at DESC);
         """,
     ),
+    (
+        6,
+        "session_position_and_filter",
+        """
+        ALTER TABLE guild_sessions
+            ADD COLUMN position_seconds REAL NOT NULL DEFAULT 0.0;
+
+        ALTER TABLE guild_sessions
+            ADD COLUMN filter_json TEXT NOT NULL DEFAULT '{}';
+        """,
+    ),
 ]

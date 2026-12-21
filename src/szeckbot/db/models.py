@@ -49,6 +49,8 @@ class GuildSessionRecord:
     volume: int
     autoplay: bool
     updated_at: str
+    position_seconds: float = 0.0
+    filter_json: str = "{}"
 
 
 @dataclass(frozen=True, slots=True)

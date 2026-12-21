@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -36,12 +37,20 @@ PanelCallback = Callable[[int], Awaitable[None]]
 _ORIGINAL_PCM_VOLUME_TRANSFORMER = discord.PCMVolumeTransformer
 
 
+_ZERO_PCM_FRAME = b"\x00" * discord.opus.Encoder.FRAME_SIZE
+
+
 class FastPCMVolumeTransformer(discord.PCMVolumeTransformer):
-    """Zero-copy passthrough at 100% volume to avoid unnecessary per-frame PCM scaling."""
+    """Zero-copy passthrough at 100% volume and zero-CPU silence at 0% volume."""
 
     def read(self) -> bytes:
         if self._volume == 1.0:
             return cast(bytes, self.original.read())
+        if self._volume == 0.0:
+            raw = self.original.read()
+            if not raw:
+                return b""
+            return _ZERO_PCM_FRAME if len(raw) == len(_ZERO_PCM_FRAME) else bytes(len(raw))
         return super().read()
 
 
@@ -52,6 +61,24 @@ def _create_volume_transformer(
     if discord.PCMVolumeTransformer is _ORIGINAL_PCM_VOLUME_TRANSFORMER:
         return FastPCMVolumeTransformer(source, volume=volume)
     return discord.PCMVolumeTransformer(source, volume=volume)
+
+
+async def _call_ensure_stream_ready(
+    resolver: Any,
+    track: TrackMetadata,
+    *,
+    guild_id: int | None = None,
+    force_ffmpeg: bool = False,
+) -> TrackMetadata:
+    fn = resolver.ensure_stream_ready
+    params = inspect.signature(fn).parameters
+    accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict[str, Any] = {}
+    if accepts_var_kw or "guild_id" in params:
+        kwargs["guild_id"] = guild_id
+    if accepts_var_kw or "force_ffmpeg" in params:
+        kwargs["force_ffmpeg"] = force_ffmpeg
+    return cast("TrackMetadata", await fn(track, **kwargs))
 
 
 _AUDIO_PACING_PATCH_ATTR = "_szeckbot_pacing_patched"
@@ -345,7 +372,9 @@ class GuildPlayer:
                     else (self.get_voice_client() or getattr(guild, "voice_client", None))
                 )
                 if existing_vc is not None:
-                    switching_protocol = isinstance(existing_vc, LavalinkVoiceClient) != want_lavalink
+                    switching_protocol = (
+                        isinstance(existing_vc, LavalinkVoiceClient) != want_lavalink
+                    )
                     with contextlib.suppress(Exception):
                         await existing_vc.disconnect(force=True)
                     await asyncio.sleep(0.85 if switching_protocol else 0.4)
@@ -812,10 +841,9 @@ class GuildPlayer:
         ll_provider_cooled_down = (
             bool(cooled_down_fn(ready_meta.provider)) if callable(cooled_down_fn) else False
         )
-        can_bridge_http = (
-            getattr(self.bot, "ytdlp_provider", None) is not None
-            and ready_meta.provider not in {"direct", "attachment", "radio"}
-        )
+        can_bridge_http = getattr(
+            self.bot, "ytdlp_provider", None
+        ) is not None and ready_meta.provider not in {"direct", "attachment", "radio"}
         use_http_bridge = (force_lavalink_bridge or ll_provider_cooled_down) and can_bridge_http
         if ll_provider_cooled_down and not use_http_bridge:
             logger.info(
@@ -935,7 +963,12 @@ class GuildPlayer:
                 ):
                     vc = await self.ensure_voice_connected(vc.channel, use_lavalink=False)
                 try:
-                    ready_meta = await self.bot.media_resolver.ensure_stream_ready(track.metadata)
+                    ready_meta = await _call_ensure_stream_ready(
+                        self.bot.media_resolver,
+                        track.metadata,
+                        guild_id=self.guild_id,
+                        force_ffmpeg=True,
+                    )
                 except Exception as exc:
                     from szeckbot.providers.models import BotCheckError
 
@@ -1353,12 +1386,12 @@ class GuildPlayer:
         await self._refresh_panel_soon(force=True)
 
     def _tune_voice_encoder(self, vc: Any) -> None:
-        """Align Opus encoder bitrate/bandwidth/signal with voice channel capability and enable FEC."""
+        """Align Opus encoder bitrate/bandwidth/signal/complexity with voice channel capability and enable FEC."""
         encoder = getattr(vc, "encoder", None)
         if encoder is None:
             return
         channel = getattr(vc, "channel", None)
-        raw_bitrate = getattr(channel, "bitrate", 96000) or 96000
+        raw_bitrate = getattr(channel, "bitrate", 128000) or 128000
         target_kbps = max(64, min(256, int(raw_bitrate) // 1000))
         with contextlib.suppress(Exception):
             if hasattr(encoder, "set_bitrate"):
@@ -1371,6 +1404,26 @@ class GuildPlayer:
                 encoder.set_bandwidth(discord.opus.BANDWIDTH_FULL)
             if hasattr(encoder, "set_signal_type") and hasattr(discord.opus, "SIGNAL_MUSIC"):
                 encoder.set_signal_type(discord.opus.SIGNAL_MUSIC)
+            if hasattr(encoder, "set_application") and hasattr(discord.opus, "APPLICATION_AUDIO"):
+                encoder.set_application(discord.opus.APPLICATION_AUDIO)
+            if hasattr(encoder, "set_complexity"):
+                encoder.set_complexity(10)
+
+    def audio_health(self) -> dict[str, Any]:
+        """Return non-blocking snapshot of PCM buffer health and live audio levels."""
+        src = self._active_source
+        if src is None:
+            return {"bufferFrames": 0, "underruns": 0, "pcmFrames": 0, "rms": 0.0, "peak": 0.0}
+        pcm_frames, _ = src.pcm_stats if hasattr(src, "pcm_stats") else (0, 0)
+        buf_frames, underruns = src.pcm_buffer_stats if hasattr(src, "pcm_buffer_stats") else (0, 0)
+        rms, peak = src.audio_level if hasattr(src, "audio_level") else (0.0, 0.0)
+        return {
+            "bufferFrames": int(buf_frames),
+            "underruns": int(underruns),
+            "pcmFrames": int(pcm_frames),
+            "rms": float(rms),
+            "peak": float(peak),
+        }
 
     def _schedule_preresolve_locked(self) -> None:
         candidates = [
@@ -1387,7 +1440,9 @@ class GuildPlayer:
             from szeckbot.providers.metadata_resolver import is_metadata_only_url
 
             ll = self._lavalink_manager()
-            cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
+            cooled_down_fn = (
+                getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
+            )
             ytdlp = getattr(self.bot, "ytdlp_provider", None)
             for track in candidates:
                 try:
@@ -1395,14 +1450,11 @@ class GuildPlayer:
                         is_deferred_meta = bool(getattr(track.metadata, "search_query", None)) or (
                             is_metadata_only_url(track.metadata.webpage_url)
                         )
-                        force_direct = (
-                            not is_deferred_meta
-                            and (
-                                self._active_backend == "ffmpeg"
-                                or (
-                                    callable(cooled_down_fn)
-                                    and bool(cooled_down_fn(track.metadata.provider))
-                                )
+                        force_direct = not is_deferred_meta and (
+                            self._active_backend == "ffmpeg"
+                            or (
+                                callable(cooled_down_fn)
+                                and bool(cooled_down_fn(track.metadata.provider))
                             )
                         )
                         if (
@@ -1574,7 +1626,11 @@ class GuildPlayer:
                                 max(0.0, time.monotonic() - self._started_monotonic) * speed
                             )
                         cached_pos = cached.get("position_ms") if cached is not None else None
-                        if cached is not None and cached_pos is not None and cached_pos >= duration_ms - 1500:
+                        if (
+                            cached is not None
+                            and cached_pos is not None
+                            and cached_pos >= duration_ms - 1500
+                        ):
                             updated_at = float(cached.get("updated_at") or 0.0)
                             if updated_at > 0 and time.monotonic() - updated_at >= 5.0:
                                 should_probe = True
@@ -1697,7 +1753,7 @@ class GuildPlayer:
         async def _ticker() -> None:
             try:
                 while self.state in {PlayerState.PLAYING, PlayerState.PAUSED}:
-                    await asyncio.sleep(14.0)
+                    await asyncio.sleep(7.0)
                     if self.state == PlayerState.PLAYING:
                         if self.assigned_bot_index != 0:
                             await self.bot.refresh_now_playing_panel(

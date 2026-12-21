@@ -145,6 +145,8 @@ class Szeckbot(commands.AutoShardedBot):
         self._commands_synced: bool = False
         self._sessions_restored: bool = False
         self._alert_last_sent: dict[str, float] = {}
+        self._panel_edit_locks: dict[int, asyncio.Lock] = {}
+        self._panel_edit_dirty: set[int] = set()
 
     @property
     def http_session(self) -> aiohttp.ClientSession:
@@ -252,8 +254,9 @@ class Szeckbot(commands.AutoShardedBot):
     async def _handle_lavalink_event(
         self, event_type: str, guild_id: int, payload: dict[str, Any]
     ) -> None:
-        player = self.players.get(guild_id)
-        if getattr(player, "active_backend", "ffmpeg") != "lavalink":
+        get_existing = getattr(self.players, "get_existing", None)
+        player = get_existing(guild_id) if callable(get_existing) else self.players.get(guild_id)
+        if player is None or getattr(player, "active_backend", "ffmpeg") != "lavalink":
             return
         gen = player._generation
         if event_type == "WebSocketClosedEvent":
@@ -644,8 +647,51 @@ class Szeckbot(commands.AutoShardedBot):
                     player.last_text_channel_id = sess.text_channel_id
                 with contextlib.suppress(ValueError):
                     player.loop_mode = LoopMode(sess.loop_mode)
+                if sess.filter_json and sess.filter_json != "{}":
+                    with contextlib.suppress(Exception):
+                        from szeckbot.audio.filters import (
+                            FILTER_PRESETS,
+                            FilterProfile,
+                            normalize_eq_bands,
+                        )
+
+                        fdata = json.loads(sess.filter_json)
+                        if isinstance(fdata, dict):
+                            fkey = str(fdata.get("key") or "off")
+                            if fkey in FILTER_PRESETS and fkey != "custom":
+                                base_fp = FILTER_PRESETS[fkey]
+                            else:
+                                base_fp = FilterProfile(
+                                    key=fkey, label=str(fdata.get("label") or fkey)
+                                )
+                            player.filter_profile = FilterProfile(
+                                key=base_fp.key,
+                                label=base_fp.label,
+                                speed=float(fdata.get("speed", base_fp.speed)),
+                                pitch=float(fdata.get("pitch", base_fp.pitch)),
+                                bass=float(fdata.get("bass", base_fp.bass)),
+                                treble=float(fdata.get("treble", base_fp.treble)),
+                                loudnorm=bool(fdata.get("loudnorm", base_fp.loudnorm)),
+                                compressor=bool(fdata.get("compressor", base_fp.compressor)),
+                                stereo_width=float(fdata.get("stereo_width", base_fp.stereo_width)),
+                                mono=bool(fdata.get("mono", base_fp.mono)),
+                                vocal_boost=bool(fdata.get("vocal_boost", base_fp.vocal_boost)),
+                                reverb=float(fdata.get("reverb", base_fp.reverb)),
+                                echo=bool(fdata.get("echo", base_fp.echo)),
+                                eq_bands=normalize_eq_bands(
+                                    fdata.get("eq_bands") or base_fp.eq_bands
+                                ),
+                            )
                 if restored_tracks:
                     await player.enqueue_and_play(restored_tracks, vc_chan)
+                    resume_pos = max(0.0, float(getattr(sess, "position_seconds", 0.0) or 0.0))
+                    if (
+                        resume_pos >= 2.0
+                        and player.current is not None
+                        and not player.current.metadata.is_live
+                    ):
+                        with contextlib.suppress(Exception):
+                            await player.seek(resume_pos)
                 else:
                     await player.ensure_voice_connected(vc_chan)
                 await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
@@ -664,6 +710,25 @@ class Szeckbot(commands.AutoShardedBot):
             exported = player.queue.export_tracks(current=player.current)
             cur_json = json.dumps(exported[0]) if player.current is not None and exported else None
             q_rows = exported[1:] if player.current is not None and exported else exported
+            fp = player.filter_profile
+            filter_payload = json.dumps(
+                {
+                    "key": fp.key,
+                    "label": fp.label,
+                    "speed": fp.speed,
+                    "pitch": fp.pitch,
+                    "bass": fp.bass,
+                    "treble": fp.treble,
+                    "loudnorm": fp.loudnorm,
+                    "compressor": fp.compressor,
+                    "stereo_width": fp.stereo_width,
+                    "mono": fp.mono,
+                    "vocal_boost": fp.vocal_boost,
+                    "reverb": fp.reverb,
+                    "echo": fp.echo,
+                    "eq_bands": list(fp.eq_bands),
+                }
+            )
             await self.session_repo.save_session(
                 guild_id=guild_id,
                 bot_index=b_idx,
@@ -674,6 +739,8 @@ class Szeckbot(commands.AutoShardedBot):
                 loop_mode=player.loop_mode.value,
                 volume=player.volume,
                 autoplay=player.autoplay,
+                position_seconds=player.playback_position() if player.current is not None else 0.0,
+                filter_json=filter_payload,
             )
 
     async def ensure_request_channel_panel(
@@ -744,6 +811,25 @@ class Szeckbot(commands.AutoShardedBot):
         if bot_index != 0:
             return
 
+        edit_locks = getattr(self, "_panel_edit_locks", None)
+        edit_dirty = getattr(self, "_panel_edit_dirty", None)
+        if edit_locks is None or edit_dirty is None:
+            await self._edit_now_playing_embed_once(guild_id)
+            return
+
+        lock = edit_locks.setdefault(guild_id, asyncio.Lock())
+        if lock.locked():
+            edit_dirty.add(guild_id)
+            return
+
+        async with lock:
+            while True:
+                edit_dirty.discard(guild_id)
+                await self._edit_now_playing_embed_once(guild_id)
+                if guild_id not in edit_dirty:
+                    break
+
+    async def _edit_now_playing_embed_once(self, guild_id: int) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
         if not settings.now_playing_channel_id or not settings.now_playing_message_id:
             return
@@ -754,7 +840,7 @@ class Szeckbot(commands.AutoShardedBot):
         if not isinstance(channel, discord.abc.Messageable):
             return
 
-        player = self.players.get(guild_id, bot_index=bot_index)
+        player = self.players.get(guild_id, bot_index=0)
         embed = build_now_playing_embed(player, settings)
         view = self._persistent_view or NowPlayingView(self)
         try:

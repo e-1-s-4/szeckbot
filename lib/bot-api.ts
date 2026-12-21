@@ -88,6 +88,7 @@ export interface FilterProfilePayload {
   reverb: number;
   echo: boolean;
   eqBands: number[];
+  effectiveSpeed?: number;
 }
 
 export interface OrchestraBotStatus {
@@ -103,6 +104,7 @@ export interface OrchestraBotStatus {
 export interface PlayerStatePayload {
   guildId: string;
   botIndex: number;
+  seq?: number;
   state: "idle" | "loading" | "playing" | "paused" | "stopping";
   audioBackend?: "ffmpeg" | "lavalink" | "auto";
   activeBackend?: "ffmpeg" | "lavalink";
@@ -112,7 +114,17 @@ export interface PlayerStatePayload {
   autoplayMode: string;
   crossfadeSeconds: number;
   positionSeconds: number;
+  effectiveSpeed?: number;
   serverTimeMs: number;
+  audioLevel?: {
+    rms: number;
+    peak: number;
+  };
+  bufferHealth?: {
+    bufferFrames: number;
+    underruns: number;
+    pcmFrames: number;
+  };
   current: TrackItem | null;
   queue: QueueItem[];
   queueLength: number;
@@ -139,6 +151,39 @@ export interface PlayerStatePayload {
     isDj: boolean;
     isAdmin: boolean;
   };
+}
+
+export function resolveEffectiveSpeed(state: Pick<PlayerStatePayload, "effectiveSpeed" | "filterProfile">): number {
+  if (typeof state.effectiveSpeed === "number" && Number.isFinite(state.effectiveSpeed) && state.effectiveSpeed > 0) {
+    return Math.max(0.5, Math.min(4.0, state.effectiveSpeed));
+  }
+  const fp = state.filterProfile;
+  if (typeof fp?.effectiveSpeed === "number" && Number.isFinite(fp.effectiveSpeed) && fp.effectiveSpeed > 0) {
+    return Math.max(0.5, Math.min(4.0, fp.effectiveSpeed));
+  }
+  let baseRate = 1.0;
+  switch (fp?.key) {
+    case "nightcore":
+      baseRate = 1.25;
+      break;
+    case "vaporwave":
+      baseRate = 0.8;
+      break;
+    case "slowed_reverb":
+    case "daycore":
+      baseRate = 0.85;
+      break;
+    case "chipmunk":
+      baseRate = 1.4;
+      break;
+    case "lofi":
+      baseRate = 0.96;
+      break;
+    default:
+      baseRate = 1.0;
+  }
+  const speed = typeof fp?.speed === "number" && Number.isFinite(fp.speed) ? fp.speed : 1.0;
+  return Math.max(0.5, Math.min(4.0, baseRate * speed));
 }
 
 export interface LyricsPayload {

@@ -25,6 +25,7 @@ import {
   PlayerStatePayload,
   apiRequest,
   formatDuration,
+  resolveEffectiveSpeed,
   resolveWebSocketUrl,
 } from "@/lib/bot-api";
 
@@ -73,6 +74,7 @@ export default function SzeckbotCompanionPage() {
     speed: 1,
   });
   const [displayPosition, setDisplayPosition] = useState(0);
+  const lastSeqRef = useRef<number>(0);
 
   const apiOpts: ApiClientOptions = useMemo(
     () => ({
@@ -82,13 +84,20 @@ export default function SzeckbotCompanionPage() {
     [auth?.csrfToken],
   );
 
-  const applyPlayerState = useCallback((next: PlayerStatePayload) => {
+  const applyPlayerState = useCallback((next: PlayerStatePayload, fromWs = false) => {
+    const seq = typeof next.seq === "number" && next.seq > 0 ? next.seq : null;
+    if (fromWs && seq !== null && seq < lastSeqRef.current) {
+      return;
+    }
+    if (seq !== null && seq > lastSeqRef.current) {
+      lastSeqRef.current = seq;
+    }
     setPlayerState(next);
     const pos = next.positionSeconds || 0;
     syncAnchorRef.current = {
       pos,
       atMs: Date.now(),
-      speed: next.filterProfile?.speed || 1,
+      speed: resolveEffectiveSpeed(next),
     };
     setDisplayPosition(pos);
   }, []);
@@ -196,6 +205,7 @@ export default function SzeckbotCompanionPage() {
   }, []);
 
   useEffect(() => {
+    lastSeqRef.current = 0;
     if (!auth?.authenticated || !selectedGuildId) {
       return;
     }
@@ -267,6 +277,7 @@ export default function SzeckbotCompanionPage() {
           return;
         }
         attempt = 0;
+        lastSeqRef.current = 0;
         setWsConnected(true);
         ws.send(
           JSON.stringify({
@@ -281,6 +292,7 @@ export default function SzeckbotCompanionPage() {
         try {
           const msg = JSON.parse(String(evt.data)) as {
             type?: string;
+            seq?: number;
             data?: PlayerStatePayload;
             state?: PlayerStatePayload;
           };
@@ -290,7 +302,11 @@ export default function SzeckbotCompanionPage() {
               nextState.guildId === selectedGuildId &&
               nextState.botIndex === selectedBotIndex
             ) {
-              applyPlayerState(nextState);
+              const merged =
+                nextState.seq === undefined && typeof msg.seq === "number"
+                  ? { ...nextState, seq: msg.seq }
+                  : nextState;
+              applyPlayerState(merged, true);
             }
           }
         } catch {

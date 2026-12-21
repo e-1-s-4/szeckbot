@@ -504,9 +504,13 @@ class MediaResolver:
                 extraction_guild_id.reset(token)
 
     async def ensure_stream_ready(
-        self, track: TrackMetadata, *, guild_id: int | None = None
+        self,
+        track: TrackMetadata,
+        *,
+        guild_id: int | None = None,
+        force_ffmpeg: bool = False,
     ) -> TrackMetadata:
-        if track.encoded_track and self._lavalink_ready():
+        if not force_ffmpeg and track.encoded_track and self._lavalink_ready():
             return track
         if track.provider in {"direct", "attachment", "radio"} and track.stream_url:
             if track.provider == "radio" and self._radio is not None:
@@ -521,6 +525,7 @@ class MediaResolver:
                         webpage_url=track.webpage_url,
                         provider="radio",
                         duration=None,
+                        thumbnail_url=track.thumbnail_url,
                         stream_url=track.stream_url,
                         is_live=True,
                         needs_stream_refresh=False,
