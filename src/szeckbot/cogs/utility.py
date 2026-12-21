@@ -104,12 +104,15 @@ class UtilityCog(commands.Cog):
     @app_commands.command(name="ping", description="Check gateway latency and active voice players")
     async def ping_cmd(self, interaction: discord.Interaction) -> None:
         latency_ms = round(self.bot.latency * 1000)
-        embed = info_embed("Pong!", f"Gateway latency: **{latency_ms}ms**")
-        embed.add_field(name="Guilds", value=str(len(self.bot.guilds)), inline=True)
-        embed.add_field(
-            name="Active Voice Players",
-            value=str(self.bot.players.active_count()),
-            inline=True,
+        dot = "🟢" if latency_ms < 100 else ("🟡" if latency_ms < 250 else "🔴")
+        embed = info_embed(
+            "Pong!",
+            (
+                f"### {dot} Gateway Latency: **{latency_ms}ms**\n"
+                f"-# Servers **{len(self.bot.guilds)}**  ·  "
+                f"Active Voice Players **{self.bot.players.active_count()}**  ·  "
+                f"Queued Tracks **{self.bot.players.total_queued_count()}**"
+            ),
         )
         await interaction.response.send_message(embed=embed)
 
@@ -275,16 +278,17 @@ class StatsCog(
                 embed=info_embed("Server Listening Stats", "No tracks played in this server yet.")
             )
             return
+        medals = ("🥇", "🥈", "🥉")
         top_tracks = (
             "\n".join(
-                f"`{i}.` **{e.label}** ({e.count} plays)"
+                f"{medals[i - 1] if i <= 3 else f'`{i}.`'} **{e.label}** · `{e.count}` plays"
                 for i, e in enumerate(summary.top_tracks, start=1)
             )
             or "None"
         )
         top_artists = (
             "\n".join(
-                f"`{i}.` **{e.label}** ({e.count} plays)"
+                f"{medals[i - 1] if i <= 3 else f'`{i}.`'} **{e.label}** · `{e.count}` plays"
                 for i, e in enumerate(summary.top_artists, start=1)
             )
             or "None"
@@ -292,9 +296,10 @@ class StatsCog(
 
         embed = info_embed(
             f"Listening Analytics — {interaction.guild.name}",
-            f"**Total Plays:** {summary.total_plays}\n"
-            f"**Total Playtime:** {format_duration(summary.total_duration_seconds)}",
+            f"-# **{summary.total_plays}** plays  ·  **{format_duration(summary.total_duration_seconds)}** total listen time",
         )
+        if interaction.guild.icon:
+            embed.set_thumbnail(url=interaction.guild.icon.url)
         embed.add_field(name="Top Tracks", value=top_tracks, inline=False)
         embed.add_field(name="Top Artists", value=top_artists, inline=False)
         await interaction.response.send_message(embed=embed)
@@ -311,16 +316,17 @@ class StatsCog(
                 ephemeral=True,
             )
             return
+        medals = ("🥇", "🥈", "🥉")
         top_tracks = (
             "\n".join(
-                f"`{i}.` **{e.label}** ({e.count} plays)"
+                f"{medals[i - 1] if i <= 3 else f'`{i}.`'} **{e.label}** · `{e.count}` plays"
                 for i, e in enumerate(summary.top_tracks, start=1)
             )
             or "None"
         )
         top_artists = (
             "\n".join(
-                f"`{i}.` **{e.label}** ({e.count} plays)"
+                f"{medals[i - 1] if i <= 3 else f'`{i}.`'} **{e.label}** · `{e.count}` plays"
                 for i, e in enumerate(summary.top_artists, start=1)
             )
             or "None"
@@ -331,10 +337,13 @@ class StatsCog(
         )
         embed = info_embed(
             f"Listening Analytics — {interaction.user.display_name}",
-            f"**Total Plays:** {summary.total_plays}\n"
-            f"**Total Playtime:** {format_duration(summary.total_duration_seconds)}\n"
-            f"**Listening Streak:** {streak} day(s)",
+            (
+                f"-# **{summary.total_plays}** plays  ·  "
+                f"**{format_duration(summary.total_duration_seconds)}** listen time  ·  "
+                f"**{streak}d** streak"
+            ),
         )
+        embed.set_thumbnail(url=interaction.user.display_avatar.url)
         embed.add_field(name="Top Tracks", value=top_tracks, inline=False)
         embed.add_field(name="Top Artists", value=top_artists, inline=False)
         await interaction.response.send_message(embed=embed, ephemeral=True)

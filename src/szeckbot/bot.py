@@ -743,13 +743,101 @@ class Szeckbot(commands.AutoShardedBot):
                 filter_json=filter_payload,
             )
 
+    def build_synced_now_playing_view(
+        self, player: Any, settings: Any, *, is_favorited: bool = False
+    ) -> NowPlayingView:
+        view = NowPlayingView(self)
+        sync_fn = getattr(view, "sync_for_player", None)
+        if callable(sync_fn):
+            sync_fn(player, settings, is_favorited=is_favorited)
+        return view
+
+    async def _retire_previous_now_playing_panel(self, settings: Any) -> None:
+        prev_ch_id = getattr(settings, "now_playing_channel_id", None)
+        prev_msg_id = getattr(settings, "now_playing_message_id", None)
+        req_ch_id = getattr(settings, "request_channel_id", None)
+        if not prev_ch_id or not prev_msg_id or prev_ch_id == req_ch_id:
+            return
+        channel = self.get_channel(prev_ch_id)
+        if channel is None:
+            with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                channel = await self.fetch_channel(prev_ch_id)
+        if not isinstance(channel, discord.abc.Messageable):
+            return
+        with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+            get_partial = getattr(channel, "get_partial_message", None)
+            if callable(get_partial):
+                msg = get_partial(prev_msg_id)
+            else:
+                msg = await channel.fetch_message(prev_msg_id)
+            await msg.edit(view=None)
+
+    async def register_now_playing_message(
+        self, guild_id: int, channel_id: int, message_id: int
+    ) -> None:
+        settings = await self.settings_repo.get_settings(guild_id)
+        if (
+            settings.request_channel_id
+            and settings.request_channel_id == settings.now_playing_channel_id
+        ):
+            return
+        if settings.now_playing_message_id and settings.now_playing_message_id != message_id:
+            await self._retire_previous_now_playing_panel(settings)
+        await self.settings_repo.set_now_playing_message(guild_id, channel_id, message_id)
+
+    async def announce_now_playing_panel(
+        self,
+        guild_id: int,
+        *,
+        channel_id: int | None = None,
+        bot_index: int = 0,
+    ) -> None:
+        if bot_index != 0:
+            return
+        settings = await self.settings_repo.get_settings(guild_id)
+        if (
+            settings.request_channel_id
+            and settings.request_channel_id == settings.now_playing_channel_id
+        ):
+            await self.refresh_now_playing_panel(guild_id, bot_index=0)
+            return
+        if not getattr(settings, "announce_tracks", True):
+            await self.refresh_now_playing_panel(guild_id, bot_index=0)
+            return
+
+        target_channel_id = channel_id or settings.now_playing_channel_id
+        if not target_channel_id:
+            return
+        channel = self.get_channel(target_channel_id)
+        if channel is None:
+            with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                channel = await self.fetch_channel(target_channel_id)
+        if not isinstance(channel, discord.abc.Messageable):
+            return
+
+        player = self.players.get(guild_id, bot_index=0)
+        if player.current is None:
+            await self.refresh_now_playing_panel(guild_id, bot_index=0)
+            return
+
+        await self._retire_previous_now_playing_panel(settings)
+        embed = build_now_playing_embed(player, settings)
+        view = self.build_synced_now_playing_view(player, settings)
+        try:
+            sent_msg = await channel.send(embed=embed, view=view)
+            await self.settings_repo.set_now_playing_message(
+                guild_id, sent_msg.channel.id, sent_msg.id
+            )
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.debug("Could not announce Now-Playing panel for guild %s: %s", guild_id, exc)
+
     async def ensure_request_channel_panel(
         self, guild_id: int, channel: discord.TextChannel
     ) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
         player = self.players.get(guild_id)
         embed = build_now_playing_embed(player, settings)
-        view = self._persistent_view or NowPlayingView(self)
+        view = self.build_synced_now_playing_view(player, settings)
 
         msg: discord.Message | None = None
         if settings.now_playing_message_id and settings.now_playing_channel_id == channel.id:
@@ -781,20 +869,22 @@ class Szeckbot(commands.AutoShardedBot):
         settings = await self.settings_repo.get_settings(guild_id)
         player = self.players.get(guild_id, bot_index=bot_index)
         embed = build_now_playing_embed(player, settings)
-        view = self._persistent_view or NowPlayingView(self)
+        view = self.build_synced_now_playing_view(player, settings)
 
         if interaction is not None:
             msg = await interaction.followup.send(embed=embed, view=view, wait=True)
-            await self.settings_repo.set_now_playing_message(guild_id, msg.channel.id, msg.id)
+            if bot_index == 0:
+                await self.register_now_playing_message(guild_id, msg.channel.id, msg.id)
             return
 
         if channel is None:
             return
         try:
             sent_msg = await channel.send(embed=embed, view=view)
-            await self.settings_repo.set_now_playing_message(
-                guild_id, sent_msg.channel.id, sent_msg.id
-            )
+            if bot_index == 0:
+                await self.register_now_playing_message(
+                    guild_id, sent_msg.channel.id, sent_msg.id
+                )
         except (discord.Forbidden, discord.HTTPException) as exc:
             logger.debug("Could not send Now-Playing panel: %s", exc)
 
@@ -842,7 +932,7 @@ class Szeckbot(commands.AutoShardedBot):
 
         player = self.players.get(guild_id, bot_index=0)
         embed = build_now_playing_embed(player, settings)
-        view = self._persistent_view or NowPlayingView(self)
+        view = self.build_synced_now_playing_view(player, settings)
         try:
             get_partial = getattr(channel, "get_partial_message", None)
             if callable(get_partial):

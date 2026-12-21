@@ -10,6 +10,7 @@ import logging
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -357,6 +358,7 @@ class SocialCog(commands.Cog):
         if interaction.guild is None:
             return
         mode = kind.value if kind else "listeners"
+        medals = ("🥇", "🥈", "🥉")
         if mode == "quiz":
             rows = await self.bot.quiz_repo.get_leaderboard(interaction.guild.id, limit=10)
             if not rows:
@@ -368,14 +370,15 @@ class SocialCog(commands.Cog):
                 )
                 return
             lines = [
-                f"`#{i}` <@{r.user_id}> — **{r.points} pts** ({r.wins} wins / {r.games_played} games)"
+                f"{medals[i - 1] if i <= 3 else f'`#{i}`'} <@{r.user_id}> — **{r.points} pts** · `{r.wins}W / {r.games_played}G`"
                 for i, r in enumerate(rows, start=1)
             ]
-            await interaction.response.send_message(
-                embed=info_embed(
-                    f"Music Quiz Leaderboard — {interaction.guild.name}", "\n".join(lines)
-                )
+            embed = info_embed(
+                f"Music Quiz Leaderboard — {interaction.guild.name}", "\n".join(lines)
             )
+            if interaction.guild.icon:
+                embed.set_thumbnail(url=interaction.guild.icon.url)
+            await interaction.response.send_message(embed=embed)
             return
 
         rows_l = await self.bot.history_repo.get_guild_leaderboard(interaction.guild.id, limit=10)
@@ -387,15 +390,16 @@ class SocialCog(commands.Cog):
             )
             return
         lines_l = [
-            f"`#{i}` <@{uid}> — **{plays}** plays ({format_duration(dur)})"
+            f"{medals[i - 1] if i <= 3 else f'`#{i}`'} <@{uid}> — **{plays}** plays · `{format_duration(dur)}`"
             for i, (uid, plays, dur) in enumerate(rows_l, start=1)
         ]
-        await interaction.response.send_message(
-            embed=info_embed(
-                f"Top Listeners — {interaction.guild.name}",
-                "\n".join(lines_l),
-            )
+        embed = info_embed(
+            f"Top Listeners — {interaction.guild.name}",
+            "\n".join(lines_l),
         )
+        if interaction.guild.icon:
+            embed.set_thumbnail(url=interaction.guild.icon.url)
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.command(
         name="quiz",
@@ -449,8 +453,12 @@ class SocialCog(commands.Cog):
             for r_idx, q in enumerate(questions, start=1):
                 await self.bot.quiz_manager.begin_round(interaction.guild.id, r_idx)
                 view = QuizRoundView(q, game, quiz_manager=self.bot.quiz_manager)
+                deadline_ts = int(time.time() + 15)
                 msg = await channel.send(
-                    embed=info_embed(f"Round {r_idx}/{len(questions)}", q.prompt),
+                    embed=info_embed(
+                        f"🎵 Music Trivia · Round {r_idx}/{len(questions)}",
+                        f"### {q.prompt}\n-# Ends <t:{deadline_ts}:R>  ·  First correct = **100 pts**",
+                    ),
                     view=view,
                 )
                 await asyncio.sleep(15.0)
@@ -459,9 +467,9 @@ class SocialCog(commands.Cog):
                         child.disabled = True
                 _, fastest_uid = await self.bot.quiz_manager.reveal_round(interaction.guild.id)
                 winner_note = (
-                    f"Fastest: <@{fastest_uid}>"
+                    f"🏆 Fastest: <@{fastest_uid}>"
                     if fastest_uid
-                    else "No one answered correctly this round."
+                    else "⏱️ Time's up — no one answered correctly."
                 )
                 with contextlib.suppress(Exception):
                     await msg.edit(
@@ -474,8 +482,9 @@ class SocialCog(commands.Cog):
 
             standings = await self.bot.quiz_manager.finish_session(interaction.guild.id)
             if standings:
+                medals = ("🥇", "🥈", "🥉")
                 board = "\n".join(
-                    f"`#{i}` {game.names.get(uid, f'<@{uid}>')} — **{pts} pts**"
+                    f"{medals[i - 1] if i <= 3 else f'`#{i}`'} {game.names.get(uid, f'<@{uid}>')} — **{pts} pts**"
                     for i, (uid, pts) in enumerate(standings[:10], start=1)
                 )
             else:

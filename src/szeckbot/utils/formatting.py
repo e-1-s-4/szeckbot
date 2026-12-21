@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+from collections.abc import Mapping
 
 
 def format_duration(seconds: int | float | None) -> str:
@@ -14,6 +17,113 @@ def format_duration(seconds: int | float | None) -> str:
     if hours > 0:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
+
+
+def format_compact_duration(seconds: int | float | None) -> str:
+    """Format duration cleanly without leading zero on minutes < 10 (e.g. 0:23, 2:37)."""
+    if seconds is None:
+        return "LIVE"
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def parse_progress_emojis(raw: str | None = None) -> dict[str, str] | None:
+    """Parse optional custom Discord progress bar emojis from JSON or comma-separated tokens.
+
+    Supports either a JSON mapping with keys ``left_filled``, ``center_filled``, ``empty``,
+    ``right_empty`` (plus optional ``left_empty``, ``right_filled``) or 4/6 comma-separated
+    Discord emoji strings (e.g. ``<:left:1>,<:center:2>,<:empty:3>,<:right:4>``).
+    """
+    source = os.getenv("SZECKBOT_PROGRESS_EMOJIS", "") if raw is None else raw
+    text = source.strip()
+    if not text:
+        return None
+    if text.startswith("{"):
+        try:
+            loaded = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(loaded, Mapping):
+            cleaned = {str(k): str(v).strip() for k, v in loaded.items() if str(v).strip()}
+            if {"left_filled", "center_filled", "empty", "right_empty"}.issubset(cleaned):
+                return cleaned
+        return None
+
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if len(parts) == 4:
+        return {
+            "left_filled": parts[0],
+            "center_filled": parts[1],
+            "empty": parts[2],
+            "right_empty": parts[3],
+        }
+    if len(parts) >= 6:
+        return {
+            "left_filled": parts[0],
+            "center_filled": parts[1],
+            "right_filled": parts[2],
+            "left_empty": parts[3],
+            "empty": parts[4],
+            "right_empty": parts[5],
+        }
+    return None
+
+
+def format_modern_progress_bar(
+    elapsed: float,
+    total: int | None,
+    width: int = 12,
+    *,
+    custom_emojis: Mapping[str, str] | None = None,
+) -> str:
+    """Render a clean modern Discord progress bar (e.g. ``0:23  ▰▰▰▱▱▱▱▱▱▱▱▱  2:37``)."""
+    safe_width = max(4, width)
+    emojis = custom_emojis if custom_emojis is not None else parse_progress_emojis()
+
+    if total is None or total <= 0:
+        if emojis is not None:
+            left_f = emojis.get("left_filled", "▰")
+            center_f = emojis.get("center_filled", "▰")
+            right_f = emojis.get("right_filled") or center_f
+            bar = left_f + (center_f * max(0, safe_width - 2)) + right_f
+        else:
+            bar = "▰" * safe_width
+        return f"{format_compact_duration(elapsed)}  {bar}  🔴 LIVE"
+
+    ratio = max(0.0, min(1.0, elapsed / float(total)))
+    if elapsed <= 0:
+        filled = 0
+    elif ratio >= 0.995:
+        filled = safe_width
+    else:
+        filled = max(1, min(safe_width, round(ratio * safe_width)))
+
+    if emojis is not None:
+        left_f = emojis.get("left_filled", "▰")
+        center_f = emojis.get("center_filled", "▰")
+        right_f = emojis.get("right_filled") or center_f
+        empty = emojis.get("empty", "▱")
+        left_e = emojis.get("left_empty") or empty
+        right_e = emojis.get("right_empty") or empty
+
+        slots: list[str] = []
+        for idx in range(safe_width):
+            is_filled = idx < filled
+            if idx == 0:
+                slots.append(left_f if is_filled else left_e)
+            elif idx == safe_width - 1:
+                slots.append(right_f if is_filled else right_e)
+            else:
+                slots.append(center_f if is_filled else empty)
+        bar = "".join(slots)
+    else:
+        bar = ("▰" * filled) + ("▱" * (safe_width - filled))
+
+    return f"{format_compact_duration(elapsed)}  {bar}  {format_compact_duration(total)}"
 
 
 def format_progress_bar(elapsed: float, total: int | None, width: int = 16) -> str:

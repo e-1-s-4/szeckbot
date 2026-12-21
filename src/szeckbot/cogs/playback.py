@@ -21,7 +21,11 @@ from szeckbot.security.moderation import (
 )
 from szeckbot.security.ssrf import SSRFError
 from szeckbot.ui.embeds import build_session_embed, error_embed, info_embed, success_embed
-from szeckbot.utils.formatting import format_duration, parse_seek_timestamp
+from szeckbot.utils.formatting import (
+    format_compact_duration,
+    format_duration,
+    parse_seek_timestamp,
+)
 from szeckbot.utils.permissions import (
     can_control_track,
     compute_vote_skip_threshold,
@@ -141,6 +145,28 @@ class PlaybackCog(commands.Cog):
         attachment: discord.Attachment | None,
         play_next: bool = False,
     ) -> discord.Embed:
+        embed, _ = await self._enqueue_from_source_with_state(
+            guild=guild,
+            member=member,
+            voice_channel=voice_channel,
+            channel_id=channel_id,
+            query=query,
+            attachment=attachment,
+            play_next=play_next,
+        )
+        return embed
+
+    async def _enqueue_from_source_with_state(
+        self,
+        *,
+        guild: discord.Guild,
+        member: discord.Member,
+        voice_channel: discord.VoiceChannel | discord.StageChannel,
+        channel_id: int,
+        query: str | None,
+        attachment: discord.Attachment | None,
+        play_next: bool = False,
+    ) -> tuple[discord.Embed, bool]:
         player = self.bot.players.for_voice(guild.id, voice_channel.id)
         settings = await self.bot.settings_repo.get_settings(guild.id)
         prefs = await self.bot.user_prefs_repo.get_preferences(member.id)
@@ -152,13 +178,15 @@ class PlaybackCog(commands.Cog):
             and settings.request_channel_id != channel_id
             and not is_text_channel_allowed(channel_id, settings)
         ):
-            return error_embed("Channel Restricted", translate("channel_not_allowed", locale=loc))
+            return error_embed(
+                "Channel Restricted", translate("channel_not_allowed", locale=loc)
+            ), False
 
         if settings.dj_only_queue and not is_dj:
             return error_embed(
                 "DJ-Only Queue",
                 "This server currently restricts queueing to DJs and server managers.",
-            )
+            ), False
 
         if query:
             check_blocked_content(query, settings)
@@ -169,7 +197,7 @@ class PlaybackCog(commands.Cog):
             return error_embed(
                 "Queue Full",
                 f"The queue has reached the server limit of **{settings.max_queue_size}** tracks.",
-            )
+            ), False
 
         user_queued = player.queue.count_for_requester(member.id)
         if (
@@ -180,7 +208,7 @@ class PlaybackCog(commands.Cog):
             return error_embed(
                 "Personal Queue Limit",
                 f"You already have **{user_queued}/{settings.max_user_queue_items}** tracks queued.",
-            )
+            ), False
 
         tracks_meta: list[TrackMetadata] = []
         playlist_title: str | None = None
@@ -214,7 +242,9 @@ class PlaybackCog(commands.Cog):
             else:
                 tracks_meta.append(resolved)
         else:
-            return error_embed("Missing Input", "Provide a song name, URL, or audio attachment.")
+            return error_embed(
+                "Missing Input", "Provide a song name, URL, or audio attachment."
+            ), False
 
         accepted: list[QueuedTrack] = []
         rejected_count = 0
@@ -269,26 +299,27 @@ class PlaybackCog(commands.Cog):
                 return error_embed(
                     "Blocked Content",
                     "All matching tracks contained blocked keywords configured for this server.",
-                )
+                ), False
             if queue_full_capped > 0 and rejected_count == 0 and user_limit_capped == 0:
                 return error_embed(
                     "Queue Full",
                     f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
-                )
+                ), False
             if user_limit_capped > 0 and rejected_count == 0:
                 return error_embed(
                     "Queue Limit Reached",
                     f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
-                )
+                ), False
             max_mins = settings.max_track_duration // 60
             return error_embed(
                 "Track Duration Limit",
                 f"Track exceeds the server's max duration limit ({max_mins} min).",
-            )
+            ), False
 
         started_now, positions = await player.enqueue_and_play(
             accepted, voice_channel, play_next=play_next
         )
+        await self.bot.refresh_now_playing_panel(guild.id, bot_index=player.bot_index)
 
         if playlist_title is not None:
             msg = f"Queued **{len(accepted)}** tracks from **{playlist_title}**."
@@ -298,19 +329,75 @@ class PlaybackCog(commands.Cog):
                 msg += f" *({rejected_count} skipped for exceeding max track duration.)*"
             if blocked_count:
                 msg += f" *({blocked_count} skipped due to server blocklist.)*"
-            return success_embed("Playlist Queued", msg)
+            return success_embed("Playlist Queued", msg), bool(started_now)
 
         first = accepted[0].metadata
-        if started_now:
-            return success_embed(
-                translate("playing_now", locale=loc),
-                f"**{first.title}** (`{format_duration(first.duration)}`)",
-            )
-        pos = positions[0] if positions else len(player.queue)
-        return success_embed(
-            translate("added_to_queue", locale=loc),
-            f"**{first.title}** (`{format_duration(first.duration)}`) — Position **#{pos}**",
+        dur_label = "LIVE" if first.is_live else format_compact_duration(first.duration)
+        safe_title = first.title.replace("[", "\\[").replace("]", "\\]")
+        title_link = (
+            f"[{safe_title}]({first.webpage_url})"
+            if first.webpage_url.startswith("http")
+            else safe_title
         )
+        artist_line = f"**{first.artist or 'Unknown Artist'}**"
+        if started_now:
+            embed = success_embed(
+                translate("playing_now", locale=loc),
+                (
+                    f"### {title_link}\n"
+                    f"{artist_line}\n"
+                    f"-# Added by <@{member.id}>  ·  `{dur_label}`"
+                ),
+            )
+            if first.thumbnail_url:
+                embed.set_thumbnail(url=first.thumbnail_url)
+            return embed, True
+        pos = positions[0] if positions else len(player.queue)
+        embed = success_embed(
+            translate("added_to_queue", locale=loc),
+            (
+                f"### {title_link}\n"
+                f"{artist_line}\n"
+                f"-# Added by <@{member.id}>  ·  `{dur_label}`  ·  Queue **#{pos}**"
+            ),
+        )
+        if first.thumbnail_url:
+            embed.set_thumbnail(url=first.thumbnail_url)
+        return embed, False
+
+    async def _send_enqueue_reply(
+        self,
+        interaction: discord.Interaction,
+        *,
+        guild: discord.Guild,
+        voice_channel: discord.VoiceChannel | discord.StageChannel,
+        embed: discord.Embed,
+        started_now: bool,
+    ) -> None:
+        settings = await self.bot.settings_repo.get_settings(guild.id)
+        player = self.bot.players.for_voice(guild.id, voice_channel.id)
+        is_pinned_req = (
+            settings.request_channel_id is not None
+            and settings.request_channel_id == interaction.channel_id
+            and settings.now_playing_channel_id == settings.request_channel_id
+        )
+        if started_now and player.current is not None and not is_pinned_req:
+            if embed.title == "Playlist Queued":
+                await interaction.followup.send(embed=embed)
+                await self.bot.send_now_playing_panel(
+                    guild.id,
+                    interaction.channel,  # type: ignore[arg-type]
+                    bot_index=player.bot_index,
+                )
+                return
+            await self.bot.send_now_playing_panel(
+                guild.id,
+                interaction.channel,  # type: ignore[arg-type]
+                interaction=interaction,
+                bot_index=player.bot_index,
+            )
+            return
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(
         name="play", description="Play a song, playlist, URL, or uploaded audio file"
@@ -344,7 +431,7 @@ class PlaybackCog(commands.Cog):
 
         await interaction.response.defer()
         try:
-            embed = await self._enqueue_from_source(
+            embed, started_now = await self._enqueue_from_source_with_state(
                 guild=interaction.guild,
                 member=interaction.user,
                 voice_channel=vc,
@@ -352,7 +439,13 @@ class PlaybackCog(commands.Cog):
                 query=query,
                 attachment=attachment,
             )
-            await interaction.followup.send(embed=embed)
+            await self._send_enqueue_reply(
+                interaction,
+                guild=interaction.guild,
+                voice_channel=vc,
+                embed=embed,
+                started_now=started_now,
+            )
         except (ProviderError, SSRFError, ValueError) as exc:
             await interaction.followup.send(
                 embed=error_embed("Could Not Queue Track", str(exc)),
@@ -381,7 +474,7 @@ class PlaybackCog(commands.Cog):
             return
         await interaction.response.defer()
         try:
-            embed = await self._enqueue_from_source(
+            embed, started_now = await self._enqueue_from_source_with_state(
                 guild=interaction.guild,
                 member=interaction.user,
                 voice_channel=vc,
@@ -390,7 +483,13 @@ class PlaybackCog(commands.Cog):
                 attachment=None,
                 play_next=True,
             )
-            await interaction.followup.send(embed=embed)
+            await self._send_enqueue_reply(
+                interaction,
+                guild=interaction.guild,
+                voice_channel=vc,
+                embed=embed,
+                started_now=started_now,
+            )
         except (ProviderError, SSRFError, ValueError) as exc:
             await interaction.followup.send(
                 embed=error_embed("Could Not Queue Track", str(exc)),
@@ -880,15 +979,20 @@ class PlaybackCog(commands.Cog):
             )
             return
         meta = player.current.metadata
-        pos = format_duration(player.playback_position())
-        dur = "LIVE" if meta.is_live else format_duration(meta.duration)
+        pos = format_compact_duration(player.playback_position())
+        dur = "LIVE" if meta.is_live else format_compact_duration(meta.duration)
+        safe_title = meta.title.replace("[", "\\[").replace("]", "\\]")
+        title_link = (
+            f"[{safe_title}]({meta.webpage_url})"
+            if meta.webpage_url.startswith("http")
+            else safe_title
+        )
         embed = info_embed(
             "Track Saved",
             (
-                f"**[{meta.title}]({meta.webpage_url})**\n"
-                f"Artist: **{meta.artist}**\n"
-                f"Progress: `{pos} / {dur}`\n"
-                f"Source: `{meta.provider}` | Backend: `{player.active_backend}`"
+                f"### {title_link}\n"
+                f"**{meta.artist or 'Unknown Artist'}**\n"
+                f"-# `{pos} / {dur}`  ·  Source `{meta.provider}`  ·  Backend `{player.active_backend}`"
             ),
         )
         if meta.thumbnail_url:
@@ -1196,7 +1300,7 @@ async def add_to_queue_context_menu(
 
     await interaction.response.defer()
     try:
-        embed = await cog._enqueue_from_source(
+        embed, started_now = await cog._enqueue_from_source_with_state(
             guild=interaction.guild,
             member=interaction.user,
             voice_channel=vc,
@@ -1204,7 +1308,13 @@ async def add_to_queue_context_menu(
             query=query or None,
             attachment=audio_att,
         )
-        await interaction.followup.send(embed=embed)
+        await cog._send_enqueue_reply(
+            interaction,
+            guild=interaction.guild,
+            voice_channel=vc,
+            embed=embed,
+            started_now=started_now,
+        )
     except (ProviderError, SSRFError, ValueError) as exc:
         await interaction.followup.send(
             embed=error_embed("Could Not Queue Track", str(exc)),

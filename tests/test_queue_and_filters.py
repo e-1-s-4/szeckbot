@@ -187,11 +187,40 @@ def test_ffmpeg_options_and_extended_filtergraph() -> None:
 
 
 def test_formatting_and_seek_parsers() -> None:
+    from szeckbot.utils.formatting import (
+        format_compact_duration,
+        format_modern_progress_bar,
+        parse_progress_emojis,
+    )
+
     assert format_duration(125) == "02:05"
     assert format_duration(3661) == "1:01:01"
     assert format_duration(None) == "LIVE"
+    assert format_compact_duration(23) == "0:23"
+    assert format_compact_duration(157) == "2:37"
+    assert format_compact_duration(3661) == "1:01:01"
+    assert format_compact_duration(None) == "LIVE"
+
     bar = format_progress_bar(60, 120, width=10)
     assert "🔘" in bar and "01:00 / 02:00" in bar
+
+    modern_bar = format_modern_progress_bar(23, 157, width=12)
+    assert modern_bar.startswith("0:23  ")
+    assert modern_bar.endswith("  2:37")
+    assert "`" not in modern_bar
+    assert "▰" in modern_bar and "▱" in modern_bar
+
+    live_bar = format_modern_progress_bar(45, None, width=12)
+    assert live_bar.startswith("0:45  ")
+    assert "LIVE" in live_bar
+
+    custom = parse_progress_emojis("<:l:1>,<:c:2>,<:e:3>,<:r:4>")
+    assert custom is not None
+    custom_bar = format_modern_progress_bar(23, 157, width=12, custom_emojis=custom)
+    assert "<:l:1>" in custom_bar
+    assert "<:c:2>" in custom_bar
+    assert "<:e:3>" in custom_bar
+    assert custom_bar.endswith("<:r:4>  2:37")
 
     assert parse_seek_timestamp("1:30", 10.0, 200) == 90.0
     assert parse_seek_timestamp("01:02:03", 0.0, 5000) == 3723.0

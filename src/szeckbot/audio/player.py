@@ -558,7 +558,7 @@ class GuildPlayer:
             if self.current is not None:
                 self.queue.add(self.current, play_next=True)
             settings = await self.sync_defaults()
-            await self._start_track_locked(prev_track, settings=settings)
+            await self._start_track_locked(prev_track, settings=settings, announce_track=True)
             return prev_track
 
     async def jump(self, index: int) -> QueuedTrack:
@@ -567,7 +567,7 @@ class GuildPlayer:
             if self.current is not None:
                 self.queue.push_history(self.current)
             settings = await self.sync_defaults()
-            await self._start_track_locked(target, settings=settings)
+            await self._start_track_locked(target, settings=settings, announce_track=True)
             return target
 
     async def seek(self, position_seconds: float) -> float:
@@ -815,6 +815,7 @@ class GuildPlayer:
         record_history: bool = True,
         force_ffmpeg: bool = False,
         force_lavalink_bridge: bool = False,
+        announce_track: bool = False,
     ) -> bool:
         self._generation += 1
         active_gen = self._generation
@@ -1226,7 +1227,15 @@ class GuildPlayer:
         if settings.sponsorblock and self.bot.config.sponsorblock_enabled:
             self._schedule_sponsorblock_locked(track, start_seconds)
 
-        await self._refresh_panel_soon(force=True)
+        announce_fn = getattr(self.bot, "announce_now_playing_panel", None)
+        if announce_track and self.assigned_bot_index == 0 and callable(announce_fn):
+            await announce_fn(
+                self.guild_id,
+                channel_id=self.last_text_channel_id,
+                bot_index=self.assigned_bot_index,
+            )
+        else:
+            await self._refresh_panel_soon(force=True)
         return True
 
     async def handle_track_end(self, generation: int, had_error: bool) -> None:
@@ -1435,7 +1444,7 @@ class GuildPlayer:
                 logger.debug("Autoplay lookup failed for guild %s: %s", self.guild_id, exc)
 
         if next_track is not None:
-            await self._start_track_locked(next_track, settings=settings)
+            await self._start_track_locked(next_track, settings=settings, announce_track=True)
             return
 
         self._stop_playback_locked()

@@ -25,6 +25,7 @@ from szeckbot.providers.smart_dj import plan_smart_dj
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import build_lyrics_embed, error_embed, info_embed, success_embed
 from szeckbot.ui.views import LyricsView, SearchSelectView
+from szeckbot.utils.formatting import format_compact_duration
 from szeckbot.utils.permissions import can_control_track, ensure_same_voice, is_dj_or_admin
 
 if TYPE_CHECKING:
@@ -137,9 +138,16 @@ class DiscoveryCog(commands.Cog):
             channel_id=interaction.channel_id or 0,
             bot_index=target_player.bot_index,
         )
-        lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
+        lines: list[str] = []
+        for idx, r in enumerate(results, start=1):
+            dur = "LIVE" if r.is_live else format_compact_duration(r.duration)
+            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            link = f"[{safe_t}]({r.webpage_url})" if r.webpage_url.startswith("http") else safe_t
+            lines.append(f"`{idx:02d}` **{link}** · {r.artist} · `{dur}`")
         embed = info_embed(f"Search Results ({provider_source.title()})", "\n".join(lines))
-        embed.set_footer(text="Select one or more tracks from the menu below.")
+        if results and results[0].thumbnail_url:
+            embed.set_thumbnail(url=results[0].thumbnail_url)
+        embed.set_footer(text="Szeckbot • Select one or more tracks from the menu below")
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.message = msg
 
@@ -342,13 +350,24 @@ class DiscoveryCog(commands.Cog):
             request_channel_id=interaction.channel_id or 0,
         )
         started, pos = await player.enqueue_and_play([queued], vc)
-        status_note = "Now streaming live" if started else f"Queued at **#{pos[0] if pos else 1}**"
-        await interaction.followup.send(
-            embed=success_embed(
-                "Live Radio Connected",
-                f"{status_note}: **{track_meta.title}** ({track_meta.artist})",
-            )
+        status_note = "Streaming Live" if started else f"Queued **#{pos[0] if pos else 1}**"
+        safe_title = track_meta.title.replace("[", "\\[").replace("]", "\\]")
+        title_link = (
+            f"[{safe_title}]({track_meta.webpage_url})"
+            if track_meta.webpage_url.startswith("http")
+            else safe_title
         )
+        embed = success_embed(
+            "Live Radio",
+            (
+                f"### {title_link}\n"
+                f"**{track_meta.artist or 'Internet Radio'}**\n"
+                f"-# {status_note}  ·  Added by <@{interaction.user.id}>"
+            ),
+        )
+        if track_meta.thumbnail_url:
+            embed.set_thumbnail(url=track_meta.thumbnail_url)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(
         name="dj",
@@ -472,18 +491,28 @@ class DiscoveryCog(commands.Cog):
         if apply_filter and plan.suggested_filter in FILTER_PRESETS:
             await player.apply_filter(FILTER_PRESETS[plan.suggested_filter])
 
-        lines = [f"• **{t.metadata.title}** — {t.metadata.artist}" for t in chosen]
-        filter_note = (
-            f"\nApplied Preset: **{FILTER_PRESETS[plan.suggested_filter].label}**"
-            if apply_filter
-            else f"\nSuggested Preset: `{plan.suggested_filter}`"
-        )
-        await interaction.followup.send(
-            embed=success_embed(
-                f"Smart DJ — {plan.mood_label}",
-                "\n".join(lines) + filter_note,
+        lines: list[str] = []
+        for idx, t in enumerate(chosen, start=1):
+            dur = "LIVE" if t.metadata.is_live else format_compact_duration(t.metadata.duration)
+            safe_t = t.metadata.title.replace("[", "\\[").replace("]", "\\]")
+            link = (
+                f"[{safe_t}]({t.metadata.webpage_url})"
+                if t.metadata.webpage_url.startswith("http")
+                else safe_t
             )
+            lines.append(f"`{idx:02d}` **{link}** · {t.metadata.artist} · `{dur}`")
+        filter_note = (
+            f"-# Applied preset: **{FILTER_PRESETS[plan.suggested_filter].label}**  ·  Added by <@{interaction.user.id}>"
+            if apply_filter
+            else f"-# Suggested preset: `{plan.suggested_filter}`  ·  Added by <@{interaction.user.id}>"
         )
+        embed = success_embed(
+            f"Smart DJ — {plan.mood_label}",
+            "\n".join(lines) + "\n\n" + filter_note,
+        )
+        if chosen[0].metadata.thumbnail_url:
+            embed.set_thumbnail(url=chosen[0].metadata.thumbnail_url)
+        await interaction.followup.send(embed=embed)
 
 
 class DiscoverRadioCog(
@@ -571,14 +600,19 @@ class DiscoverRadioCog(
             channel_id=interaction.channel_id or 0,
             bot_index=target_player.bot_index,
         )
-        lines = [
-            f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(candidates, start=1)
-        ]
+        lines = []
+        for idx, r in enumerate(candidates, start=1):
+            dur = "LIVE" if r.is_live else format_compact_duration(r.duration)
+            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            link = f"[{safe_t}]({r.webpage_url})" if r.webpage_url.startswith("http") else safe_t
+            lines.append(f"`{idx:02d}` **{link}** · {r.artist} · `{dur}`")
         embed = info_embed(
             f"Recommended Based on '{seed_track.title}'",
             "\n".join(lines),
         )
-        embed.set_footer(text="Select one or more tracks to queue.")
+        if candidates and candidates[0].thumbnail_url:
+            embed.set_thumbnail(url=candidates[0].thumbnail_url)
+        embed.set_footer(text="Szeckbot • Select one or more tracks to queue")
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.message = msg
 

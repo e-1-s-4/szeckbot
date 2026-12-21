@@ -17,7 +17,7 @@ from szeckbot.i18n import translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
-from szeckbot.utils.formatting import format_duration
+from szeckbot.utils.formatting import format_compact_duration
 from szeckbot.utils.permissions import ensure_same_voice, is_dj_or_admin
 
 if TYPE_CHECKING:
@@ -207,16 +207,18 @@ class PlaylistCog(
                 embed=info_embed(f"Playlist: {pl.name}", "This playlist is empty.")
             )
             return
-        lines = [
-            f"`{item.position}.` **{item.title}** (`{format_duration(item.duration)}`)"
-            for item in items[:20]
-        ]
+        lines: list[str] = []
+        for item in items[:20]:
+            dur = format_compact_duration(item.duration)
+            safe_t = item.title.replace("[", "\\[").replace("]", "\\]")
+            link = f"[{safe_t}]({item.url})" if item.url.startswith("http") else safe_t
+            lines.append(f"`{item.position:02d}` **{link}** · `{dur}`")
         if len(items) > 20:
-            lines.append(f"*...and {len(items) - 20} more track(s).*")
-        score_note = f" | Score: {pl.vote_score:+d}" if pl.vote_score != 0 else ""
-        await interaction.response.send_message(
-            embed=info_embed(f"Playlist: {pl.name} ({pl.visibility}{score_note})", "\n".join(lines))
-        )
+            lines.append(f"-# ...and **{len(items) - 20}** more track(s)")
+        score_note = f"  ·  Score `{pl.vote_score:+d}`" if pl.vote_score != 0 else ""
+        embed = info_embed(f"Playlist: {pl.name}", "\n".join(lines))
+        embed.set_footer(text=f"Szeckbot • {pl.visibility.title()}  ·  {len(items)} track(s){score_note}")
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="add", description="Add a song or playlist URL to your playlist")
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
@@ -876,14 +878,16 @@ class FavoritesCog(
                 ephemeral=True,
             )
             return
-        lines = [
-            f"`{idx}.` **{f.title}** (`{format_duration(f.duration)}`) — {f.artist}"
-            for idx, f in enumerate(favs, start=1)
-        ]
-        await interaction.response.send_message(
-            embed=info_embed(f"{interaction.user.display_name}'s Favorites", "\n".join(lines)),
-            ephemeral=True,
-        )
+        lines = []
+        for idx, f in enumerate(favs, start=1):
+            dur = format_compact_duration(f.duration)
+            safe_t = f.title.replace("[", "\\[").replace("]", "\\]")
+            link = f"[{safe_t}]({f.url})" if f.url.startswith("http") else safe_t
+            lines.append(f"`{idx:02d}` **{link}** · {f.artist} · `{dur}`")
+        embed = info_embed(f"{interaction.user.display_name}'s Favorites", "\n".join(lines))
+        embed.set_thumbnail(url=interaction.user.display_avatar.url)
+        embed.set_footer(text=f"Szeckbot • {len(favs)} saved favorite(s)")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="play", description="Queue all your favorite tracks")
     async def play_cmd(self, interaction: discord.Interaction) -> None:
@@ -1027,12 +1031,19 @@ class HistoryCog(commands.Cog):
                 ephemeral=True,
             )
             return
-        lines = [
-            f"`{idx}.` **{r.title}** (`{format_duration(r.duration)}`) — {r.artist}"
-            for idx, r in enumerate(records, start=1)
-        ]
+        lines = []
+        for idx, r in enumerate(records, start=1):
+            dur = format_compact_duration(r.duration)
+            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            link = f"[{safe_t}]({r.url})" if r.url.startswith("http") else safe_t
+            lines.append(f"`{idx:02d}` **{link}** · {r.artist} · `{dur}`")
         title = "Your Recent Plays" if selected == "me" else "Server Playback History"
-        await interaction.response.send_message(embed=info_embed(title, "\n".join(lines)))
+        embed = info_embed(title, "\n".join(lines))
+        if selected == "me":
+            embed.set_thumbnail(url=interaction.user.display_avatar.url)
+        elif interaction.guild.icon:
+            embed.set_thumbnail(url=interaction.guild.icon.url)
+        await interaction.response.send_message(embed=embed)
 
 
 async def setup(bot: Szeckbot) -> None:

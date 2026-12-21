@@ -347,6 +347,12 @@ async def test_persistent_view_custom_ids_and_embeds(bot_config: BotConfig) -> N
         settings = GuildSettings(guild_id=1)
         np_embed = build_now_playing_embed(player, settings, is_favorited=True)
         assert "♥" in (np_embed.title or "")
+        np_desc = np_embed.description or ""
+        assert "### [Test Title](https://example.com/1)" in np_desc
+        assert "**Test Artist**" in np_desc
+        assert "-# Added by <@1>" in np_desc
+        assert "4:00" in np_desc
+        assert not np_embed.fields
 
         session_embed = build_session_embed(player, settings)
         assert session_embed.title == "Listening Session Overview"
@@ -354,6 +360,8 @@ async def test_persistent_view_custom_ids_and_embeds(bot_config: BotConfig) -> N
         q_embed, page, total = build_queue_embed(player, settings, page=1)
         assert page == 1 and total == 1
         assert q_embed.title == "Szeckbot Queue"
+        assert "### Now Playing" in (q_embed.description or "")
+        assert "<@1>" in (q_embed.description or "")
 
         # Verify panel recovery clears deleted message reference gracefully
         await bot.settings_repo.set_now_playing_message(1, 200, 300)
@@ -443,3 +451,121 @@ async def test_media_resolver_falls_back_to_soundcloud_on_bot_check(
     assert isinstance(result, TrackMetadata)
     assert result.provider == "soundcloud"
     assert result.stream_url == sc_track.stream_url
+
+
+async def test_now_playing_sync_queue_controls_and_announce_panel(bot_config: BotConfig) -> None:
+    from szeckbot.audio.filters import FILTER_PRESETS
+    from szeckbot.audio.queue import LoopMode
+    from szeckbot.audio.state import PlayerState
+    from szeckbot.ui.views import QueuePaginationView
+
+    bot = Szeckbot(bot_config)
+    await bot.db.connect()
+    try:
+        player = bot.players.get(77)
+        t1 = QueuedTrack(
+            metadata=TrackMetadata(
+                track_id="t1",
+                title="Track One",
+                artist="Artist One",
+                webpage_url="https://example.com/t1",
+                provider="youtube",
+                duration=200,
+            ),
+            requester_id=10,
+            requester_name="Alice",
+            request_channel_id=500,
+        )
+        t2 = QueuedTrack(
+            metadata=TrackMetadata(
+                track_id="t2",
+                title="Track Two",
+                artist="Artist Two",
+                webpage_url="https://example.com/t2",
+                provider="soundcloud",
+                duration=180,
+            ),
+            requester_id=11,
+            requester_name="Bob",
+            request_channel_id=500,
+        )
+        player.current = t1
+        player.state = PlayerState.PAUSED
+        player.loop_mode = LoopMode.TRACK
+        player.autoplay = True
+        player.filter_profile = FILTER_PRESETS["nightcore"]
+        player.queue._history.append(t2)
+        player.queue.add(t2)
+
+        view = NowPlayingView(bot).sync_for_player(player, is_favorited=True)
+        custom_ids = [getattr(item, "custom_id", None) for item in view.children]
+        assert "szeckbot:np:autoplay" in custom_ids
+        assert "szeckbot:np:seek_back" in custom_ids
+        assert "szeckbot:np:seek_fwd" in custom_ids
+
+        assert view.pause_resume_btn.label == "Resume"
+        assert view.pause_resume_btn.style == discord.ButtonStyle.success
+        assert view.previous_btn.disabled is False
+        assert view.shuffle_btn.disabled is True  # only 1 item in queue
+        assert view.loop_btn.label == "Loop: Track"
+        assert view.autoplay_btn.label == "Autoplay: On"
+        assert view.autoplay_btn.style == discord.ButtonStyle.success
+        assert view.favorite_btn.style == discord.ButtonStyle.success
+        assert view.seek_back_btn.disabled is False
+        assert "Nightcore" in (view.filter_select.placeholder or "")
+        assert any(opt.default and opt.value == "nightcore" for opt in view.filter_select.options)
+
+        # QueuePaginationView disables Shuffle when < 2 queued tracks, enables Clear when >= 1
+        q_view_one = QueuePaginationView(bot, 77, page=1, total_pages=1)
+        assert q_view_one.shuffle_btn.disabled is True
+        assert q_view_one.clear_btn.disabled is False
+        player.queue.add(t1)
+        q_view_two = QueuePaginationView(bot, 77, page=1, total_pages=1)
+        assert q_view_two.shuffle_btn.disabled is False
+
+        # Auto-announce retires old unpinned panel and posts new live panel
+        edited_calls: list[dict[str, Any]] = []
+        sent_calls: list[dict[str, Any]] = []
+
+        class _FakeMsg:
+            def __init__(self, msg_id: int, ch: Any) -> None:
+                self.id = msg_id
+                self.channel = ch
+
+            async def edit(self, **kwargs: Any) -> None:
+                edited_calls.append({"id": self.id, **kwargs})
+
+        class _FakeChannel(discord.abc.Messageable):
+            def __init__(self, cid: int) -> None:
+                self.id = cid
+
+            async def _get_channel(self) -> Any:
+                return self
+
+            def get_partial_message(self, msg_id: int) -> _FakeMsg:
+                return _FakeMsg(msg_id, self)
+
+            async def send(self, **kwargs: Any) -> _FakeMsg:
+                sent_calls.append(kwargs)
+                return _FakeMsg(902, self)
+
+        ch = _FakeChannel(500)
+        bot.get_channel = lambda cid: ch if cid == 500 else None  # type: ignore[method-assign]
+        await bot.settings_repo.set_now_playing_message(77, 500, 901)
+
+        await bot.announce_now_playing_panel(77, channel_id=500)
+        assert len(edited_calls) == 1
+        assert edited_calls[0]["id"] == 901
+        assert edited_calls[0]["view"] is None
+        assert len(sent_calls) == 1
+        assert isinstance(sent_calls[0]["view"], NowPlayingView)
+        updated = await bot.settings_repo.get_settings(77)
+        assert updated.now_playing_message_id == 902
+
+        # When announce_tracks is False, no new message is posted
+        await bot.settings_repo.update_settings(77, announce_tracks=False)
+        await bot.announce_now_playing_panel(77, channel_id=500)
+        assert len(sent_calls) == 1
+    finally:
+        await bot.close()
+

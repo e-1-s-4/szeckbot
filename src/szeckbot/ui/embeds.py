@@ -11,15 +11,52 @@ from szeckbot.audio.queue import LoopMode
 from szeckbot.audio.state import PlayerState
 from szeckbot.db.models import GuildSettings
 from szeckbot.providers.models import LyricsResult
-from szeckbot.utils.formatting import format_duration, format_progress_bar
+from szeckbot.utils.formatting import (
+    format_compact_duration,
+    format_duration,
+    format_modern_progress_bar,
+)
 
 if TYPE_CHECKING:
     from szeckbot.audio.player import GuildPlayer
 
 PRIMARY_COLOR = 0x5865F2
-SUCCESS_COLOR = 0x57F287
+SUCCESS_COLOR = 0x1DB954
 WARN_COLOR = 0xFEE75C
 ERROR_COLOR = 0xED4245
+
+_PROVIDER_COLORS: dict[str, int] = {
+    "spotify": 0x1DB954,
+    "soundcloud": 0xFF5500,
+    "apple": 0xFA243C,
+    "applemusic": 0xFA243C,
+    "youtube": 0x5865F2,
+    "bandcamp": 0x1DA0C3,
+    "radio": 0xA855F7,
+}
+
+
+def _escape_link_text(text: str) -> str:
+    return text.replace("[", "\\[").replace("]", "\\]")
+
+
+def _format_title_link(title: str, url: str) -> str:
+    safe_title = _escape_link_text(title)
+    if url.startswith("http"):
+        return f"[{safe_title}]({url})"
+    return safe_title
+
+
+def _format_requester(requester_id: int, requester_name: str) -> str:
+    if requester_id > 0:
+        return f"<@{requester_id}>"
+    return requester_name or "Autoplay Radio"
+
+
+def _accent_color(provider: str, state: PlayerState) -> int:
+    if state == PlayerState.PAUSED:
+        return WARN_COLOR
+    return _PROVIDER_COLORS.get(provider.lower().strip(), PRIMARY_COLOR)
 
 
 def info_embed(title: str, description: str) -> discord.Embed:
@@ -43,19 +80,14 @@ def build_now_playing_embed(
     current = player.current
     if current is None:
         embed = discord.Embed(
-            title="Szeckbot Player — Idle",
+            title="Now Playing",
             description=(
-                "No track is currently playing.\n"
-                "Use `/play` or type a song name/URL in the request channel to start listening."
+                "### Nothing Playing\n"
+                "-# Use `/play` or type a song name or link here to start listening.\n\n"
+                f"-# Vol **{player.volume}%**  ·  Loop **{player.loop_mode.value.title()}**  ·  "
+                f"Autoplay **{'On' if player.autoplay else 'Off'}**"
             ),
             color=PRIMARY_COLOR,
-        )
-        embed.add_field(name="Volume", value=f"{player.volume}%", inline=True)
-        embed.add_field(name="Loop", value=player.loop_mode.value.title(), inline=True)
-        embed.add_field(
-            name="Autoplay",
-            value="On" if player.autoplay else "Off",
-            inline=True,
         )
         embed.set_footer(text="Szeckbot • Ready")
         return embed
@@ -63,27 +95,18 @@ def build_now_playing_embed(
     meta = current.metadata
     status_label = "Paused" if player.state == PlayerState.PAUSED else "Now Playing"
     fav_badge = " ♥" if is_favorited else ""
-    embed = discord.Embed(
-        title=f"{status_label}{fav_badge}",
-        description=f"**[{meta.title}]({meta.webpage_url})**"
-        if meta.webpage_url.startswith("http")
-        else f"**{meta.title}**",
-        color=WARN_COLOR if player.state == PlayerState.PAUSED else PRIMARY_COLOR,
-    )
 
-    if meta.thumbnail_url:
-        embed.set_thumbnail(url=meta.thumbnail_url)
-
-    embed.add_field(name="Artist / Channel", value=meta.artist or "Unknown", inline=True)
+    title_line = f"### {_format_title_link(meta.title, meta.webpage_url)}"
+    artist_text = meta.artist or "Unknown Artist"
+    artist_line = f"**{artist_text}**"
     if meta.album:
-        embed.add_field(name="Album", value=meta.album, inline=True)
-    embed.add_field(name="Requester", value=current.requester_name, inline=True)
+        artist_line += f" · *{meta.album}*"
 
+    requester_line = f"-# Added by {_format_requester(current.requester_id, current.requester_name)}"
     elapsed = player.playback_position()
-    embed.add_field(
-        name="Progress",
-        value=format_progress_bar(elapsed, meta.duration),
-        inline=False,
+    progress_line = format_modern_progress_bar(
+        elapsed,
+        None if meta.is_live else meta.duration,
     )
 
     loop_map = {
@@ -91,45 +114,53 @@ def build_now_playing_embed(
         LoopMode.TRACK: "Track",
         LoopMode.QUEUE: "Queue",
     }
-    embed.add_field(name="Loop", value=loop_map[player.loop_mode], inline=True)
-    embed.add_field(name="Volume", value=f"{player.volume}%", inline=True)
-    embed.add_field(
-        name="Filter",
-        value=player.filter_profile.label if player.filter_profile.is_active else "Off",
-        inline=True,
-    )
-
+    status_bits = [f"Vol **{player.volume}%**", f"Loop **{loop_map[player.loop_mode]}**"]
+    if player.filter_profile.is_active:
+        status_bits.append(f"Filter **{player.filter_profile.label}**")
     if player.sleep_after_current:
-        embed.add_field(name="Sleep Timer", value="Stops after this track", inline=True)
+        status_bits.append("Sleep **After track**")
     elif player.sleep_deadline is not None:
         rem = max(0, int(player.sleep_deadline - time.monotonic()))
-        embed.add_field(name="Sleep Timer", value=format_duration(rem), inline=True)
+        status_bits.append(f"Sleep **{format_compact_duration(rem)}**")
+
+    description_lines = [
+        title_line,
+        artist_line,
+        requester_line,
+        "",
+        progress_line,
+        f"-# {'  ·  '.join(status_bits)}",
+    ]
 
     upcoming = player.queue.peek_next()
     if upcoming is not None:
-        up_dur = format_duration(upcoming.metadata.duration)
-        embed.add_field(
-            name="Up Next",
-            value=f"**{upcoming.metadata.title}** ({up_dur}) • {upcoming.requester_name}",
-            inline=False,
+        up_dur = format_compact_duration(
+            None if upcoming.metadata.is_live else upcoming.metadata.duration
         )
+        up_link = _format_title_link(upcoming.metadata.title, upcoming.metadata.webpage_url)
+        description_lines.append(f"-# Up next: **{up_link}** ({up_dur})")
     elif player.autoplay:
-        embed.add_field(
-            name="Up Next",
-            value=f"Autoplay Radio ({settings.autoplay_mode.title()})",
-            inline=False,
-        )
+        description_lines.append(f"-# Up next: Autoplay Radio ({settings.autoplay_mode.title()})")
 
-    footer_bits = [f"Provider: {meta.provider.title()}", f"Queue: {len(player.queue)}"]
+    embed = discord.Embed(
+        title=f"{status_label}{fav_badge}",
+        description="\n".join(description_lines),
+        color=_accent_color(meta.provider, player.state),
+    )
+
+    if meta.thumbnail_url:
+        embed.set_thumbnail(url=meta.thumbnail_url)
+
+    footer_bits = [meta.provider.title(), f"Queue: {len(player.queue)}"]
     if settings.crossfade_seconds > 0:
-        footer_bits.append(f"Fade: {settings.crossfade_seconds:.1f}s")
+        footer_bits.append(f"Fade {settings.crossfade_seconds:.1f}s")
     if settings.fair_queue:
         footer_bits.append("Fair-Play")
     if settings.stay_24_7:
         footer_bits.append("24/7")
     if player.session_tracks_played > 0:
-        footer_bits.append(f"Session: {player.session_tracks_played} played")
-    embed.set_footer(text="Szeckbot • " + " | ".join(footer_bits))
+        footer_bits.append(f"{player.session_tracks_played} played")
+    embed.set_footer(text="Szeckbot • " + "  ·  ".join(footer_bits))
     return embed
 
 
@@ -146,42 +177,56 @@ def build_queue_embed(
     start = (safe_page - 1) * per_page
     slice_items = items[start : start + per_page]
 
-    embed = discord.Embed(title="Szeckbot Queue", color=PRIMARY_COLOR)
+    sections: list[str] = []
 
     if player.current is not None:
         cur = player.current
-        cur_dur = format_duration(cur.metadata.duration)
-        cur_pos = format_duration(player.playback_position())
-        embed.add_field(
-            name="Now Playing",
-            value=f"**{cur.metadata.title}** (`{cur_pos} / {cur_dur}`)\nRequested by {cur.requester_name}",
-            inline=False,
+        cur_dur = format_compact_duration(
+            None if cur.metadata.is_live else cur.metadata.duration
+        )
+        cur_pos = format_compact_duration(player.playback_position())
+        cur_link = _format_title_link(cur.metadata.title, cur.metadata.webpage_url)
+        sections.append(
+            "### Now Playing\n"
+            f"**{cur_link}**  ·  `{cur_pos} / {cur_dur}`\n"
+            f"-# Added by {_format_requester(cur.requester_id, cur.requester_name)}"
         )
 
     if slice_items:
-        lines: list[str] = []
+        lines: list[str] = ["### Up Next"]
         for idx, track in enumerate(slice_items, start=start + 1):
-            dur = format_duration(track.metadata.duration)
-            lines.append(f"`{idx}.` **{track.metadata.title}** (`{dur}`) — {track.requester_name}")
-        embed.add_field(name="Up Next", value="\n".join(lines), inline=False)
+            dur = format_compact_duration(
+                None if track.metadata.is_live else track.metadata.duration
+            )
+            t_link = _format_title_link(track.metadata.title, track.metadata.webpage_url)
+            req = _format_requester(track.requester_id, track.requester_name)
+            lines.append(f"`{idx:02d}` **{t_link}** · `{dur}` — {req}")
+        sections.append("\n".join(lines))
     else:
-        embed.add_field(
-            name="Up Next",
-            value="Queue is empty. Use `/play` to add tracks.",
-            inline=False,
-        )
+        sections.append("### Up Next\n-# Queue is empty. Use `/play` to add tracks.")
 
     remaining = player.queue.total_duration_seconds()
-    embed.add_field(name="Queued Tracks", value=str(len(items)), inline=True)
-    embed.add_field(name="Remaining Time", value=format_duration(remaining), inline=True)
-    embed.add_field(name="Loop", value=player.loop_mode.value.title(), inline=True)
+    summary = (
+        f"-# **{len(items)}** queued  ·  "
+        f"**{format_compact_duration(remaining)}** remaining  ·  "
+        f"Loop **{player.loop_mode.value.title()}**"
+    )
+    sections.append(summary)
+
+    embed = discord.Embed(
+        title="Szeckbot Queue",
+        description="\n\n".join(sections)[:4000],
+        color=PRIMARY_COLOR,
+    )
+    if player.current is not None and player.current.metadata.thumbnail_url:
+        embed.set_thumbnail(url=player.current.metadata.thumbnail_url)
 
     flags: list[str] = [f"Page {safe_page}/{total_pages}"]
     if settings.fair_queue:
-        flags.append("Fair-Play: On")
+        flags.append("Fair-Play")
     if player.autoplay:
-        flags.append("Autoplay: On")
-    embed.set_footer(text="Szeckbot • " + " | ".join(flags))
+        flags.append("Autoplay")
+    embed.set_footer(text="Szeckbot • " + "  ·  ".join(flags))
     return embed, safe_page, total_pages
 
 
@@ -193,9 +238,10 @@ def build_lyrics_embed(
     position_seconds: float = 0.0,
     offset_seconds: float = 0.0,
 ) -> tuple[discord.Embed, int]:
-    header = f"**{result.track_name}** — {result.artist_name}"
+    header_lines = [f"### {result.track_name}", f"**{result.artist_name}**"]
     if result.album_name:
-        header += f"\n*{result.album_name}*"
+        header_lines.append(f"-# {result.album_name}")
+    header = "\n".join(header_lines)
 
     if synced and result.synced_lyrics:
         lines = result.synced_lyrics
@@ -222,11 +268,11 @@ def build_lyrics_embed(
             description=f"{header}\n\n" + "\n".join(rendered),
             color=PRIMARY_COLOR,
         )
-        offset_note = f" | Offset {offset_seconds:+.1f}s" if abs(offset_seconds) >= 0.05 else ""
+        offset_note = f"  ·  Offset {offset_seconds:+.1f}s" if abs(offset_seconds) >= 0.05 else ""
         embed.set_footer(
             text=(
-                f"Szeckbot • Powered by {result.source} • "
-                f"Position {format_duration(effective_pos)}{offset_note}"
+                f"Szeckbot • {result.source}  ·  "
+                f"{format_compact_duration(effective_pos)}{offset_note}"
             )
         )
         return embed, 1
@@ -244,7 +290,7 @@ def build_lyrics_embed(
         color=PRIMARY_COLOR,
     )
     embed.set_footer(
-        text=f"Szeckbot • Powered by {result.source} • Page {safe_page + 1}/{total_pages}"
+        text=f"Szeckbot • {result.source}  ·  Page {safe_page + 1}/{total_pages}"
     )
     return embed, total_pages
 
@@ -256,15 +302,26 @@ def build_session_embed(player: GuildPlayer, settings: GuildSettings) -> discord
         if player.session_started_at is not None
         else 0
     )
-    embed = discord.Embed(title="Listening Session Overview", color=PRIMARY_COLOR)
-    embed.add_field(
-        name="Active Track",
-        value=player.current.metadata.title if player.current else "Idle",
-        inline=False,
+    if player.current is not None:
+        cur = player.current.metadata
+        active_desc = (
+            f"### {_format_title_link(cur.title, cur.webpage_url)}\n"
+            f"**{cur.artist or 'Unknown Artist'}**\n"
+            f"-# Added by {_format_requester(player.current.requester_id, player.current.requester_name)}"
+        )
+    else:
+        active_desc = "### Idle\n-# No track is currently active."
+
+    embed = discord.Embed(
+        title="Listening Session Overview",
+        description=active_desc,
+        color=PRIMARY_COLOR,
     )
+    if player.current is not None and player.current.metadata.thumbnail_url:
+        embed.set_thumbnail(url=player.current.metadata.thumbnail_url)
     embed.add_field(name="Session Length", value=format_duration(elapsed_session), inline=True)
     embed.add_field(name="Tracks Played", value=str(player.session_tracks_played), inline=True)
-    embed.add_field(name="Participants", value=str(len(player.session_listeners)), inline=True)
+    embed.add_field(name="Listeners", value=str(len(player.session_listeners)), inline=True)
     embed.add_field(name="Queued Tracks", value=str(len(player.queue)), inline=True)
     embed.add_field(
         name="Queue Runtime",
@@ -278,8 +335,8 @@ def build_session_embed(player: GuildPlayer, settings: GuildSettings) -> discord
     )
     embed.set_footer(
         text=(
-            f"Autoplay: {'On (' + settings.autoplay_mode + ')' if player.autoplay else 'Off'} | "
-            f"Crossfade: {settings.crossfade_seconds:.1f}s | Volume: {player.volume}%"
+            f"Autoplay: {'On (' + settings.autoplay_mode + ')' if player.autoplay else 'Off'}  ·  "
+            f"Fade: {settings.crossfade_seconds:.1f}s  ·  Vol: {player.volume}%"
         )
     )
     return embed

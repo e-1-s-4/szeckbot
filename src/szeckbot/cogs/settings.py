@@ -67,33 +67,56 @@ class SettingsCog(
         )
         blocked_count = len(parse_blocked_words(s.blocked_words_json))
 
+        def _badge(flag: bool) -> str:
+            return "✅ On" if flag else "⭘ Off"
+
         embed = info_embed(
             f"Server Settings — {interaction.guild.name}",
-            (
-                f"**DJ Role:** {dj}\n"
-                f"**Request Channel:** {req}\n"
-                f"**Allowed Bot Channels:** {chan_label}\n"
-                f"**Audit Log Channel:** {audit}\n"
+            f"-# Language `{s.locale}`  ·  Blocked Terms **{blocked_count}**",
+        )
+        if interaction.guild.icon:
+            embed.set_thumbnail(url=interaction.guild.icon.url)
+
+        embed.add_field(
+            name="Playback & Audio",
+            value=(
                 f"**Default Volume:** {s.default_volume}%\n"
-                f"**Max Queue Size:** {s.max_queue_size} tracks\n"
-                f"**Per-User Queue Limit:** {s.max_user_queue_items or 'Unlimited'}\n"
-                f"**Max Track Duration:** {max_dur}\n"
-                f"**DJ-Only Queueing:** {s.dj_only_queue}\n"
-                f"**Inactivity Timeout:** {s.inactivity_timeout}s\n"
-                f"**Autoplay Default:** {s.autoplay_default} (`{s.autoplay_mode}`)\n"
-                f"**Fade-In / Crossfade:** {s.crossfade_seconds:.1f}s\n"
-                f"**Vote-Skip Ratio:** {round(s.vote_skip_ratio * 100)}%\n"
-                f"**Fair-Play Queue:** {s.fair_queue}\n"
-                f"**24/7 Mode:** {s.stay_24_7}\n"
-                f"**Announce Tracks:** {s.announce_tracks}\n"
-                f"**Loudness Normalization:** {s.loudnorm}\n"
-                f"**SponsorBlock:** {s.sponsorblock} (`{s.sponsorblock_categories}`)\n"
-                f"**Enabled Sources Allowlist:** `{s.enabled_sources or 'All'}`\n"
-                f"**Blocked Sources:** `{s.disabled_sources or 'None'}`\n"
-                f"**Moderation Blocklist:** {blocked_count} term(s)\n"
-                f"**Soundboard Enabled:** {s.soundboard_enabled}\n"
-                f"**Server Language:** `{s.locale}`"
+                f"**Fade / Crossfade:** {s.crossfade_seconds:.1f}s\n"
+                f"**Loudness Norm:** {_badge(s.loudnorm)}\n"
+                f"**SponsorBlock:** {_badge(s.sponsorblock)} (`{s.sponsorblock_categories}`)\n"
+                f"**Announce Tracks:** {_badge(s.announce_tracks)}"
             ),
+            inline=True,
+        )
+        embed.add_field(
+            name="Queue & Access",
+            value=(
+                f"**DJ Role:** {dj}\n"
+                f"**DJ-Only Queue:** {_badge(s.dj_only_queue)}\n"
+                f"**Max Queue:** {s.max_queue_size} tracks\n"
+                f"**Per-User Limit:** {s.max_user_queue_items or 'Unlimited'}\n"
+                f"**Max Duration:** {max_dur}"
+            ),
+            inline=True,
+        )
+        embed.add_field(
+            name="Automation & Channels",
+            value=(
+                f"**Request Channel:** {req}\n"
+                f"**Bot Channels:** {chan_label}\n"
+                f"**Audit Log:** {audit}\n"
+                f"**Fair-Play Queue:** {_badge(s.fair_queue)}\n"
+                f"**Autoplay:** {_badge(s.autoplay_default)} (`{s.autoplay_mode}`)\n"
+                f"**24/7 Mode:** {_badge(s.stay_24_7)} · Timeout `{s.inactivity_timeout}s`\n"
+                f"**Vote-Skip:** {round(s.vote_skip_ratio * 100)}% · Soundboard {_badge(s.soundboard_enabled)}"
+            ),
+            inline=False,
+        )
+        embed.set_footer(
+            text=(
+                f"Sources: {s.enabled_sources or 'All enabled'}  ·  "
+                f"Blocked: {s.disabled_sources or 'None'}"
+            )
         )
         await interaction.response.send_message(embed=embed)
 
