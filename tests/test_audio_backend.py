@@ -395,6 +395,7 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertIn("-loglevel warning", before)
         self.assertIn("-reconnect_on_http_error", before)
         self.assertIn("-rw_timeout 5000000", before)
+        self.assertNotIn("-http_persistent", before)
         self.assertNotIn("-thread_queue_size", before)
         self.assertIn("-probesize 65536", before)
         self.assertIn("-analyzeduration 300000", before)
@@ -402,6 +403,31 @@ class TestAudioBackendContracts(unittest.TestCase):
         self.assertIn("-vn", options)
         self.assertIn("-sn", options)
         self.assertIn("-dn", options)
+
+    def test_lavalink_supports_source(self) -> None:
+        mgr = LavalinkManager(["http://node1:2333:pw"])
+        node = types.SimpleNamespace(
+            is_ready=True,
+            source_managers=(),
+            plugins=(),
+            plugin_features=lambda: {"sponsorblock": False, "lavasrc": False},
+        )
+        mgr.nodes = [node]  # type: ignore[list-item]
+
+        # Unknown before /v4/info populates source_managers/plugins
+        self.assertIsNone(mgr.supports_source("spotify"))
+
+        node.source_managers = ("youtube", "soundcloud", "http")
+        node.plugins = ("youtube-plugin",)
+        self.assertTrue(mgr.supports_source("youtube"))
+        self.assertTrue(mgr.supports_source("direct"))
+        self.assertFalse(mgr.supports_source("spotify"))
+        self.assertFalse(mgr.supports_source("apple_music"))
+
+        node.plugins = ("youtube-plugin", "lavasrc-plugin")
+        node.plugin_features = lambda: {"sponsorblock": False, "lavasrc": True}
+        self.assertTrue(mgr.supports_source("spotify"))
+        self.assertTrue(mgr.supports_source("apple_music"))
 
 
 if __name__ == "__main__":

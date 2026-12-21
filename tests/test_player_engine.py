@@ -986,3 +986,132 @@ async def test_lavalink_event_uri_fallback_and_late_exception_and_dedup() -> Non
         {"code": 4006, "byRemote": True, "reason": "Session is no longer valid."},
     )
     assert scheduled == [(99, 9, True)]
+
+
+async def test_spotify_metadata_track_routes_via_bridge_or_search_without_lavasrc(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    import dataclasses
+
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    class FakeLoadResult:
+        def __init__(self, encoded: str) -> None:
+            self.tracks = [type("T", (), {"encoded_track": encoded, "isrc": None, "thumbnail_url": None})()]
+            self.error_message = None
+
+    class FakeLavalink:
+        available = True
+
+        def __init__(self, *, yt_cooled_down: bool) -> None:
+            self.yt_cooled_down = yt_cooled_down
+            self.loaded_queries: list[str] = []
+            self.play_calls = 0
+
+        def supports_source(self, source_name: str) -> bool | None:
+            return source_name in {"youtube", "soundcloud", "http"}
+
+        def is_provider_cooled_down(self, provider: str) -> bool:
+            return self.yt_cooled_down and provider == "youtube"
+
+        async def load_tracks(self, query: str, **kwargs: Any) -> FakeLoadResult:
+            del kwargs
+            self.loaded_queries.append(query)
+            return FakeLoadResult("ENCODED_SPOTIFY_RESOLVED")
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id, kwargs
+            self.play_calls += 1
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 0.0
+
+    class MetaResolver:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def ensure_stream_ready(self, track: TrackMetadata, **kwargs: Any) -> TrackMetadata:
+            del kwargs
+            self.calls += 1
+            return TrackMetadata(
+                track_id="youtube:yt123",
+                title=track.title,
+                artist=track.artist,
+                webpage_url="https://www.youtube.com/watch?v=yt123",
+                provider="youtube",
+                duration=track.duration,
+                stream_url="https://rr1.googlevideo.com/videoplayback?id=yt123",
+                needs_stream_refresh=False,
+            )
+
+    class FailIfRawYtDlp:
+        async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
+            raise AssertionError(f"Should use media_resolver for metadata-only track, got {track.webpage_url}")
+
+    def _spotify_track() -> QueuedTrack:
+        return QueuedTrack(
+            metadata=TrackMetadata(
+                track_id="spotify:500lbs",
+                title="500lbs",
+                artist="Lil Tecca",
+                webpage_url="https://open.spotify.com/track/500lbs",
+                provider="spotify",
+                duration=143,
+                search_query="Lil Tecca - 500lbs",
+            ),
+            requester_id=1,
+            requester_name="Tester",
+            request_channel_id=10,
+        )
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+
+    # Case 1: YouTube cooled down -> routes directly through media_resolver -> HTTP bridge (never raw Spotify URL, never FFmpeg)
+    resolver1 = MetaResolver()
+    bot1 = FakeBot(ll_config, db_manager, resolver1)
+    bot1.ytdlp_provider = FailIfRawYtDlp()  # type: ignore[attr-defined]
+    ll1 = FakeLavalink(yt_cooled_down=True)
+    bot1.lavalink = ll1  # type: ignore[attr-defined]
+    guild1 = FakeGuild(51)
+    chan1 = FakeVoiceChannel(guild1)
+    guild1.voice_client = FakeVoiceClient(chan1)
+    bot1.guilds[51] = guild1
+    player1 = bot1.players.get(51)
+    started1, _ = await player1.enqueue_and_play([_spotify_track()], chan1)  # type: ignore[arg-type]
+    assert started1 is True
+    assert player1.active_backend == "lavalink"
+    assert player1._lavalink_used_http_bridge is True
+    assert resolver1.calls == 1
+    assert ll1.loaded_queries == ["https://rr1.googlevideo.com/videoplayback?id=yt123"]
+    assert len(sources) == 0
+    await bot1.players.shutdown_all()
+    await bot1.drain_tasks()
+
+    # Case 2: YouTube healthy -> searches Lavalink with artist/title instead of raw open.spotify.com URL
+    resolver2 = MetaResolver()
+    bot2 = FakeBot(ll_config, db_manager, resolver2)
+    bot2.ytdlp_provider = FailIfRawYtDlp()  # type: ignore[attr-defined]
+    ll2 = FakeLavalink(yt_cooled_down=False)
+    bot2.lavalink = ll2  # type: ignore[attr-defined]
+    guild2 = FakeGuild(52)
+    chan2 = FakeVoiceChannel(guild2)
+    guild2.voice_client = FakeVoiceClient(chan2)
+    bot2.guilds[52] = guild2
+    player2 = bot2.players.get(52)
+    started2, _ = await player2.enqueue_and_play([_spotify_track()], chan2)  # type: ignore[arg-type]
+    assert started2 is True
+    assert player2.active_backend == "lavalink"
+    assert player2._lavalink_used_http_bridge is False
+    assert ll2.loaded_queries == ["Lil Tecca - 500lbs"]
+    assert len(sources) == 0
+    await bot2.players.shutdown_all()
+    await bot2.drain_tasks()
+

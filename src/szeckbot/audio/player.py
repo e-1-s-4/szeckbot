@@ -784,11 +784,25 @@ class GuildPlayer:
     async def _load_lavalink_http_bridge(
         self, ll: Any, track: QueuedTrack
     ) -> tuple[str | None, TrackMetadata]:
-        """Resolve a direct HTTPS audio URL via yt-dlp and load it on Lavalink's HTTP source."""
+        """Resolve a direct HTTPS audio URL via yt-dlp/media_resolver and load it on Lavalink's HTTP source."""
+        from szeckbot.providers.metadata_resolver import is_metadata_only_url
+
         ytdlp = getattr(self.bot, "ytdlp_provider", None)
         if ytdlp is None or track.metadata.provider in {"direct", "attachment", "radio"}:
             return None, track.metadata
-        resolved = await ytdlp.resolve_stream(track.metadata)
+        is_meta_only = bool(getattr(track.metadata, "search_query", None)) or bool(
+            is_metadata_only_url(track.metadata.webpage_url)
+        )
+        media_resolver = getattr(self.bot, "media_resolver", None)
+        if is_meta_only and media_resolver is not None and hasattr(media_resolver, "ensure_stream_ready"):
+            resolved = await _call_ensure_stream_ready(
+                media_resolver,
+                track.metadata,
+                guild_id=self.guild_id,
+                force_ffmpeg=True,
+            )
+        else:
+            resolved = await ytdlp.resolve_stream(track.metadata)
         track.metadata = resolved
         if not resolved.stream_url:
             return None, resolved
@@ -878,9 +892,25 @@ class GuildPlayer:
         self.vote_skips.clear()
         ll = self._lavalink_manager()
         ready_meta = track.metadata
+        from szeckbot.providers.metadata_resolver import is_metadata_only_url
+
+        is_meta_only = bool(getattr(ready_meta, "search_query", None)) or bool(
+            is_metadata_only_url(ready_meta.webpage_url)
+        )
+        supports_source_fn = getattr(ll, "supports_source", None) if ll is not None else None
+        ll_supports_provider = (
+            supports_source_fn(ready_meta.provider) if callable(supports_source_fn) else None
+        )
+        meta_unsupported_on_ll = is_meta_only and ll_supports_provider is False
+        default_search_src = str(
+            getattr(getattr(self.bot, "config", None), "default_search_source", "youtube") or "youtube"
+        ).lower()
+        effective_ll_provider = default_search_src if meta_unsupported_on_ll else ready_meta.provider
         cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
         ll_provider_cooled_down = (
-            bool(cooled_down_fn(ready_meta.provider)) if callable(cooled_down_fn) else False
+            bool(cooled_down_fn(ready_meta.provider) or cooled_down_fn(effective_ll_provider))
+            if callable(cooled_down_fn)
+            else False
         )
         can_bridge_http = getattr(
             self.bot, "ytdlp_provider", None
@@ -890,7 +920,7 @@ class GuildPlayer:
             logger.info(
                 "Skipping Lavalink for '%s' (provider=%s in cooldown, no HTTP bridge available); using FFmpeg directly.",
                 ready_meta.title,
-                ready_meta.provider,
+                effective_ll_provider,
                 extra={"guild_id": self.guild_id},
             )
         elif use_http_bridge and ll is not None and not force_ffmpeg:
@@ -919,9 +949,15 @@ class GuildPlayer:
                     else:
                         ll_err = "yt-dlp HTTP stream bridge returned no Lavalink track"
                 elif not encoded:
-                    lookup = ready_meta.webpage_url
-                    if not lookup or lookup.startswith("lavalink://"):
-                        lookup = f"{ready_meta.artist} - {ready_meta.title}".strip(" -")
+                    if meta_unsupported_on_ll:
+                        lookup = (
+                            getattr(ready_meta, "search_query", None)
+                            or f"{ready_meta.artist} - {ready_meta.title}"
+                        ).strip(" -")
+                    else:
+                        lookup = ready_meta.webpage_url
+                        if not lookup or lookup.startswith("lavalink://"):
+                            lookup = f"{ready_meta.artist} - {ready_meta.title}".strip(" -")
                     ll_res = await ll.load_tracks(
                         lookup,
                         default_source=self.bot.config.default_search_source,
@@ -937,6 +973,17 @@ class GuildPlayer:
                                 ready_meta.thumbnail_url = loaded.thumbnail_url
                     elif ll_res.error_message:
                         ll_err = f"{ll_res.load_type}: {ll_res.error_message}"
+                if not encoded and not use_http_bridge and can_bridge_http:
+                    logger.info(
+                        "Native Lavalink load failed for '%s' (%s); trying yt-dlp -> Lavalink HTTP source bridge before FFmpeg.",
+                        ready_meta.title,
+                        ll_err or "empty result",
+                        extra={"guild_id": self.guild_id},
+                    )
+                    encoded, ready_meta = await self._load_lavalink_http_bridge(ll, track)
+                    if encoded:
+                        self._lavalink_used_http_bridge = True
+                        ll_err = None
                 if not encoded:
                     detail = (
                         f"No Lavalink encoded track available ({ll_err})."
@@ -1346,8 +1393,10 @@ class GuildPlayer:
                     duration = self.current.metadata.duration
                     if duration and duration > 2:
                         resume_pos = min(resume_pos, float(duration - 2))
-                    if self.current.metadata.is_live or (
-                        failed_backend == "lavalink" and wall_played < 5.0
+                    if (
+                        self.current.metadata.is_live
+                        or (failed_backend == "lavalink" and wall_played < 5.0)
+                        or (failed_backend == "ffmpeg" and wall_played < 3.0)
                     ):
                         resume_pos = 0.0
                     ll = self._lavalink_manager()

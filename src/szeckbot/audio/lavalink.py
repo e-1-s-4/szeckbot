@@ -857,6 +857,33 @@ class LavalinkManager:
                 self._provider_failures.pop(key, None)
         return active
 
+    def supports_source(self, source_name: str) -> bool | None:
+        """Return whether connected Lavalink nodes support a source, or None if unknown."""
+        raw = (source_name or "").strip().lower()
+        if not raw:
+            return None
+        aliases = {
+            "yt": "youtube",
+            "ytmusic": "youtube",
+            "sc": "soundcloud",
+            "apple_music": "applemusic",
+            "direct": "http",
+            "attachment": "http",
+            "radio": "http",
+        }
+        canonical = aliases.get(raw, raw)
+        metadata_sources = {"spotify", "applemusic", "deezer", "tidal"}
+        nodes_with_meta = [n for n in self.connected_nodes if n.source_managers or n.plugins]
+        if not nodes_with_meta:
+            return None
+        for node in nodes_with_meta:
+            sources = {s.strip().lower() for s in node.source_managers}
+            if canonical in sources:
+                return True
+            if canonical in metadata_sources and node.plugin_features().get("lavasrc"):
+                return True
+        return False
+
     def add_event_listener(self, cb: EventCallback) -> None:
         if cb not in self._event_callbacks:
             self._event_callbacks.append(cb)

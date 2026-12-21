@@ -247,7 +247,7 @@ def build_ffmpeg_options(
         before_parts.append(
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
             "-reconnect_on_network_error 1 -reconnect_on_http_error 408,429,500,502,503,504 "
-            "-rw_timeout 5000000 -http_persistent 1 "
+            "-rw_timeout 5000000 "
             "-probesize 65536 -analyzeduration 300000 -fflags +discardcorrupt"
         )
 
