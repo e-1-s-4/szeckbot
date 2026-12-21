@@ -466,5 +466,67 @@ def test_lavalink_draining_and_plugin_features() -> None:
         Path(__file__).resolve().parents[1] / "lavalink" / "application.docker.yml"
     ).read_text(encoding="utf-8")
     assert "http://yt-cipher:8001" in docker_yml
-    assert "nonAllocatingFrameBuffer: true" in docker_yml
+    assert "nonAllocatingFrameBuffer: false" in docker_yml
+    assert "bufferDurationMs: 800" in docker_yml
     assert "dev.lavalink.youtube:youtube-plugin:1.18.2" in docker_yml
+
+
+async def test_preresolve_skips_lavalink_and_backs_off_failures() -> None:
+    from szeckbot.audio.player import GuildPlayer, QueuedTrack
+
+    player = object.__new__(GuildPlayer)
+    player.guild_id = 123
+    player._active_backend = "lavalink"
+    player._pre_resolve_task = None
+    player._preresolve_retry_after = {}
+
+    queued = QueuedTrack(
+        metadata=TrackMetadata(
+            track_id="yt:abc123def45",
+            title="Song",
+            artist="Artist",
+            webpage_url="https://www.youtube.com/watch?v=abc123def45",
+            provider="youtube",
+            stream_url=None,
+            needs_stream_refresh=True,
+        ),
+        requester_id=1,
+        requester_name="Tester",
+        request_channel_id=2,
+    )
+    player.queue = SimpleNamespace(items=[queued])  # type: ignore[assignment]
+
+    fake_ll = MagicMock()
+    fake_ll.is_provider_cooled_down.return_value = False
+    created_tasks: list[asyncio.Task[None]] = []
+
+    def _track_task(coro, name: str = "") -> asyncio.Task[None]:
+        task: asyncio.Task[None] = asyncio.create_task(coro, name=name)
+        created_tasks.append(task)
+        return task
+
+    fake_ytdlp = MagicMock()
+    fake_ytdlp.resolve_stream = AsyncMock(side_effect=RuntimeError("boom"))
+    player.bot = SimpleNamespace(  # type: ignore[assignment]
+        lavalink_manager=fake_ll,
+        ytdlp_provider=fake_ytdlp,
+        media_resolver=MagicMock(),
+        track_task=_track_task,
+    )
+    player._lavalink_manager = lambda: fake_ll  # type: ignore[method-assign]
+
+    # When Lavalink is active and provider is healthy, skip yt-dlp pre-resolve completely.
+    player._schedule_preresolve_locked()
+    assert created_tasks == []
+
+    # Under FFmpeg, a failed pre-resolve backs off for 60s instead of re-spawning every tick.
+    player._active_backend = "ffmpeg"
+    player._schedule_preresolve_locked()
+    assert len(created_tasks) == 1
+    await created_tasks[0]
+    assert fake_ytdlp.resolve_stream.await_count == 1
+    assert player._preresolve_retry_after["yt:abc123def45"] > time.monotonic() + 30.0
+
+    # Immediate re-schedule should be suppressed by the backoff window.
+    player._schedule_preresolve_locked()
+    assert len(created_tasks) == 1

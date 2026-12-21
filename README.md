@@ -36,7 +36,7 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 - **Network & Redirect Safety:** Verified host/IP resolution on stream and radio redirects, rate-limited stream proxying, and explicit transient error handling across providers.
 - **Moderation & Quota Consistency:** Text-channel allowlists, source allow/blocklists, phrase blocklists, and per-user queue limits are enforced consistently across playback, playlist loading, queue snapshots, soundboard cues, and the Web API.
 - **Strict Numeric & WebSocket Validation:** API and filter parameters validate finite numeric ranges; WebSocket subscriptions authorize before mutating state and clamp Orchestra bot indices cleanly.
-- **Resilient Lavalink & Docker Isolation:** Dedicated `lavalink/application.docker.yml` isolates Compose `remoteCipher` (`yt-cipher:8001` with `YT_CIPHER_PASSWORD` and explicit `:deno` runtime tag) from standalone host `lavalink/application.yml`, while runtime clients support `nonAllocatingFrameBuffer`, node draining, plugin feature detection, and automatic reconnect on HTTP `404` missing-session errors.
+- **Resilient Lavalink & Docker Isolation:** Dedicated `lavalink/application.docker.yml` isolates Compose `remoteCipher` (`yt-cipher:8001` with `YT_CIPHER_PASSWORD` and explicit `:deno` runtime tag) from standalone host `lavalink/application.yml`, while runtime clients use stability-tuned frame buffering (`nonAllocatingFrameBuffer: false`, `800 ms` buffer), node draining, plugin feature detection, and automatic reconnect on HTTP `404` missing-session errors.
 
 ---
 
@@ -144,7 +144,7 @@ docker compose up -d --build
 #   SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<your-LAVALINK_SERVER_PASSWORD>
 docker compose --profile lavalink up -d --build
 ```
-- Compose mounts `lavalink/application.docker.yml` (with `remoteCipher` pointing at `http://yt-cipher:8001` and `nonAllocatingFrameBuffer: true`). For a standalone host Lavalink server without `yt-cipher`, use `lavalink/application.yml` instead.
+- Compose mounts `lavalink/application.docker.yml` (with `remoteCipher` pointing at `http://yt-cipher:8001`, `nonAllocatingFrameBuffer: false`, and `bufferDurationMs: 800` for jitter-free playback). For a standalone host Lavalink server without `yt-cipher`, use `lavalink/application.yml` instead.
 - `yt-cipher` uses the explicit `ghcr.io/kikkia/yt-cipher:deno` runtime tag (no semver tags are published upstream). For strict immutability in production, pin its digest via:
   ```bash
   docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno

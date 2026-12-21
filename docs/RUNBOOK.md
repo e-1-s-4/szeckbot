@@ -8,7 +8,7 @@
 3. Update `yt-dlp[default]` in a staging environment first, pin the working version in `pyproject.toml`, run `pytest` and a live `/play` smoke test, then roll out. Keep the previous wheel version recorded for instant rollback.
 
 ## 2. Optional Lavalink v4.3+ Audio Node Ops & Maintenance
-1. **Docker config separation:** Compose mounts `lavalink/application.docker.yml` (with `remoteCipher` pointing at `http://yt-cipher:8001` and `nonAllocatingFrameBuffer: true`). Use `lavalink/application.yml` only for standalone host Lavalink without `yt-cipher`.
+1. **Docker config separation:** Compose mounts `lavalink/application.docker.yml` (with `remoteCipher` pointing at `http://yt-cipher:8001`, `nonAllocatingFrameBuffer: false`, and `bufferDurationMs: 800`). Use `lavalink/application.yml` only for standalone host Lavalink without `yt-cipher`.
 2. **Verify credentials & health:** Check `docker compose --profile lavalink ps` and confirm `LAVALINK_SERVER_PASSWORD` matches `SZECKBOT_LAVALINK_NODES` and `YT_CIPHER_PASSWORD` is set identically for both `lavalink` and `yt-cipher`.
 3. **Production image pinning:** `ghcr.io/kikkia/yt-cipher:deno` publishes runtime tags rather than semver tags. Pin its digest in `docker-compose.yml` for strict immutability:
    `docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno`

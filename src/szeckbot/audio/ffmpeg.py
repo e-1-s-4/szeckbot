@@ -481,7 +481,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         frame = self._read_buffered_frame()
         if frame:
             self._pcm_frames_read += 1
-            if self._pcm_frames_read % 4 == 1:
+            if self._pcm_frames_read % 10 == 1:
                 rms, peak_norm = _pcm_frame_levels(frame)
                 self._last_rms = rms
                 self._last_peak = peak_norm

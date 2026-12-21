@@ -211,6 +211,8 @@ class GuildPlayer:
         self._sponsor_task: asyncio.Task[None] | None = None
         self._lavalink_watchdog_task: asyncio.Task[None] | None = None
         self._last_panel_update: float = 0.0
+        self._preresolve_retry_after: dict[str, float] = {}
+        self._panel_tick_count: int = 0
 
     @property
     def bot_index(self) -> int:
@@ -840,6 +842,12 @@ class GuildPlayer:
         decision = self._resolve_backend_decision(self.filter_profile, fade_in_seconds=crossfade)
 
         outgoing_source: discord.AudioSource | None = None
+        buf_stats = (
+            getattr(self._active_source, "pcm_buffer_stats", None)
+            if self._active_source is not None
+            else None
+        )
+        outgoing_buf_frames = int(buf_stats[0]) if isinstance(buf_stats, tuple) and buf_stats else 0
         can_dual_deck_crossfade = (
             crossfade > 0.05
             and start_seconds <= 0.1
@@ -847,6 +855,7 @@ class GuildPlayer:
             and self._active_backend == "ffmpeg"
             and self._active_source is not None
             and not getattr(self._active_source, "_pcm_eof", True)
+            and outgoing_buf_frames > 0
             and vc.is_playing()
         )
         if can_dual_deck_crossfade and self._active_source is not None:
@@ -1477,16 +1486,28 @@ class GuildPlayer:
 
     def _schedule_preresolve_locked(self) -> None:
         now = time.monotonic()
-        candidates = [
-            track
-            for track in self.queue.items[:3]
-            if not track.metadata.stream_url
-            or track.metadata.needs_stream_refresh
-            or (
+        ll = self._lavalink_manager()
+        cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
+        is_lavalink_active = self._active_backend == "lavalink"
+
+        candidates: list[QueuedTrack] = []
+        for track in self.queue.items[:3]:
+            key = track.metadata.track_id or track.metadata.webpage_url
+            retry_at = self._preresolve_retry_after.get(key, 0.0)
+            if retry_at > now:
+                continue
+            needs_url = not track.metadata.stream_url or track.metadata.needs_stream_refresh
+            is_expiring = (
                 track.metadata.stream_expires_at is not None
                 and track.metadata.stream_expires_at <= now + 90.0
             )
-        ]
+            if is_lavalink_active and not (
+                callable(cooled_down_fn) and bool(cooled_down_fn(track.metadata.provider))
+            ):
+                # Lavalink resolves its own native stream URLs; avoid spawning yt-dlp/Deno CPU spikes.
+                continue
+            if needs_url or is_expiring:
+                candidates.append(track)
         if not candidates:
             return
         if self._pre_resolve_task and not self._pre_resolve_task.done():
@@ -1495,12 +1516,9 @@ class GuildPlayer:
         async def _worker() -> None:
             from szeckbot.providers.metadata_resolver import is_metadata_only_url
 
-            ll = self._lavalink_manager()
-            cooled_down_fn = (
-                getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
-            )
             ytdlp = getattr(self.bot, "ytdlp_provider", None)
             for track in candidates:
+                key = track.metadata.track_id or track.metadata.webpage_url
                 try:
                     check_now = time.monotonic()
                     expiring = (
@@ -1536,10 +1554,23 @@ class GuildPlayer:
                                 force_ffmpeg=self._active_backend == "ffmpeg",
                             )
                         track.metadata = resolved
+                        # If the refreshed URL still expires immediately, cool down to prevent loops.
+                        new_exp = getattr(resolved, "stream_expires_at", None)
+                        if new_exp is not None and new_exp <= time.monotonic() + 90.0:
+                            self._preresolve_retry_after[key] = time.monotonic() + 60.0
+                        else:
+                            self._preresolve_retry_after.pop(key, None)
                 except asyncio.CancelledError:
                     return
                 except Exception as exc:
+                    self._preresolve_retry_after[key] = time.monotonic() + 60.0
                     logger.debug("Background pre-resolve skipped: %s", exc)
+            # Prune expired backoff entries.
+            cutoff = time.monotonic()
+            if len(self._preresolve_retry_after) > 64:
+                self._preresolve_retry_after = {
+                    k: v for k, v in self._preresolve_retry_after.items() if v > cutoff
+                }
 
         self._pre_resolve_task = self.bot.track_task(_worker(), name=f"preresolve:{self.guild_id}")
 
@@ -1823,7 +1854,9 @@ class GuildPlayer:
                 while self.state in {PlayerState.PLAYING, PlayerState.PAUSED}:
                     await asyncio.sleep(7.0)
                     if self.state == PlayerState.PLAYING:
-                        self._schedule_preresolve_locked()
+                        self._panel_tick_count += 1
+                        if self._panel_tick_count % 4 == 0:
+                            self._schedule_preresolve_locked()
                         if self.assigned_bot_index != 0:
                             await self.bot.refresh_now_playing_panel(
                                 self.guild_id, bot_index=self.assigned_bot_index
