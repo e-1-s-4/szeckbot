@@ -186,6 +186,9 @@ class GuildPlayer:
         self.session_tracks_played: int = 0
         self.session_started_at: float | None = None
         self.session_listeners: set[int] = set()
+        self.inline_lyrics_enabled: bool = False
+        self.inline_lyrics_result: Any = None
+        self.inline_lyrics_track_id: str | None = None
 
         self._volume_loaded: bool = False
         self._active_source: ManagedFFmpegAudio | CrossfadeAudioSource | None = None
@@ -1226,6 +1229,30 @@ class GuildPlayer:
 
         if settings.sponsorblock and self.bot.config.sponsorblock_enabled:
             self._schedule_sponsorblock_locked(track, start_seconds)
+
+        if self.inline_lyrics_enabled and ready_meta.track_id != self.inline_lyrics_track_id:
+            self.inline_lyrics_result = None
+            self.inline_lyrics_track_id = ready_meta.track_id
+
+            async def _fetch_inline_lyrics() -> None:
+                lyrics_client = getattr(self.bot, "lyrics_client", None)
+                if lyrics_client is None:
+                    return
+                with contextlib.suppress(Exception):
+                    found = await lyrics_client.get_lyrics(
+                        self.bot.http_session,
+                        query=ready_meta.title,
+                        artist=ready_meta.artist,
+                        duration=ready_meta.duration,
+                    )
+                    if self.current is not None and self.current.metadata.track_id == ready_meta.track_id:
+                        self.inline_lyrics_result = found
+                        await self._refresh_panel_soon(force=True)
+
+            self.bot.track_task(
+                _fetch_inline_lyrics(),
+                name=f"inline_lyrics:{self.guild_id}",
+            )
 
         announce_fn = getattr(self.bot, "announce_now_playing_panel", None)
         if announce_track and self.assigned_bot_index == 0 and callable(announce_fn):

@@ -126,6 +126,66 @@ def format_modern_progress_bar(
     return f"{format_compact_duration(elapsed)}  {bar}  {format_compact_duration(total)}"
 
 
+def format_sleek_progress_bar(
+    elapsed: float,
+    total: int | None,
+    width: int = 12,
+    *,
+    custom_emojis: Mapping[str, str] | None = None,
+) -> str:
+    """Render an ultra-clean horizontal progress bar matching Discord Components V2 cards."""
+    safe_width = max(4, width)
+    emojis = custom_emojis if custom_emojis is not None else parse_progress_emojis()
+
+    if total is None or total <= 0:
+        if emojis is not None:
+            left_f = emojis.get("left_filled", "━")
+            center_f = emojis.get("center_filled", "━")
+            right_f = emojis.get("right_filled") or center_f
+            bar = left_f + (center_f * max(0, safe_width - 2)) + right_f
+        else:
+            bar = "━" * safe_width
+        return f"{format_compact_duration(elapsed)}  {bar}  LIVE"
+
+    ratio = max(0.0, min(1.0, elapsed / float(total)))
+    exact = ratio * safe_width
+    filled_full = int(exact)
+    has_half = (exact - filled_full) >= 0.35 and filled_full < safe_width
+
+    if emojis is not None:
+        left_f = emojis.get("left_filled", "━")
+        center_f = emojis.get("center_filled", "━")
+        right_f = emojis.get("right_filled") or center_f
+        half_f = emojis.get("half_filled")
+        empty = emojis.get("empty", "─")
+        left_e = emojis.get("left_empty") or empty
+        right_e = emojis.get("right_empty") or empty
+
+        slots: list[str] = []
+        for idx in range(safe_width):
+            if idx < filled_full:
+                if idx == 0:
+                    slots.append(left_f)
+                elif idx == safe_width - 1:
+                    slots.append(right_f)
+                else:
+                    slots.append(center_f)
+            elif idx == filled_full and has_half and half_f and idx > 0 and idx < safe_width - 1:
+                slots.append(half_f)
+            elif idx == 0:
+                slots.append(left_e if elapsed <= 0 else (left_f if ratio > 0 else left_e))
+            elif idx == safe_width - 1:
+                slots.append(right_f if ratio >= 0.98 else right_e)
+            else:
+                slots.append(empty)
+        bar = "".join(slots)
+    else:
+        filled = 0 if elapsed <= 0 else max(1, min(safe_width, round(ratio * safe_width)))
+        bar = ("━" * filled) + ("─" * (safe_width - filled))
+
+    return f"{format_compact_duration(elapsed)}  {bar}  {format_compact_duration(total)}"
+
+
 def format_progress_bar(elapsed: float, total: int | None, width: int = 16) -> str:
     if total is None or total <= 0:
         return f"`{'▬' * width}` `{format_duration(elapsed)} / LIVE`"

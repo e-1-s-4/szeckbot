@@ -523,9 +523,10 @@ async def test_now_playing_sync_queue_controls_and_announce_panel(bot_config: Bo
         q_view_two = QueuePaginationView(bot, 77, page=1, total_pages=1)
         assert q_view_two.shuffle_btn.disabled is False
 
-        # Auto-announce retires old unpinned panel and posts new live panel
+        # Auto-announce retires old unpinned panel and posts sleek live panel
         edited_calls: list[dict[str, Any]] = []
         sent_calls: list[dict[str, Any]] = []
+        deleted_ids: list[int] = []
 
         class _FakeMsg:
             def __init__(self, msg_id: int, ch: Any) -> None:
@@ -534,6 +535,9 @@ async def test_now_playing_sync_queue_controls_and_announce_panel(bot_config: Bo
 
             async def edit(self, **kwargs: Any) -> None:
                 edited_calls.append({"id": self.id, **kwargs})
+
+            async def delete(self) -> None:
+                deleted_ids.append(self.id)
 
         class _FakeChannel(discord.abc.Messageable):
             def __init__(self, cid: int) -> None:
@@ -553,19 +557,31 @@ async def test_now_playing_sync_queue_controls_and_announce_panel(bot_config: Bo
         bot.get_channel = lambda cid: ch if cid == 500 else None  # type: ignore[method-assign]
         await bot.settings_repo.set_now_playing_message(77, 500, 901)
 
+        from szeckbot.ui.player_card import NowPlayingCardView, supports_components_v2
+
         await bot.announce_now_playing_panel(77, channel_id=500)
-        assert len(edited_calls) == 1
-        assert edited_calls[0]["id"] == 901
-        assert edited_calls[0]["view"] is None
         assert len(sent_calls) == 1
-        assert isinstance(sent_calls[0]["view"], NowPlayingView)
+        if supports_components_v2():
+            assert deleted_ids == [901]
+            assert isinstance(sent_calls[0]["view"], NowPlayingCardView)
+        else:
+            assert len(edited_calls) == 1
+            assert edited_calls[0]["id"] == 901
+            assert edited_calls[0]["view"] is None
+            assert isinstance(sent_calls[0]["view"], NowPlayingView)
         updated = await bot.settings_repo.get_settings(77)
         assert updated.now_playing_message_id == 902
+
+        # Classic style still posts classic embed + NowPlayingView
+        await bot.settings_repo.update_settings(77, player_style="classic")
+        await bot.announce_now_playing_panel(77, channel_id=500)
+        assert len(sent_calls) == 2
+        assert isinstance(sent_calls[1]["view"], NowPlayingView)
 
         # When announce_tracks is False, no new message is posted
         await bot.settings_repo.update_settings(77, announce_tracks=False)
         await bot.announce_now_playing_panel(77, channel_id=500)
-        assert len(sent_calls) == 1
+        assert len(sent_calls) == 2
     finally:
         await bot.close()
 

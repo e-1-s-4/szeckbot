@@ -35,6 +35,7 @@ class GuildSettings:
     audit_channel_id: int | None = None
     soundboard_enabled: bool = False
     locale: str = "en"
+    player_style: str = "modern"
 
 
 @dataclass(frozen=True, slots=True)

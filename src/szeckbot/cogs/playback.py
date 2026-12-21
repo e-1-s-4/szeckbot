@@ -322,14 +322,20 @@ class PlaybackCog(commands.Cog):
         await self.bot.refresh_now_playing_panel(guild.id, bot_index=player.bot_index)
 
         if playlist_title is not None:
-            msg = f"Queued **{len(accepted)}** tracks from **{playlist_title}**."
+            notes: list[str] = []
             if truncated or user_limit_capped or queue_full_capped:
-                msg += " *(Playlist capped by queue limits.)*"
+                notes.append("capped by queue limits")
             if rejected_count:
-                msg += f" *({rejected_count} skipped for exceeding max track duration.)*"
+                notes.append(f"{rejected_count} exceeded max duration")
             if blocked_count:
-                msg += f" *({blocked_count} skipped due to server blocklist.)*"
-            return success_embed("Playlist Queued", msg), bool(started_now)
+                notes.append(f"{blocked_count} blocked")
+            safe_pl = playlist_title.replace("[", "\\[").replace("]", "\\]")
+            line = f"✅ <@{member.id}> · Queued **{len(accepted)}** tracks from **{safe_pl}**"
+            if notes:
+                line += f"\n-# {' · '.join(notes)}"
+            embed = discord.Embed(description=line, color=0x57F287)
+            embed.title = "Playlist Queued"
+            return embed, bool(started_now)
 
         first = accepted[0].metadata
         dur_label = "LIVE" if first.is_live else format_compact_duration(first.duration)
@@ -339,13 +345,12 @@ class PlaybackCog(commands.Cog):
             if first.webpage_url.startswith("http")
             else safe_title
         )
-        artist_line = f"**{first.artist or 'Unknown Artist'}**"
         if started_now:
             embed = success_embed(
                 translate("playing_now", locale=loc),
                 (
                     f"### {title_link}\n"
-                    f"{artist_line}\n"
+                    f"**{first.artist or 'Unknown Artist'}**\n"
                     f"-# Added by <@{member.id}>  ·  `{dur_label}`"
                 ),
             )
@@ -353,16 +358,13 @@ class PlaybackCog(commands.Cog):
                 embed.set_thumbnail(url=first.thumbnail_url)
             return embed, True
         pos = positions[0] if positions else len(player.queue)
-        embed = success_embed(
-            translate("added_to_queue", locale=loc),
-            (
-                f"### {title_link}\n"
-                f"{artist_line}\n"
-                f"-# Added by <@{member.id}>  ·  `{dur_label}`  ·  Queue **#{pos}**"
+        embed = discord.Embed(
+            description=(
+                f"✅ <@{member.id}> · Added **{title_link}**\n"
+                f"-# {first.artist or 'Unknown Artist'}  ·  `{dur_label}`  ·  Queue **#{pos}**"
             ),
+            color=0x57F287,
         )
-        if first.thumbnail_url:
-            embed.set_thumbnail(url=first.thumbnail_url)
         return embed, False
 
     async def _send_enqueue_reply(

@@ -63,6 +63,7 @@ _SETTINGS_COLUMNS = frozenset(
         "audit_channel_id",
         "soundboard_enabled",
         "locale",
+        "player_style",
     }
 )
 
@@ -189,6 +190,11 @@ class SettingsRepository:
                     bool(row["soundboard_enabled"]) if "soundboard_enabled" in keys else False
                 ),
                 locale=str(row["locale"]) if "locale" in keys else "en",
+                player_style=(
+                    str(row["player_style"])
+                    if "player_style" in keys and row["player_style"] in {"modern", "classic"}
+                    else "modern"
+                ),
             )
             return self._cache_put(guild_id, settings)
 

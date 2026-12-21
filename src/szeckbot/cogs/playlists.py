@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import json
 import random
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -1043,7 +1043,96 @@ class HistoryCog(commands.Cog):
             embed.set_thumbnail(url=interaction.user.display_avatar.url)
         elif interaction.guild.icon:
             embed.set_thumbnail(url=interaction.guild.icon.url)
-        await interaction.response.send_message(embed=embed)
+        embed.set_footer(text="Select a track below to re-queue instantly")
+        view = HistoryReplayView(
+            self.bot,
+            records=records,
+            guild_id=interaction.guild.id,
+            channel_id=interaction.channel_id or 0,
+        )
+        await interaction.response.send_message(embed=embed, view=view)
+
+
+class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
+    def __init__(self, records: list[Any]) -> None:
+        options = [
+            discord.SelectOption(
+                label=f"{idx}. {r.title}"[:100],
+                description=f"{r.artist} · {format_compact_duration(r.duration)}"[:100],
+                value=str(idx - 1),
+            )
+            for idx, r in enumerate(records[:15], start=1)
+        ]
+        super().__init__(
+            placeholder="Quick re-queue from history...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is None:
+            return
+        idx = int(self.values[0])
+        if idx < 0 or idx >= len(self.view.records):
+            return
+        rec = self.view.records[idx]
+        vc = await ensure_same_voice(interaction)
+        if vc is None or interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            return
+        await interaction.response.defer()
+        player = self.view.bot.players.for_voice(self.view.guild_id, vc.id)
+        meta = TrackMetadata(
+            track_id=rec.track_key or rec.url,
+            title=rec.title,
+            artist=rec.artist,
+            webpage_url=rec.url,
+            provider=rec.provider,
+            duration=rec.duration,
+            needs_stream_refresh=True,
+        )
+        queued = QueuedTrack(
+            metadata=meta,
+            requester_id=interaction.user.id,
+            requester_name=interaction.user.display_name,
+            request_channel_id=self.view.channel_id,
+        )
+        started_now, positions = await player.enqueue_and_play([queued], vc)
+        await self.view.bot.refresh_now_playing_panel(self.view.guild_id, bot_index=player.bot_index)
+        if started_now:
+            await self.view.bot.send_now_playing_panel(
+                self.view.guild_id,
+                interaction.channel,  # type: ignore[arg-type]
+                interaction=interaction,
+                bot_index=player.bot_index,
+            )
+            return
+        pos = positions[0] if positions else len(player.queue)
+        await interaction.followup.send(
+            embed=discord.Embed(
+                description=f"✅ <@{interaction.user.id}> · Re-queued **{rec.title}** · Queue **#{pos}**",
+                color=0x57F287,
+            )
+        )
+
+
+class HistoryReplayView(discord.ui.View):
+    """Quick re-queue dropdown for /history entries."""
+
+    def __init__(
+        self,
+        bot: Szeckbot,
+        *,
+        records: list[Any],
+        guild_id: int,
+        channel_id: int,
+    ) -> None:
+        super().__init__(timeout=120)
+        self.bot = bot
+        self.records = records
+        self.guild_id = guild_id
+        self.channel_id = channel_id
+        self.add_item(_HistoryReplaySelect(records))
 
 
 async def setup(bot: Szeckbot) -> None:

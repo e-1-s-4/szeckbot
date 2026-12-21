@@ -72,7 +72,7 @@ class SettingsCog(
 
         embed = info_embed(
             f"Server Settings — {interaction.guild.name}",
-            f"-# Language `{s.locale}`  ·  Blocked Terms **{blocked_count}**",
+            f"-# Language `{s.locale}`  ·  Player `{s.player_style}`  ·  Blocked Terms **{blocked_count}**",
         )
         if interaction.guild.icon:
             embed.set_thumbnail(url=interaction.guild.icon.url)
@@ -639,6 +639,31 @@ class SettingsCog(
             embed=success_embed(
                 translate("settings_updated", locale=locale.value),
                 translate("language_updated", locale=locale.value, language=locale.name),
+            )
+        )
+
+    @app_commands.command(
+        name="player_style",
+        description="Choose the Now-Playing controller look (modern card or classic embed)",
+    )
+    @app_commands.choices(
+        style=[
+            app_commands.Choice(name="Modern (Sleek Card)", value="modern"),
+            app_commands.Choice(name="Classic (Full Embed)", value="classic"),
+        ]
+    )
+    async def player_style_cmd(
+        self, interaction: discord.Interaction, style: app_commands.Choice[str]
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, player_style=style.value
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Settings Updated",
+                f"Now-Playing player style set to **{style.name}**.",
             )
         )
 

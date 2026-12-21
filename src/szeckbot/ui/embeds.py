@@ -14,7 +14,7 @@ from szeckbot.providers.models import LyricsResult
 from szeckbot.utils.formatting import (
     format_compact_duration,
     format_duration,
-    format_modern_progress_bar,
+    format_sleek_progress_bar,
 )
 
 if TYPE_CHECKING:
@@ -104,24 +104,22 @@ def build_now_playing_embed(
 
     requester_line = f"-# Added by {_format_requester(current.requester_id, current.requester_name)}"
     elapsed = player.playback_position()
-    progress_line = format_modern_progress_bar(
+    progress_line = format_sleek_progress_bar(
         elapsed,
         None if meta.is_live else meta.duration,
+        width=13,
     )
 
-    loop_map = {
-        LoopMode.OFF: "Off",
-        LoopMode.TRACK: "Track",
-        LoopMode.QUEUE: "Queue",
-    }
-    status_bits = [f"Vol **{player.volume}%**", f"Loop **{loop_map[player.loop_mode]}**"]
+    status_bits = [status_label]
     if player.filter_profile.is_active:
-        status_bits.append(f"Filter **{player.filter_profile.label}**")
+        status_bits.append(player.filter_profile.label)
+    if player.loop_mode != LoopMode.OFF:
+        status_bits.append(f"Loop {player.loop_mode.value.title()}")
     if player.sleep_after_current:
-        status_bits.append("Sleep **After track**")
+        status_bits.append("Sleep after track")
     elif player.sleep_deadline is not None:
         rem = max(0, int(player.sleep_deadline - time.monotonic()))
-        status_bits.append(f"Sleep **{format_compact_duration(rem)}**")
+        status_bits.append(f"Sleep {format_compact_duration(rem)}")
 
     description_lines = [
         title_line,

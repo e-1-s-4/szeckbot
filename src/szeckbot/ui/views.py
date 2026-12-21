@@ -550,6 +550,17 @@ class NowPlayingView(discord.ui.View):
             provider=meta.provider,
         )
         added = await self.bot.favorites_repo.add_favorite(interaction.user.id, track_in)
+        if not added:
+            await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        self.sync_for_player(player, settings, is_favorited=added)
+        if interaction.message is not None:
+            with contextlib.suppress(discord.HTTPException, discord.Forbidden):
+                await interaction.response.edit_message(
+                    embed=build_now_playing_embed(player, settings, is_favorited=added),
+                    view=self,
+                )
+                return
         if added:
             await interaction.response.send_message(
                 embed=success_embed(
@@ -558,7 +569,6 @@ class NowPlayingView(discord.ui.View):
                 ephemeral=True,
             )
         else:
-            await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
             await interaction.response.send_message(
                 embed=info_embed(
                     "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
@@ -1239,8 +1249,8 @@ class HelpView(discord.ui.View):
             "Configure queue policies & transitions\n"
             "`/settings inactivity_timeout|vote_skip_ratio|fair_queue|stay_24_7|sponsorblock` — "
             "Fine-tune automation\n"
-            "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language` — "
-            "Provider policy, moderation, audit log & server locale (`en`, `es`, `pt-BR`, `fr`, `de`)\n"
+            "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
+            "Provider policy, moderation, audit log, locale & modern/classic player card\n"
             "`/lavalink status|nodes` — Lavalink v4.2+ node pool health, latency, CPU/RAM & plugins\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy` / `/stats bot|server|me` — Privacy opt-out, playtime & server stats\n"

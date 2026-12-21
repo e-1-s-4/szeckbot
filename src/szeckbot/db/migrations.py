@@ -281,4 +281,12 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             ADD COLUMN filter_json TEXT NOT NULL DEFAULT '{}';
         """,
     ),
+    (
+        7,
+        "player_style_setting",
+        """
+        ALTER TABLE guild_settings
+            ADD COLUMN player_style TEXT NOT NULL DEFAULT 'modern';
+        """,
+    ),
 ]

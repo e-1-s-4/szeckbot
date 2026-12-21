@@ -52,7 +52,9 @@ from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.security.ssrf import validate_http_url_async
+from szeckbot.ui.assets import ensure_ui_application_emojis
 from szeckbot.ui.embeds import build_now_playing_embed, error_embed
+from szeckbot.ui.player_card import NowPlayingCardView, supports_components_v2
 from szeckbot.ui.views import NowPlayingView
 from szeckbot.web.server import WebServerManager
 
@@ -142,11 +144,14 @@ class Szeckbot(commands.AutoShardedBot):
 
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._persistent_view: NowPlayingView | None = None
+        self._persistent_card_view: Any = None
         self._commands_synced: bool = False
         self._sessions_restored: bool = False
+        self._emojis_bootstrapped: bool = False
         self._alert_last_sent: dict[str, float] = {}
         self._panel_edit_locks: dict[int, asyncio.Lock] = {}
         self._panel_edit_dirty: set[int] = set()
+        self._panel_is_cv2: dict[int, bool] = {}
 
     @property
     def http_session(self) -> aiohttp.ClientSession:
@@ -454,6 +459,9 @@ class Szeckbot(commands.AutoShardedBot):
 
         self._persistent_view = NowPlayingView(self)
         self.add_view(self._persistent_view)
+        if supports_components_v2():
+            self._persistent_card_view = NowPlayingCardView(self)
+            self.add_view(self._persistent_card_view)
 
         for ext in COGS:
             await self.load_extension(ext)
@@ -585,6 +593,12 @@ class Szeckbot(commands.AutoShardedBot):
                 name="Szeckbot | /play",
             )
         )
+        if not self._emojis_bootstrapped:
+            self._emojis_bootstrapped = True
+            self.track_task(
+                ensure_ui_application_emojis(self),
+                name="szeckbot:ui_emojis",
+            )
         if not self._sessions_restored:
             self._sessions_restored = True
             self.track_task(self._restore_saved_sessions(), name="szeckbot:restore_sessions")
@@ -743,6 +757,9 @@ class Szeckbot(commands.AutoShardedBot):
                 filter_json=filter_payload,
             )
 
+    def _use_modern_player_card(self, settings: Any) -> bool:
+        return supports_components_v2() and getattr(settings, "player_style", "modern") != "classic"
+
     def build_synced_now_playing_view(
         self, player: Any, settings: Any, *, is_favorited: bool = False
     ) -> NowPlayingView:
@@ -752,7 +769,14 @@ class Szeckbot(commands.AutoShardedBot):
             sync_fn(player, settings, is_favorited=is_favorited)
         return view
 
-    async def _retire_previous_now_playing_panel(self, settings: Any) -> None:
+    def build_now_playing_card_view(
+        self, player: Any, settings: Any, *, is_favorited: bool = False
+    ) -> Any:
+        return NowPlayingCardView(self, player, settings, is_favorited=is_favorited)
+
+    async def _retire_previous_now_playing_panel(
+        self, settings: Any, *, delete_old: bool = False
+    ) -> None:
         prev_ch_id = getattr(settings, "now_playing_channel_id", None)
         prev_msg_id = getattr(settings, "now_playing_message_id", None)
         req_ch_id = getattr(settings, "request_channel_id", None)
@@ -770,10 +794,16 @@ class Szeckbot(commands.AutoShardedBot):
                 msg = get_partial(prev_msg_id)
             else:
                 msg = await channel.fetch_message(prev_msg_id)
+            if delete_old and hasattr(msg, "delete"):
+                try:
+                    await msg.delete()
+                    return
+                except (discord.Forbidden, discord.HTTPException, TypeError):
+                    pass
             await msg.edit(view=None)
 
     async def register_now_playing_message(
-        self, guild_id: int, channel_id: int, message_id: int
+        self, guild_id: int, channel_id: int, message_id: int, *, is_cv2: bool = False
     ) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
         if (
@@ -782,7 +812,8 @@ class Szeckbot(commands.AutoShardedBot):
         ):
             return
         if settings.now_playing_message_id and settings.now_playing_message_id != message_id:
-            await self._retire_previous_now_playing_panel(settings)
+            await self._retire_previous_now_playing_panel(settings, delete_old=is_cv2)
+        self._panel_is_cv2[guild_id] = is_cv2
         await self.settings_repo.set_now_playing_message(guild_id, channel_id, message_id)
 
     async def announce_now_playing_panel(
@@ -820,11 +851,17 @@ class Szeckbot(commands.AutoShardedBot):
             await self.refresh_now_playing_panel(guild_id, bot_index=0)
             return
 
-        await self._retire_previous_now_playing_panel(settings)
-        embed = build_now_playing_embed(player, settings)
-        view = self.build_synced_now_playing_view(player, settings)
+        use_cv2 = self._use_modern_player_card(settings)
+        await self._retire_previous_now_playing_panel(settings, delete_old=use_cv2)
         try:
-            sent_msg = await channel.send(embed=embed, view=view)
+            if use_cv2:
+                card_view = self.build_now_playing_card_view(player, settings)
+                sent_msg = await channel.send(view=card_view)
+            else:
+                embed = build_now_playing_embed(player, settings)
+                view = self.build_synced_now_playing_view(player, settings)
+                sent_msg = await channel.send(embed=embed, view=view)
+            self._panel_is_cv2[guild_id] = use_cv2
             await self.settings_repo.set_now_playing_message(
                 guild_id, sent_msg.channel.id, sent_msg.id
             )
@@ -836,20 +873,31 @@ class Szeckbot(commands.AutoShardedBot):
     ) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
         player = self.players.get(guild_id)
-        embed = build_now_playing_embed(player, settings)
-        view = self.build_synced_now_playing_view(player, settings)
+        use_cv2 = self._use_modern_player_card(settings)
 
         msg: discord.Message | None = None
         if settings.now_playing_message_id and settings.now_playing_channel_id == channel.id:
             with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
                 msg = await channel.fetch_message(settings.now_playing_message_id)
-                await msg.edit(embed=embed, view=view)
+                if use_cv2:
+                    await msg.edit(view=self.build_now_playing_card_view(player, settings))
+                else:
+                    embed = build_now_playing_embed(player, settings)
+                    view = self.build_synced_now_playing_view(player, settings)
+                    await msg.edit(embed=embed, view=view)
+                self._panel_is_cv2[guild_id] = use_cv2
                 return
 
         try:
-            msg = await channel.send(embed=embed, view=view)
+            if use_cv2:
+                msg = await channel.send(view=self.build_now_playing_card_view(player, settings))
+            else:
+                embed = build_now_playing_embed(player, settings)
+                view = self.build_synced_now_playing_view(player, settings)
+                msg = await channel.send(embed=embed, view=view)
             with contextlib.suppress(discord.Forbidden, discord.HTTPException):
                 await msg.pin()
+            self._panel_is_cv2[guild_id] = use_cv2
             await self.settings_repo.set_now_playing_message(guild_id, channel.id, msg.id)
         except discord.Forbidden:
             logger.warning(
@@ -868,28 +916,45 @@ class Szeckbot(commands.AutoShardedBot):
     ) -> None:
         settings = await self.settings_repo.get_settings(guild_id)
         player = self.players.get(guild_id, bot_index=bot_index)
-        embed = build_now_playing_embed(player, settings)
-        view = self.build_synced_now_playing_view(player, settings)
+        use_cv2 = self._use_modern_player_card(settings)
 
         if interaction is not None:
-            msg = await interaction.followup.send(embed=embed, view=view, wait=True)
+            if use_cv2:
+                msg = await interaction.followup.send(
+                    view=self.build_now_playing_card_view(player, settings),
+                    wait=True,
+                )
+            else:
+                embed = build_now_playing_embed(player, settings)
+                view = self.build_synced_now_playing_view(player, settings)
+                msg = await interaction.followup.send(embed=embed, view=view, wait=True)
             if bot_index == 0:
-                await self.register_now_playing_message(guild_id, msg.channel.id, msg.id)
+                await self.register_now_playing_message(
+                    guild_id, msg.channel.id, msg.id, is_cv2=use_cv2
+                )
             return
 
         if channel is None:
             return
         try:
-            sent_msg = await channel.send(embed=embed, view=view)
+            if use_cv2:
+                sent_msg = await channel.send(
+                    view=self.build_now_playing_card_view(player, settings)
+                )
+            else:
+                embed = build_now_playing_embed(player, settings)
+                view = self.build_synced_now_playing_view(player, settings)
+                sent_msg = await channel.send(embed=embed, view=view)
             if bot_index == 0:
                 await self.register_now_playing_message(
-                    guild_id, sent_msg.channel.id, sent_msg.id
+                    guild_id, sent_msg.channel.id, sent_msg.id, is_cv2=use_cv2
                 )
         except (discord.Forbidden, discord.HTTPException) as exc:
             logger.debug("Could not send Now-Playing panel: %s", exc)
 
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         logger.info("Removed from guild %s (%s); cleaning up player state", guild.name, guild.id)
+        self._panel_is_cv2.pop(guild.id, None)
         await self.players.cleanup_guild(guild.id)
 
     async def refresh_now_playing_panel(self, guild_id: int, *, bot_index: int = 0) -> None:
@@ -931,15 +996,19 @@ class Szeckbot(commands.AutoShardedBot):
             return
 
         player = self.players.get(guild_id, bot_index=0)
-        embed = build_now_playing_embed(player, settings)
-        view = self.build_synced_now_playing_view(player, settings)
+        use_cv2 = self._panel_is_cv2.get(guild_id, self._use_modern_player_card(settings))
         try:
             get_partial = getattr(channel, "get_partial_message", None)
             if callable(get_partial):
                 msg = get_partial(settings.now_playing_message_id)
-                await msg.edit(embed=embed, view=view)
             else:
                 msg = await channel.fetch_message(settings.now_playing_message_id)
+
+            if use_cv2 and supports_components_v2():
+                await msg.edit(view=self.build_now_playing_card_view(player, settings))
+            else:
+                embed = build_now_playing_embed(player, settings)
+                view = self.build_synced_now_playing_view(player, settings)
                 await msg.edit(embed=embed, view=view)
         except discord.NotFound:
             if settings.request_channel_id == settings.now_playing_channel_id and isinstance(
