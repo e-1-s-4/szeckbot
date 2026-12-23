@@ -99,12 +99,12 @@ def can_control_track(
         return True
     if player.current is not None and player.current.requester_id == member.id:
         return True
-    vc = player.get_voice_client()
+    vc: discord.VoiceProtocol | None = player.get_voice_client()
     if vc is None:
         raw_vc = member.guild.voice_client
         vc = raw_vc if _is_connected_voice_client(raw_vc) else None
-    if vc is not None and getattr(vc, "channel", None) is not None:
-        chan = vc.channel
+    if vc is not None:
+        chan: Any = getattr(vc, "channel", None)
         if chan is not None:
             human_members = [m for m in chan.members if not m.bot]
             if len(human_members) == 1 and human_members[0].id == member.id:

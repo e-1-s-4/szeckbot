@@ -208,7 +208,7 @@ class EffectsModal(discord.ui.Modal):
         self._fallback_input: discord.ui.TextInput[Any] | None = None
 
         if self._use_label_select:
-            select = discord.ui.Select(
+            select: discord.ui.Select[Any] = discord.ui.Select(
                 custom_id="szeckbot:effects:select",
                 placeholder="Choose an audio effect...",
                 min_values=1,
@@ -219,7 +219,7 @@ class EffectsModal(discord.ui.Modal):
             label_cls = discord.ui.Label
             self.add_item(label_cls(text="Effects", component=select))
         else:
-            txt = discord.ui.TextInput(
+            txt: discord.ui.TextInput[Any] = discord.ui.TextInput(
                 label="Effect preset name",
                 placeholder="e.g. slowed_reverb, bassboost, nightcore, off",
                 default=active_key,
@@ -784,7 +784,7 @@ if supports_components_v2():
                 ),
             ]
 
-            sep = discord.ui.Separator() if hasattr(discord.ui, "Separator") else None
+            sep: Any = discord.ui.Separator() if hasattr(discord.ui, "Separator") else None
             children: list[Any] = list(top_items)
             if sep is not None:
                 children.append(sep)
