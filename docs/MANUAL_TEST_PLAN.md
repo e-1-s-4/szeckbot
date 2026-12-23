@@ -1,39 +1,43 @@
-# Live Manual Test Plan (`docs/MANUAL_TEST_PLAN.md`)
+# 15-Minute Live Launch Verification Script (`docs/MANUAL_TEST_PLAN.md`)
 
-Offline unit tests (`pytest` + `node:test`) verify state machines, SQLite migrations, SSRF/moderation guards, FFmpeg command building, REST/WS auth & RBAC parity, and pure UI logic using fakes/mocks. Live Discord Gateway, DAVE E2EE voice transmission, live third-party extractors, and Discord's Embedded App iframe require real credentials and outbound network access. Run this checklist in a staging server before tagging a release.
+Automated offline checks (`scripts/verify_audio_harness.py`, `scripts/check_sync.py`, `npm test`, `pytest`) verify DSP filtergraphs, clipping safety, `-protocol_whitelist` blocking, HTTP fault handling, zero orphan FFmpeg processes, command/filter/env parity, state machines, and RBAC guards. Use this timed staging checklist once `DISCORD_TOKEN` and `SZECKBOT_DEV_GUILD_ID` are set.
 
-## 1. Preflight & Runtime Boot
-1. Run `.venv/bin/szeckbot --check` and verify `ffmpeg`, `libopus`, `dave_e2ee` (`davey` + `PyNaCl`), `deno`, and DB directory report `ok`.
-2. Start `szeckbot` and confirm slash commands + `"Add to Queue"` context menu register cleanly on `SZECKBOT_DEV_GUILD_ID`.
+## Minutes 0–2: Preflight & Slash Registration
+- [ ] Run `.venv/bin/szeckbot --check` and confirm `ffmpeg`, `libopus`, `dave_e2ee` (`davey` + `PyNaCl`), `deno`, and SQLite DB directory report `ok`.
+- [ ] Start `szeckbot` and confirm slash commands plus `"Add to Queue"` context menu register cleanly on `SZECKBOT_DEV_GUILD_ID`.
+- [ ] Run `/ping`, `/diagnostics`, and `/help`; confirm every category renders cleanly.
 
-## 2. Live DAVE E2EE Voice & Audio Reliability
-1. Join a Discord Voice Channel and run `/play <youtube query>`. Confirm audio begins within ~2 seconds without stutter, DAVE E2EE handshake succeeds, and `NowPlayingView` updates live.
-2. Test `/pause`, `/resume`, `/seek +30`, `/filter preset nightcore`, and `/filter eq b31:6` mid-track. Confirm smooth transition, no zombie FFmpeg processes, and accurate elapsed clock.
-3. Run `/radio groovesalad` and verify continuous live stream playback + accurate `Radio` status in `/nowplaying`.
-4. Leave the voice channel empty and verify `inactivity_timeout` disconnects cleanly (or stays connected when `/settings stay_24_7 enabled:True` is set).
+## Minutes 2–6: Every Source Type
+- [ ] **YouTube search:** `/play <song query>` — audio starts cleanly, DAVE E2EE handshake succeeds.
+- [ ] **YouTube playlist:** `/play <playlist url>` — tracks enqueue within server limits.
+- [ ] **SoundCloud:** `/search <query> source:soundcloud` — select and play a result.
+- [ ] **Bandcamp / Direct URL:** `/play <bandcamp or https://.../file.mp3 url>` — confirm playback.
+- [ ] **Radio:** `/radio groovesalad` — continuous live stream playback, `Radio` indicator shown.
+- [ ] **Upload:** `/play` with an attached `.mp3`/`.wav` file — plays cleanly.
+- [ ] **Metadata link:** `/play <Spotify/Apple/Deezer/Tidal track URL>` — resolves & plays best match.
+- [ ] **Smart DJ:** `/dj chill synthwave night drive` — queues tailored mix.
 
-## 3. Multi-Bot Orchestra
-1. Configure `SZECKBOT_WORKER_TOKENS` with 1 worker token invited to the same test server.
-2. Run `/instances` and verify Primary + Worker #2 appear ready.
-3. User A joins VC #1 and runs `/play`; User B joins VC #2 and runs `/play`. Confirm Primary handles VC #1 and Worker #2 handles VC #2 independently without interference.
+## Minutes 6–9: Every Panel Button, Dropdown, Modal & Filter
+- [ ] Click **Pause / Resume** — position resumes without restart or drift.
+- [ ] Click **Previous / Skip** and **Loop** (off → track → queue) — verify state updates.
+- [ ] Test **Volume**, **Shuffle**, **Autoplay**, **Lyrics**, **Favorite**, **Queue**, and **Stop**.
+- [ ] Open the **Filter** dropdown (25 quick-select presets), apply `party` (verify no clipping/distortion) and `nightcore`, then run `/filter preset compressor`, `/filter preset mono`, and `/filter eq b31:6`.
+- [ ] Verify `/settings request-channel` and `/settings player_style` (modern vs classic).
 
-## 4. Companion Console (`/`) & Discord Activity (`/activity`)
-1. Sign in via Discord OAuth2 on `/` and verify guild list, live WebSocket `state_update`, drag-and-drop queue reorder, 10-band EQ changes, and Settings updates (including language & blocklist).
-2. Run `/activity` inside a Discord Voice Channel to launch the Embedded App Activity iframe:
-   - Verify `discordSdk.ready()` + `/api/bot/auth/activity` exchange succeeds.
-   - Verify emoji reactions animate across all connected clients.
-   - Verify **Listen in Browser** plays audio for `/radio` / direct audio URLs and shows voice-only notice (returning `403 source_restricted` on `/stream`) for YouTube/SoundCloud tracks.
-   - Verify `/quiz` pushes live trivia rounds into the Activity Trivia tab.
+## Minutes 9–11: Mid-Song Restart & Recovery
+- [ ] Start a 3+ minute track, let it reach ~0:45 with 2 tracks queued.
+- [ ] Send `SIGTERM` (clean restart) to the bot process, wait for restart.
+- [ ] Verify queue and active track position restore cleanly and resume without skipping.
+- [ ] Move the bot between two voice channels mid-track; verify playback resumes at the same position.
 
-## 5. Social, Smart DJ & Moderation
-1. Run `/dj chill synthwave night drive` and verify tracks queue cleanly.
-2. Run `/wrapped` and confirm PNG card renders crisply.
-3. Set `/settings blocklist add_word:testword`, `/settings command_channels`, and `/settings audit_channel`, then verify blocked terms/wrong channels reject ephemerally and `/forceskip` / `/queue clear` post audit logs.
-4. Set `/settings language locale:es` and verify bot responses localize cleanly.
+## Minutes 11–13: Two Voice Channels at Once (Multi-Bot Orchestra)
+- [ ] Configure `SZECKBOT_WORKER_TOKENS` with at least 1 worker bot invited to the staging server.
+- [ ] Run `/instances` — confirm Primary + Worker #2 show ready.
+- [ ] Have User A join VC #1 and run `/play`, and User B join VC #2 and run `/play`.
+- [ ] Verify independent playback, controls, and queues with zero cross-channel interference.
 
-## 6. Optional Lavalink v4.2+ Backend & Benchmarks
-1. Start the opt-in node: `docker compose --profile lavalink up -d --build` with `LAVALINK_SERVER_PASSWORD` set and `SZECKBOT_AUDIO_BACKEND=lavalink`.
-2. Verify DAVE E2EE voice handshake succeeds using the `channelId` field in Lavalink v4.2.0+ voice state updates.
-3. Apply `nightcore` (stays on Lavalink) and `loudnorm` / `lofi` / `slowed_reverb` (routes cleanly to FFmpeg per `docs/FILTER_MATRIX.md`) and confirm zero silent drops.
-4. Stop the Lavalink container mid-track to confirm graceful failover/error handling, then run N = 5 / 25 / 50 guild benchmarks and record results in `docs/BENCHMARKS.md`.
-
+## Minutes 13–15: Web Console (`/`), Activity (`/activity`) & Optional Lavalink
+- [ ] Sign in on `/` via Discord OAuth2; verify live WebSocket updates, queue drag-and-drop reorder, 10-band EQ (`party` limiter note), and `/api/bot` settings sync.
+- [ ] Launch `/activity` inside a Discord VC; confirm `discordSdk.ready()`, reactions, **Listen in Browser** (plays `/radio` & direct URLs; shows voice-only notice / `403 source_restricted` for YouTube/SoundCloud), and live `/quiz` sync.
+- [ ] Run `/privacy optout` / `/privacy export` and verify `/settings blocklist`, `command_channels`, and `audit_channel` enforce ephemerally and log actions.
+- [ ] *(Optional)* Start Lavalink (`docker compose --profile lavalink up -d --build`, `SZECKBOT_AUDIO_BACKEND=lavalink`): apply `nightcore` (stays on Lavalink) and `loudnorm` / `lofi` / `echo` / `wide` (routes to FFmpeg with zero silent drops), then stop Lavalink mid-track to confirm graceful handling.

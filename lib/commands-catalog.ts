@@ -202,7 +202,7 @@ export const COMMAND_CATALOG: CommandEntry[] = [
   },
   {
     command: "/search <query> [youtube|soundcloud|bandcamp|radio]",
-    category: "Filters & Lyrics",
+    category: "Discovery & Radio",
     permission: "Everyone",
     description: "Multi-select search results across supported audio and live radio providers.",
   },
@@ -243,16 +243,16 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Allow/block audio providers, manage blocked words, whitelist command channels, log DJ actions, or toggle soundboard.",
   },
   {
-    command: "/settings autoplay_mode / crossfade / user_queue_limit / dj_only_queue",
+    command: "/settings autoplay_default / autoplay_mode / crossfade / user_queue_limit / dj_only_queue",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Configure Autoplay mode (balanced/artist/discovery), fade-in transitions, and queue quotas.",
+    description: "Configure default Autoplay, mode (balanced/artist/discovery), fade-in transitions, and queue quotas.",
   },
   {
-    command: "/settings default_volume / max_queue_size / stay_24_7 / sponsorblock",
+    command: "/settings default_volume / max_queue_size / max_track_duration / inactivity_timeout / vote_skip_ratio / fair_queue / stay_24_7 / sponsorblock / announce_tracks / loudnorm / player_style",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Configure guild volume, limits, inactivity timeout, fair-play queue, and SponsorBlock.",
+    description: "Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
   },
   {
     command: "/privacy optout | export | delete",

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, cast
@@ -579,8 +580,10 @@ class GuildPlayer:
                 raise RuntimeError("No track is currently playing.")
             if self.current.metadata.is_live:
                 raise ValueError("Cannot seek within a live stream.")
+            if not math.isfinite(position_seconds):
+                raise ValueError("Seek position must be a finite number of seconds.")
             duration = self.current.metadata.duration
-            clamped = max(0.0, position_seconds)
+            clamped = max(0.0, float(position_seconds))
             if duration and clamped >= duration:
                 clamped = max(0.0, float(duration - 1))
             was_paused = self.state == PlayerState.PAUSED

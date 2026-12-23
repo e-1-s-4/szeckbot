@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from szeckbot.audio.ffmpeg import build_ffmpeg_options
-from szeckbot.audio.filters import FILTER_PRESETS
+from szeckbot.audio.filters import FILTER_PRESETS, build_ffmpeg_filtergraph
 from szeckbot.db.models import GuildSettings
 from szeckbot.ui.views import HelpView
 from szeckbot.utils.permissions import _is_connected_voice_client, can_control_track
@@ -76,3 +76,22 @@ def test_help_view_matches_registered_commands_and_presets() -> None:
     assert f"All {len(FILTER_PRESETS)} presets" in audio_body
     assert "compressor" in audio_body.lower()
     assert "mono" in audio_body.lower()
+
+
+def test_heavy_boost_presets_disable_alimiter_auto_level() -> None:
+    party_fg = build_ffmpeg_filtergraph(FILTER_PRESETS["party"])
+    assert party_fg is not None
+    assert "alimiter=limit=0.95:attack=5:release=50:level=disabled" in party_fg
+
+    bb_fg = build_ffmpeg_filtergraph(FILTER_PRESETS["bassboost"])
+    assert bb_fg is not None
+    assert "alimiter=limit=0.95:attack=5:release=50:level=disabled" in bb_fg
+
+    loudnorm_fg = build_ffmpeg_filtergraph(FILTER_PRESETS["loudnorm"])
+    assert loudnorm_fg is not None
+    assert "alimiter=" not in loudnorm_fg
+
+    comp_fg = build_ffmpeg_filtergraph(FILTER_PRESETS["compressor"])
+    assert comp_fg is not None
+    assert "alimiter=" not in comp_fg
+

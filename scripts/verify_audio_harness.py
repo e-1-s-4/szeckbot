@@ -74,15 +74,16 @@ def _generate_stereo_wav(duration_s: float = TONE_DURATION_S) -> bytes:
     return buf.getvalue()
 
 
-def _pcm_peak_rms(pcm: bytes) -> tuple[int, float]:
+def _pcm_peak_rms_clipped(pcm: bytes) -> tuple[int, float, int]:
     usable = len(pcm) - (len(pcm) % 2)
     if usable <= 0:
-        return 0, 0.0
+        return 0, 0.0, 0
     samples = struct.unpack(f"<{usable // 2}h", pcm[:usable])
     peak = max(abs(s) for s in samples)
     sq_sum = sum(s * s for s in samples)
     rms = math.sqrt(sq_sum / len(samples)) / 32767.0
-    return peak, rms
+    clipped = sum(1 for s in samples if abs(s) >= 32760)
+    return peak, rms, clipped
 
 
 def _make_fault_handler(wav_bytes: bytes, secret_file: Path) -> type[http.server.BaseHTTPRequestHandler]:
@@ -289,12 +290,18 @@ def main() -> int:
                 frames = len(pcm) // FRAME_BYTES
                 dur_s = len(pcm) / (SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH)
                 durations[key] = dur_s
-                peak, rms = _pcm_peak_rms(pcm[: min(len(pcm), FRAME_BYTES * 25)])
-                ok = rc == 0 and frames >= 20 and peak > 500
+                peak, rms, clipped = _pcm_peak_rms_clipped(pcm)
+                ok = rc == 0 and frames >= 20 and peak > 500 and clipped == 0
                 status = "PASS" if ok else "FAIL"
                 if not ok:
-                    failures.append(f"preset {key}: rc={rc} frames={frames} peak={peak} err={err.decode(errors='replace')[:120]}")
-                print(f"  [{status}] {key:16s} frames={frames:3d} dur={dur_s:.2f}s peak={peak:5d} rms={rms:.3f} ({ms:.0f}ms)")
+                    failures.append(
+                        f"preset {key}: rc={rc} frames={frames} peak={peak} clipped={clipped} "
+                        f"err={err.decode(errors='replace')[:120]}"
+                    )
+                print(
+                    f"  [{status}] {key:16s} frames={frames:3d} dur={dur_s:.2f}s "
+                    f"peak={peak:5d} rms={rms:.3f} clip={clipped} ({ms:.0f}ms)"
+                )
 
             # Verify speed scaling sanity
             if durations.get("nightcore", 99) >= durations.get("off", 0):

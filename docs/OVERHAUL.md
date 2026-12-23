@@ -17,7 +17,8 @@
 | `npm run lint` | **PASS** | ESLint clean |
 | `NODE_ENV=production npm run build` | **PASS** | Next.js production build succeeded (default container `NODE_ENV` triggered non-standard env warning/404 prerender error without `NODE_ENV=production`) |
 | Python AST parse across all `*.py` files | **PASS** | 0 syntax errors |
-| `python3 scripts/verify_audio_harness.py` | **PASS** | All 27 `FILTER_PRESETS`, speed scaling, HTTP 403/429, truncated stream, `-rw_timeout` stall bound, `file://` redirect block via `-protocol_whitelist`, and 15 rapid start/stop cycles passed with 0 orphan FFmpeg processes |
+| `python3 scripts/verify_audio_harness.py` | **PASS** | All 27 `FILTER_PRESETS` (`clip=0` on every preset), speed scaling, HTTP 403/429, truncated stream, `-rw_timeout` stall bound, `file://` redirect block via `-protocol_whitelist`, and 15 rapid start/stop cycles passed with 0 orphan FFmpeg processes |
+| `python3 scripts/check_sync.py` | **PASS** | Zero drift across 27 presets (Python / TS / FilterStudio / `FILTER_MATRIX.md`), 46 top-level commands, 91 group subcommands, 1 context menu, and 42 `.env.example` vars |
 | `ruff format --check src tests` | **untested** | `ruff` not installed in container (no `pip`/venv) |
 | `ruff check src tests` | **untested** | `ruff` not installed in container |
 | `mypy src/szeckbot` | **untested** | `mypy` not installed in container |
@@ -32,18 +33,19 @@
 Executed via `python3 scripts/verify_audio_harness.py` against a local `ThreadingHTTPServer` serving generated 48 kHz stereo 16-bit PCM WAV audio:
 
 - **All 27 `FILTER_PRESETS`** decoded cleanly (`rc=0`, non-silent PCM frames, expected duration scaling):
-  - `off`: 100 frames, `2.00s`, peak `12123`, RMS `0.196` (`235ms`)
-  - `nightcore`: 80 frames, `1.60s` (`1.25×` faster)
-  - `chipmunk`: 71 frames, `1.43s` (`1.40×` faster)
-  - `vaporwave`: 125 frames, `2.50s` (`0.80×` slower)
-  - `daycore`: 117 frames, `2.35s` (`0.85×` slower)
-  - `party`: 100 frames, `2.00s`, peak `32767` (note: transient spike at wave onset before `alimiter` `attack=5ms` settles; consider adding a subtle micro-fade or lower `party` EQ gain if audible clipping occurs on hot masters)
-- **Clean HTTP first-frame latency:** `122.9 ms`
+  - `off`: 100 frames, `2.00s`, peak `12123`, RMS `0.196`, `clip=0` (`144ms`)
+  - `nightcore`: 80 frames, `1.60s` (`1.25×` faster), `clip=0`
+  - `chipmunk`: 71 frames, `1.43s` (`1.40×` faster), `clip=0`
+  - `vaporwave`: 125 frames, `2.50s` (`0.80×` slower), `clip=0`
+  - `daycore`: 117 frames, `2.35s` (`0.85×` slower), `clip=0`
+  - `party`: 100 frames, `2.00s`, peak **`31130`** (down from `32767` / 2 clipped samples before `:level=disabled`), RMS `0.199`, **`clip=0`** (`146ms`)
+  - All 27 presets verified `clip=0` (`abs(sample) < 32760`) across the entire decoded PCM stream.
+- **Clean HTTP first-frame latency:** `127.9 ms`
 - **Redirect to `file://`:** Blocked by `-protocol_whitelist http,https,tcp,tls,crypto` (`rc=1`, 0 bytes)
-- **HTTP 403 / 429:** Rejected cleanly (`rc=1`, `126ms` / `137ms`)
-- **Truncated stream:** Decoded 33 frames cleanly and exited (`134ms`, `rc=0`)
-- **Stalled stream:** Bounded by `-rw_timeout 1000000` (`2364ms`, `rc=0`, `19200` bytes)
-- **15 rapid start/stop cycles:** `2165ms` total (`144.3ms`/cycle), **0 orphan `ffmpeg` processes**
+- **HTTP 403 / 429:** Rejected cleanly (`rc=1`, `107ms` / `94ms`)
+- **Truncated stream:** Decoded 33 frames cleanly and exited (`127ms`, `rc=0`)
+- **Stalled stream:** Bounded by `-rw_timeout 1000000` (`2313ms`, `rc=0`, `19200` bytes)
+- **15 rapid start/stop cycles:** `5899ms` total (`393.3ms`/cycle), **0 orphan `ffmpeg` processes**
 
 ---
 
@@ -59,7 +61,11 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 | **Low (Drift)** | `components/dashboard/FilterStudio.tsx` `PRESET_DSP_NOTES` was missing 11 of 27 preset descriptions. | Added DSP notes for all 27 presets. |
 | **Low (Drift)** | `components/activity/ActivityApp.tsx` pitch slider capped at `1.5×` while `FilterStudio` and Python allow `2.0×`. | Aligned pitch slider `max={2.0}`. |
 | **Low (Drift)** | `HelpView` in `src/szeckbot/ui/views.py` listed `/settings request_channel` instead of `request-channel`, omitted `/autoplay`, `radio` in `/search`, `/lavalink drain|migrate|reconnect|clearcooldown`, and 8 filter presets. | Updated `HelpView.CATEGORIES` to match registered commands and all 27 presets (noting Discord's 25-option dropdown limit for `compressor` and `mono`). |
-| **Low (Docs)** | `README.md` claimed "18 filter presets" and listed only 20 names; `docs/FILTER_MATRIX.md` omitted 10 presets. | Updated both to document all 27 presets and Discord's 25-option `Select` menu cap. |
+| **High (Audio Quality)** | FFmpeg `alimiter` defaults to `level=true` (auto-makeup gain), causing `party` to clip (`peak=32767`, 2 clipped samples) in `src/szeckbot/audio/filters.py` and `lib/filter-engine.ts`. | Added `:level=disabled` to `alimiter=limit=0.95:attack=5:release=50:level=disabled` in Python & TS, updated `lib/filter-engine.test.ts` + `tests/test_overhaul_launch_fixes.py`, and enforced `clip == 0` in `scripts/verify_audio_harness.py`. Verified `party` drops to `peak=31130`, `clip=0`. |
+| **Medium (Bug)** | `GuildPlayer.seek()` in `src/szeckbot/audio/player.py` did not check `math.isfinite(position_seconds)`, allowing `float('inf')` on tracks with unknown duration. | Added `import math` and raised `ValueError` for non-finite seek positions. |
+| **Low (Drift)** | `lib/commands-catalog.ts` categorized `/search` under `"Filters & Lyrics"` and omitted 8 `/settings` subcommands; `HelpView` omitted `/privacy optout` and 3 `/settings` subcommands. | Fixed `/search` category to `"Discovery & Radio"`, listed all missing subcommands in both `COMMAND_CATALOG` and `HelpView`, and added `scripts/check_sync.py` to enforce zero drift. |
+| **Low (Docs)** | `README.md` claimed "18 filter presets" and listed only 20 names; `docs/FILTER_MATRIX.md` omitted 10 presets and combined `echo`/`wide` with custom rows. | Updated `README.md` and `docs/FILTER_MATRIX.md` so all 27 presets have explicit 1:1 entries and document `:level=disabled` + Discord's 25-option `Select` menu cap. |
+| **Low (Docs)** | `docs/MANUAL_TEST_PLAN.md` lacked a timed end-to-end launch script. | Rewrote into a timed 15-minute launch verification checklist covering every source, button, mid-song restart, two voice channels at once, Activity, and optional Lavalink. |
 
 ---
 
@@ -113,5 +119,5 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 1. Run `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src/szeckbot`, and `.venv/bin/pytest` (including new `tests/test_overhaul_launch_fixes.py`).
 2. Add a single Python command registry module to generate slash registration, `/help`, `lib/commands-catalog.ts`, and the `README.md` table, and normalize remaining snake_case subcommands to kebab-case.
 3. Run 500-track change soak and 50-guild event-loop lag benchmark, plus live Discord verification with `DISCORD_TOKEN` and `SZECKBOT_DEV_GUILD_ID`.
-4. Evaluate `party` preset onset peak (`32767` in synthetic sine harness) and consider subtle EQ headroom reduction before `alimiter`.
-5. Investigate disk audio caching (size-capped) and Last.fm scrobbling as post-launch enhancements.
+4. Investigate disk audio caching (size-capped) and Last.fm scrobbling as post-launch enhancements.
+5. Keep running `python3 scripts/check_sync.py` and `python3 scripts/verify_audio_harness.py` in CI alongside `pytest` and `npm test`.

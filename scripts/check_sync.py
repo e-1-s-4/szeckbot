@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Zero-dependency parity/drift checker for Szeckbot.
+
+Checks:
+1. Filter presets: src/szeckbot/audio/filters.py (FILTER_PRESETS)
+   vs lib/filter-engine.ts (BUILTIN_PRESETS)
+   vs components/dashboard/FilterStudio.tsx (PRESET_DSP_NOTES)
+   vs docs/FILTER_MATRIX.md
+2. Commands: src/szeckbot/cogs/*.py (top-level slash commands, GroupCog
+   subcommands, context menus) vs src/szeckbot/ui/views.py (HelpView.CATEGORIES)
+   and lib/commands-catalog.ts (COMMAND_CATALOG)
+3. Env vars: os.getenv/os.environ in src/szeckbot/ and process.env.* in
+   app/, components/, lib/ vs .env.example
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _extract_python_filter_presets() -> list[str]:
+    src = (REPO_ROOT / "src" / "szeckbot" / "audio" / "filters.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for node in tree.body:
+        target_name = None
+        value = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name = node.targets[0].id
+            value = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_name = node.target.id
+            value = node.value
+        if target_name == "FILTER_PRESETS" and isinstance(value, ast.Dict):
+            keys: list[str] = []
+            for k in value.keys:
+                if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                    keys.append(k.value)
+            return keys
+    raise RuntimeError("FILTER_PRESETS dict not found in filters.py")
+
+
+def _extract_ts_builtin_presets() -> list[str]:
+    src = (REPO_ROOT / "lib" / "filter-engine.ts").read_text(encoding="utf-8")
+    m = re.search(r"export const BUILTIN_PRESETS:\s*FilterConfig\[\]\s*=\s*\[(.*?)\n\];", src, re.S)
+    if not m:
+        raise RuntimeError("BUILTIN_PRESETS not found in lib/filter-engine.ts")
+    return re.findall(r'key:\s*"([^"]+)"', m.group(1))
+
+
+def _extract_studio_dsp_notes() -> list[str]:
+    src = (REPO_ROOT / "components" / "dashboard" / "FilterStudio.tsx").read_text(encoding="utf-8")
+    m = re.search(r"const PRESET_DSP_NOTES:\s*Record<string,\s*string>\s*=\s*\{(.*?)\n\};", src, re.S)
+    if not m:
+        raise RuntimeError("PRESET_DSP_NOTES not found in FilterStudio.tsx")
+    pairs = re.findall(r'^\s*(?:"([^"]+)"|([a-zA-Z0-9_]+))\s*:', m.group(1), re.M)
+    return [a or b for a, b in pairs]
+
+
+def _extract_filter_matrix_keys() -> set[str]:
+    src = (REPO_ROOT / "docs" / "FILTER_MATRIX.md").read_text(encoding="utf-8")
+    return set(re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", src, re.M))
+
+
+def _extract_cog_commands() -> tuple[set[str], set[str], set[str]]:
+    """Return (top_level_commands, group_subcommands, context_menus)."""
+    top_level: set[str] = set()
+    subcommands: set[str] = set()
+    context_menus: set[str] = set()
+
+    for path in sorted((REPO_ROOT / "src" / "szeckbot" / "cogs").glob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(path))
+
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                bases = [ast.unparse(b) for b in node.bases]
+                group_name: str | None = None
+                if any("GroupCog" in b for b in bases):
+                    for kw in node.keywords:
+                        if kw.arg in ("name", "group_name") and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            group_name = kw.value.value
+                    if group_name:
+                        top_level.add(group_name)
+                for item in node.body:
+                    if not isinstance(item, (ast.AsyncFunctionDef, ast.FunctionDef)):
+                        continue
+                    for dec in item.decorator_list:
+                        if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
+                            continue
+                        if dec.func.attr != "command":
+                            continue
+                        cmd_name = item.name
+                        for kw in dec.keywords:
+                            if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                                cmd_name = kw.value.value
+                        if group_name:
+                            subcommands.add(f"{group_name} {cmd_name}")
+                        else:
+                            top_level.add(cmd_name)
+            elif isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
+                for dec in node.decorator_list:
+                    if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr == "context_menu":
+                        for kw in dec.keywords:
+                            if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                                context_menus.add(kw.value.value)
+    return top_level, subcommands, context_menus
+
+
+def _extract_help_view_text() -> str:
+    src = (REPO_ROOT / "src" / "szeckbot" / "ui" / "views.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "HelpView":
+            for item in node.body:
+                target = None
+                if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    target = item.target.id
+                    val = item.value
+                elif isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name):
+                    target = item.targets[0].id
+                    val = item.value
+                else:
+                    continue
+                if target == "CATEGORIES" and isinstance(val, ast.Dict):
+                    parts: list[str] = []
+                    for v in val.values:
+                        if isinstance(v, ast.Tuple):
+                            for elt in v.elts:
+                                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                    parts.append(elt.value)
+                    return "\n".join(parts)
+    raise RuntimeError("HelpView.CATEGORIES not found in src/szeckbot/ui/views.py")
+
+
+def _extract_env_example() -> set[str]:
+    text = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    keys: set[str] = set()
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "=" in s:
+            keys.add(s.split("=", 1)[0].strip())
+    return keys
+
+
+def _extract_code_env_vars() -> tuple[set[str], set[str]]:
+    py_vars: set[str] = set()
+    ts_vars: set[str] = set()
+    py_pat = re.compile(r'os\.(?:getenv|environ\.get)\(\s*["\']([A-Z][A-Z0-9_]+)["\']')
+    py_sub = re.compile(r'os\.environ\[\s*["\']([A-Z][A-Z0-9_]+)["\']')
+    for path in (REPO_ROOT / "src" / "szeckbot").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        py_vars.update(py_pat.findall(text))
+        py_vars.update(py_sub.findall(text))
+
+    ts_pat = re.compile(r"process\.env\.([A-Z][A-Z0-9_]+)")
+    ts_br = re.compile(r'process\.env\[["\']([A-Z][A-Z0-9_]+)["\']\]')
+    for folder in ("app", "components", "lib"):
+        base = REPO_ROOT / folder
+        if not base.exists():
+            continue
+        for ext in ("*.ts", "*.tsx"):
+            for path in base.rglob(ext):
+                if path.name.endswith(".test.ts"):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                ts_vars.update(ts_pat.findall(text))
+                ts_vars.update(ts_br.findall(text))
+    return py_vars, ts_vars
+
+
+def main() -> int:
+    issues: list[str] = []
+
+    # 1. Filter presets parity
+    py_presets = _extract_python_filter_presets()
+    ts_presets = _extract_ts_builtin_presets()
+    studio_notes = set(_extract_studio_dsp_notes())
+    matrix_keys = _extract_filter_matrix_keys()
+
+    py_set, ts_set = set(py_presets), set(ts_presets)
+    print(
+        f"Presets: Python={len(py_presets)}, TS={len(ts_presets)}, "
+        f"FilterStudio={len(studio_notes)}, FILTER_MATRIX={len(matrix_keys)}"
+    )
+
+    for label, missing in [
+        ("TS BUILTIN_PRESETS missing from Python", sorted(py_set - ts_set)),
+        ("TS BUILTIN_PRESETS extra not in Python", sorted(ts_set - py_set)),
+        ("FilterStudio PRESET_DSP_NOTES missing", sorted(py_set - studio_notes)),
+        ("FilterStudio PRESET_DSP_NOTES extra", sorted(studio_notes - py_set)),
+        ("FILTER_MATRIX.md missing", sorted(py_set - matrix_keys)),
+        ("FILTER_MATRIX.md extra", sorted(matrix_keys - py_set)),
+    ]:
+        if missing:
+            issues.append(f"{label}: {missing}")
+
+    # 2. Commands coverage in HelpView and COMMAND_CATALOG
+    top_cmds, sub_cmds, ctx_menus = _extract_cog_commands()
+    help_text = _extract_help_view_text()
+    catalog_text = (REPO_ROOT / "lib" / "commands-catalog.ts").read_text(encoding="utf-8")
+
+    # /help is the viewer displaying HelpView; skip self-reference checks.
+    doc_top_cmds = sorted(top_cmds - {"help"})
+    missing_help = [f"/{c}" for c in doc_top_cmds if f"/{c}" not in help_text]
+    missing_catalog = [f"/{c}" for c in doc_top_cmds if f"/{c}" not in catalog_text]
+
+    missing_sub_help = [
+        f"/{sc}" for sc in sorted(sub_cmds) if not re.search(rf"\b{re.escape(sc.split(' ', 1)[1])}\b", help_text)
+    ]
+    missing_sub_cat = [
+        f"/{sc}" for sc in sorted(sub_cmds) if not re.search(rf"\b{re.escape(sc.split(' ', 1)[1])}\b", catalog_text)
+    ]
+    missing_ctx_help = [m for m in sorted(ctx_menus) if m not in help_text]
+    missing_ctx_cat = [m for m in sorted(ctx_menus) if m not in catalog_text]
+
+    print(
+        f"Commands: {len(top_cmds)} top-level, {len(sub_cmds)} group subcommands, "
+        f"{len(ctx_menus)} context menus"
+    )
+    for label, missing in [
+        ("HelpView missing top-level commands", missing_help),
+        ("COMMAND_CATALOG missing top-level commands", missing_catalog),
+        ("HelpView missing subcommands", missing_sub_help),
+        ("COMMAND_CATALOG missing subcommands", missing_sub_cat),
+        ("HelpView missing context menus", missing_ctx_help),
+        ("COMMAND_CATALOG missing context menus", missing_ctx_cat),
+    ]:
+        if missing:
+            issues.append(f"{label}: {missing}")
+
+    # 3. Environment variable coverage
+    env_example = _extract_env_example()
+    py_env, ts_env = _extract_code_env_vars()
+    all_code_env = (py_env | ts_env) - {"NODE_ENV", "PATH", "HOME", "TMPDIR", "PYTHONUNBUFFERED"}
+    missing_env = sorted(all_code_env - env_example)
+    unused_env = sorted(env_example - all_code_env)
+    print(f"Env vars: .env.example={len(env_example)}, Python={len(py_env)}, TS={len(ts_env)}")
+    if missing_env:
+        issues.append(f"Env vars used in code but missing from .env.example: {missing_env}")
+    if unused_env:
+        print(f"  (Info) .env.example keys used externally (e.g. Docker Compose): {unused_env}")
+
+    if issues:
+        print("\nDRIFT DETECTED:", file=sys.stderr)
+        for item in issues:
+            print(f"  - {item}", file=sys.stderr)
+        return 1
+
+    print("\nALL SYNC CHECKS PASSED (ZERO DRIFT).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

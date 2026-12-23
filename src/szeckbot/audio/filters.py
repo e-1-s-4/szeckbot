@@ -342,7 +342,7 @@ def build_ffmpeg_filtergraph(
             or max(eq_bands) >= 5.0
         )
         if has_heavy_boost:
-            filters.append("alimiter=limit=0.95:attack=5:release=50")
+            filters.append("alimiter=limit=0.95:attack=5:release=50:level=disabled")
 
     if not filters:
         return None

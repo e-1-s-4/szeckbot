@@ -1250,13 +1250,13 @@ class HelpView(discord.ui.View):
             "Configure server limits & roles\n"
             "`/settings autoplay_default|autoplay_mode|crossfade|user_queue_limit|dj_only_queue` — "
             "Configure queue policies & transitions\n"
-            "`/settings inactivity_timeout|vote_skip_ratio|fair_queue|stay_24_7|sponsorblock` — "
-            "Fine-tune automation\n"
+            "`/settings inactivity_timeout|vote_skip_ratio|fair_queue|stay_24_7|sponsorblock|announce_tracks|loudnorm|max_track_duration` — "
+            "Fine-tune automation, loudness normalization & track limits\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
             "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
-            "`/privacy` / `/stats bot|server|me` — Privacy opt-out, playtime & server stats\n"
+            "`/privacy optout|export|delete` / `/stats bot|server|me` — Privacy controls, playtime & server stats\n"
             "`/ping` / `/about` / `/diagnostics` — Latency, info & operational health metrics",
         ),
     }
