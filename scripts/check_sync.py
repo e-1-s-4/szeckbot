@@ -237,6 +237,14 @@ def main() -> int:
         if missing:
             issues.append(f"{label}: {missing}")
 
+    # Check README.md documents all 27 preset keys (display labels or keys)
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8").lower()
+    readme_missing_presets = [
+        k for k in py_presets if k.replace("_", " ") not in readme_text and k not in readme_text
+    ]
+    if readme_missing_presets:
+        issues.append(f"README.md missing filter presets: {readme_missing_presets}")
+
     # 3. Environment variable coverage
     env_example = _extract_env_example()
     py_env, ts_env = _extract_code_env_vars()

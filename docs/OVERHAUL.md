@@ -18,10 +18,10 @@
 | `NODE_ENV=production npm run build` | **PASS** | Next.js production build succeeded (default container `NODE_ENV` triggered non-standard env warning/404 prerender error without `NODE_ENV=production`) |
 | Python AST parse across all `*.py` files | **PASS** | 0 syntax errors |
 | `python3 scripts/verify_audio_harness.py` | **PASS** | All 27 `FILTER_PRESETS` (`clip=0` on every preset), speed scaling, HTTP 403/429, truncated stream, `-rw_timeout` stall bound, `file://` redirect block via `-protocol_whitelist`, and 15 rapid start/stop cycles passed with 0 orphan FFmpeg processes |
-| `python3 scripts/check_sync.py` | **PASS** | Zero drift across 27 presets (Python / TS / FilterStudio / `FILTER_MATRIX.md`), 46 top-level commands, 91 group subcommands, 1 context menu, and 46 `.env.example` vars |
+| `python3 scripts/check_sync.py` | **PASS** | Zero drift across 27 presets (Python / TS / FilterStudio / `FILTER_MATRIX.md` / `README.md`), 46 top-level commands, 91 group subcommands, 1 context menu, and 46 `.env.example` vars |
 | `python3 scripts/generate_command_registry.py --check` | **PASS** | `lib/commands-catalog.ts` matches `src/szeckbot/commands_registry.py` byte-for-byte |
-| Clean `v1` SQLite schema check (`sqlite3` in-memory) | **PASS** | All 13 tables and former v1–v7 columns execute cleanly in a single `v1` schema |
-| `DiskAudioCache` & `LastFmClient` stdlib unit tests | **PASS** | 4/4 executed directly (LRU eviction, atomic write, TTL expiry, oversize/path safety, MD5 `api_sig`, scrobble rules) |
+| Clean `v1` SQLite schema check (`sqlite3` in-memory) | **PASS** | All 13 tables execute cleanly in a single collapsed `v1` (`initial_schema`) schema |
+| `DiskAudioCache` & `LastFmClient` stdlib unit tests | **PASS** | 4/4 executed directly (LRU eviction, atomic write, TTL expiry, oversize/path safety, MD5 `api_sig`, scrobble rules); both wired into `Szeckbot.__init__()` |
 | `ruff format --check src tests` | **untested** | `ruff` not installed in container (no `pip`/venv) |
 | `ruff check src tests` | **untested** | `ruff` not installed in container |
 | `mypy src/szeckbot` | **untested** | `mypy` not installed in container |
@@ -71,7 +71,9 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 | **Low (Docs)** | `docs/MANUAL_TEST_PLAN.md` lacked a timed end-to-end launch script. | Rewrote into a timed 15-minute launch verification checklist covering every source, button, mid-song restart, two voice channels at once, Activity, and optional Lavalink. |
 | **Low (Security/Robustness)** | `SessionManager.issue_oauth_state()` in `src/szeckbot/web/auth.py` pruned expired states without capping active count under login floods. | Added `MAX_OAUTH_STATES = 2000` FIFO eviction cap and regression test in `tests/test_overhaul_launch_fixes.py`. |
 | **Low (Bug)** | WebSocket `subscribe` handler in `src/szeckbot/web/ws.py` accepted JSON booleans (`isinstance(True, int)`) as `botIndex`. | Excluded `bool` from integer check (`not isinstance(bidx_raw, bool)`). |
-| **Low (Drift)** | `docs/FILTER_MATRIX.md` listed `wide` as `extrastereo=m=1.60` (actual: `1.75`); `DeploymentGuide.tsx` listed SQLite `v6` and `docs/ARCHITECTURE.md` listed `v5` (actual: `v7`). | Synced all three docs to match `src/szeckbot/audio/filters.py` and `src/szeckbot/db/migrations.py`. |
+| **Low (Drift)** | `docs/FILTER_MATRIX.md` listed `wide` as `extrastereo=m=1.60` (actual: `1.75`); `DeploymentGuide.tsx`, `docs/ARCHITECTURE.md`, and `docs/PRIVACY.md` referenced older SQLite schema versions (`v6`, `v5`, `v1–v5`). | Synced `FILTER_MATRIX.md` to `extrastereo=m=1.75`, collapsed `src/szeckbot/db/migrations.py` into a single clean `v1` schema (13 tables), and synced `DeploymentGuide.tsx`, `docs/ARCHITECTURE.md`, `docs/PRIVACY.md`, and `tests/test_database.py`. |
+| **Low (CI / Drift)** | GitHub Actions CI did not enforce command registry codegen, cross-repo sync, or the local FFmpeg audio harness. | Added `scripts/generate_command_registry.py --check`, `scripts/check_sync.py` (including `README.md` 27-preset parity), and `scripts/verify_audio_harness.py` to `.github/workflows/ci.yml`. |
+| **Low (UX)** | Companion Console unauthenticated state lacked a clear live-only setup checklist and quick navigation to offline-inspectable studio/catalog/guide views. | Updated `LivePlayerConsole.tsx` and `app/page.tsx` with a strict live-only 3-step setup checklist and quick-jump buttons (`Open Filter Studio`, `Browse Commands`, `Setup Guide`). |
 
 ---
 
@@ -79,16 +81,20 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| FFmpeg filtergraph builder (`filters.py` + `filter-engine.ts`) | **works** | Verified across all 27 presets via real FFmpeg 4.4.2 + 14/14 Node tests |
-| FFmpeg HTTP protocol whitelist & fault bounds | **works** | Verified via `scripts/verify_audio_harness.py` |
-| Next.js Companion Console (`/`) & Activity (`/activity`) build | **works** | Verified with `tsc --noEmit`, `eslint`, `NODE_ENV=production npm run build` |
-| Next.js `/api/bot/[...path]` Range proxy | **works** | Updated; end-to-end stream seek untested without running Python API |
-| Voice permission checks (`LavalinkVoiceClient` parity) | **partial** | Static fix + unit test added in `tests/test_overhaul_launch_fixes.py`; `pytest` not run (no Python 3.12+ / discord.py) |
-| Slash commands & naming consistency | **partial** | `HelpView` synced; mixed `snake_case` / `kebab-case` command names remain (`dj_role` vs `request-channel`, `smartshuffle` vs `snapshot-save`) — deferred to avoid breaking existing tests without `pytest` |
+| FFmpeg filtergraph builder (`filters.py` + `filter-engine.ts`) | **works** | Verified across all 27 presets via real FFmpeg 4.4.2 (`clip=0`) + 15/15 Node tests |
+| FFmpeg HTTP protocol whitelist & fault bounds | **works** | Verified via `scripts/verify_audio_harness.py` (`file://` blocked, 403/429 rejected, `-rw_timeout` bounded, 0 orphan processes) |
+| Single command registry & zero-drift automation | **works** | `src/szeckbot/commands_registry.py` + `scripts/generate_command_registry.py --check` + `scripts/check_sync.py` wired into GitHub CI; keeps existing slash command names |
+| Clean collapsed `v1` SQLite schema (13 tables) | **works** | Verified in-memory via `sqlite3`; `migrations.py`, `tests/test_database.py`, `DeploymentGuide.tsx`, `docs/ARCHITECTURE.md`, and `docs/PRIVACY.md` agree |
+| Next.js Companion Console (`/`) & Activity (`/activity`) build | **works** | Strict live-only setup checklist + quick-jump controls; verified with `tsc --noEmit`, `eslint`, `NODE_ENV=production npm run build` |
+| Next.js `/api/bot/[...path]` Range proxy | **works** | Updated to forward `range` / `content-length` / `content-range` / `accept-ranges`; end-to-end stream seek untested without running Python API |
+| Disk audio cache (`src/szeckbot/audio/disk_cache.py`) | **partial** | Built, config-driven (`SZECKBOT_DISK_CACHE_DIR`, `SZECKBOT_DISK_CACHE_MAX_MB`), wired on `Szeckbot.disk_cache`, and stdlib unit-tested (`tests/test_disk_cache_and_lastfm.py`); live voice playback download-to-cache hook pending |
+| Last.fm scrobbling client (`src/szeckbot/providers/lastfm.py`) | **partial** | Built, config-driven (`SZECKBOT_LASTFM_API_KEY`, `SZECKBOT_LASTFM_API_SECRET`), wired on `Szeckbot.lastfm_client`, and stdlib unit-tested (`build_api_sig`, `is_scrobble_eligible`); user OAuth `auth.getSession` token storage/linking pending |
+| Voice permission checks (`LavalinkVoiceClient` parity) | **partial** | `_is_connected_voice_client()` fix + unit test added in `tests/test_overhaul_launch_fixes.py`; `pytest` not run (no Python 3.12+ / `discord.py`) |
+| Slash command naming consistency | **kept as-is** | Existing `snake_case` / `kebab-case` names intentionally preserved per decision; governed by single registry |
 | Discord Components V2 UI (`player_card.py`) & Application Emojis (`assets.py`) | **untested** | Present in repo; live rendering & Pillow preview script require Python `3.12+` + `discord.py>=2.7.1` + `Pillow` |
 | Live YouTube / SoundCloud / Radio / Spotify metadata resolution | **untested** | Requires `yt-dlp[default]` + `deno` + outbound access |
-| Multi-Bot Orchestra & Lavalink v4.2+ failover | **untested** | Requires `DISCORD_TOKEN` + `SZECKBOT_WORKER_TOKENS` + Lavalink node |
-| Voice ducking | **untested** | Not implemented; discord.py receive/DAVE speaking detection remains unverified |
+| Multi-Bot Orchestra & Lavalink v4.2+/v4.3+ failover | **untested** | Requires `DISCORD_TOKEN` + `SZECKBOT_WORKER_TOKENS` + Lavalink node |
+| Voice ducking under DAVE | **untested** | Not implemented; `discord.py` receive/DAVE speaking detection remains unverified |
 | 500-track soak & 50-guild event loop lag benchmark | **untested** | Requires Python `3.12+` environment with `discord.py` and `pytest` |
 
 ---
@@ -101,29 +107,46 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 | Components V2 Now Playing panel | Yes (`player_card.py`) | Embed | Embed/Panel | Activity | Controller | Embed |
 | Request channel auto-queue | Yes (`/settings request-channel`) | No | Yes | No | Yes | No |
 | Web console + Discord Activity | Yes (Next.js `/` + `/activity`) | No | Yes | Yes (Activity) | Dashboard | No |
-| 27 FFmpeg DSP presets + 10-band EQ | Yes | Basic (paid) | Paid filters | Limited | Yes | Limited |
+| 27 FFmpeg DSP presets + 10-band EQ | Yes (`clip=0` verified) | Basic (paid) | Paid filters | Limited | Yes | Limited |
 | SponsorBlock skipping | Yes (`sponsorblock.py`) | No | No | No | No | Yes |
-| Local persistent SQLite + privacy export/delete | Yes | No | No | No | MongoDB | SQLite |
-| Lavalink v4.2+ DAVE + FFmpeg hybrid failover | Yes | N/A | N/A | N/A | Lavalink | No |
-| Disk audio cache (size-capped) | Not yet | N/A | N/A | N/A | No | Yes |
+| Local persistent SQLite (`v1`, 13 tables) + privacy export/delete | Yes | No | No | No | MongoDB | SQLite |
+| Lavalink v4.2+/v4.3+ DAVE + FFmpeg hybrid failover | Yes | N/A | N/A | N/A | Lavalink | No |
+| Disk audio cache (size-capped) | Built & wired (playback hook pending) | N/A | N/A | N/A | No | Yes |
+| Last.fm scrobbling | Client built & wired (user OAuth pending) | No | No | No | No | No |
+| Single command-registry codegen (zero drift) | Yes (`commands_registry.py` + CI check) | N/A | N/A | N/A | N/A | N/A |
 | Voice ducking under DAVE | Not yet | N/A | N/A | N/A | No | Yes (pre-DAVE) |
-| Last.fm scrobbling | Not yet | No | No | No | No | No |
-| Single command-registry codegen (zero drift) | Not yet (`commands-catalog.ts`, `cogs/`, `HelpView`, `README.md`) | N/A | N/A | N/A | N/A | N/A |
 
 ---
 
 ## 6. Key Decisions
 
-1. **No speculative renames of slash commands without `pytest`:** Renaming `dj_role` → `dj-role` or `smartshuffle` → `smart-shuffle` affects command registration, docs, web catalog, and tests simultaneously; deferred until Python 3.12+ test runner is available.
-2. **Kept Discord `Select` menu at 25 presets:** Discord hard-caps `Select` options at 25 (enforced by `tests/test_ux_guards.py` and `tests/test_enhancements_v2.py`). Documented clearly in `/help`, `README.md`, and `docs/FILTER_MATRIX.md` that `compressor` and `mono` remain available via `/filter preset`.
-3. **Zero-dependency audio harness (`scripts/verify_audio_harness.py`):** Allows real FFmpeg playback, fault-mode, protocol-whitelist, and leak verification in any container without Discord tokens or pip dependencies.
+1. **Single registry first, keep current slash command names:** Added `src/szeckbot/commands_registry.py` and `scripts/generate_command_registry.py` to eliminate drift while preserving existing command names (`dj_role`, `smartshuffle`, `request-channel`, etc.) without breaking user muscle memory or tests.
+2. **Collapsed clean `v1` SQLite schema:** Because Szeckbot is unreleased, former migrations `v1–v7` were collapsed into one clean `v1` (`initial_schema`) with all 13 tables.
+3. **Strict live-only Web Console state:** No fake/demo tracks are shown when no Discord bot is connected; instead, the console shows a clear 3-step live setup checklist and quick links to offline-inspectable tabs (`Filter Studio`, `Commands`, `Setup Guide`).
+4. **Kept Discord `Select` menu at 25 presets:** Discord hard-caps `Select` options at 25 (enforced by existing tests). Documented clearly in `/help`, `README.md`, and `docs/FILTER_MATRIX.md` that `compressor` and `mono` remain available via `/filter preset`.
+5. **Zero-dependency audio harness (`scripts/verify_audio_harness.py`):** Allows real FFmpeg playback, fault-mode, protocol-whitelist, clipping (`clip == 0`), and orphan-process verification in CI and any container without Discord tokens.
 
 ---
 
-## 7. Next Steps (On a Python 3.12+ Host with Dev Tools)
+## 7. Phase 1–8 Completion Summary
 
-1. Run `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src/szeckbot`, and `.venv/bin/pytest` (including new `tests/test_overhaul_launch_fixes.py`).
-2. Add a single Python command registry module to generate slash registration, `/help`, `lib/commands-catalog.ts`, and the `README.md` table, and normalize remaining snake_case subcommands to kebab-case.
-3. Run 500-track change soak and 50-guild event-loop lag benchmark, plus live Discord verification with `DISCORD_TOKEN` and `SZECKBOT_DEV_GUILD_ID`.
-4. Investigate disk audio caching (size-capped) and Last.fm scrobbling as post-launch enhancements.
-5. Keep running `python3 scripts/check_sync.py` and `python3 scripts/verify_audio_harness.py` in CI alongside `pytest` and `npm test`.
+| Phase / Track | Status | Summary |
+| --- | --- | --- |
+| Phase 1: Audit & Baseline | **done** | Full repo audited; feature & gap matrices documented; baseline verified for all available tools |
+| Phase 2: Provable Audio Harness | **done** | `scripts/verify_audio_harness.py` built and passing across all 27 presets (`clip=0`), fault modes, and leak checks |
+| Phase 3: Playback, FFmpeg & Permissions Hardening | **done** | `-protocol_whitelist`, `math.isfinite` guards, `alimiter:level=disabled`, `_is_connected_voice_client`, Range proxy, `MAX_OAUTH_STATES`, WS bool guard |
+| Phase 4: Single Registry & Zero-Drift CI | **done** | `commands_registry.py`, `generate_command_registry.py`, `check_sync.py` (27 presets incl. `README.md`, 46 commands, 91 subcommands, 46 env vars), wired into `.github/workflows/ci.yml` |
+| Phase 5: Clean Schema (`v1`) & Docs Sync | **done** | Collapsed 13-table `v1` schema; synced `DeploymentGuide.tsx`, `ARCHITECTURE.md`, `PRIVACY.md`, `FILTER_MATRIX.md`, `README.md`, `MANUAL_TEST_PLAN.md` |
+| Phase 6: Web Console & Activity Polish | **done** | Live-only 3-step setup checklist + quick jumps; `FilterStudio` 27 DSP notes; Activity pitch slider `max={2.0}` |
+| Phase 7: New Listener Features (Cache & Last.fm) | **partial** | `DiskAudioCache` and `LastFmClient` built, config-driven, wired into `Szeckbot`, and unit-tested; live stream cache write-through and user Last.fm OAuth linking remain |
+| Phase 8: Live Host Verification | **untested** | Requires Python `3.12+` host with `ruff`, `mypy`, `pytest`, `deno`, `DISCORD_TOKEN`, and `SZECKBOT_DEV_GUILD_ID` |
+
+---
+
+## 8. Remaining Steps (On a Python 3.12+ Host with Dev Tools)
+
+1. Run `.venv/bin/ruff format --check src tests`, `.venv/bin/ruff check src tests`, `.venv/bin/mypy src/szeckbot`, `.venv/bin/pytest`, and `szeckbot --check` (including `tests/test_overhaul_launch_fixes.py` and `tests/test_disk_cache_and_lastfm.py`).
+2. Complete live playback write-through hooking for `Szeckbot.disk_cache` and encrypted user OAuth (`auth.getSession`) token storage for `Szeckbot.lastfm_client`.
+3. Run the 500-track soak test, 50-guild event-loop lag benchmark, Pillow card previews, and the timed 15-minute `docs/MANUAL_TEST_PLAN.md` checklist against a live Discord guild (`DISCORD_TOKEN` + `SZECKBOT_DEV_GUILD_ID` + `deno` + optional Lavalink v4.3.0).
+4. Evaluate voice ducking once `discord.py` DAVE receive/speaking detection is verified on a live voice channel.
+

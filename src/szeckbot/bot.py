@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from szeckbot.audio.disk_cache import DiskAudioCache
 from szeckbot.audio.ffmpeg import ensure_windows_high_res_timer, set_ffmpeg_cap
 from szeckbot.audio.lavalink import LavalinkManager
 from szeckbot.audio.manager import PlayerManager
@@ -48,6 +49,7 @@ from szeckbot.providers import (
     TrackMetadata,
     YtDlpProvider,
 )
+from szeckbot.providers.lastfm import LastFmClient
 from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
@@ -138,6 +140,18 @@ class Szeckbot(commands.AutoShardedBot):
         self.radio_provider = RadioProvider(user_agent=config.user_agent)
         self.lyrics_client = LrclibClient(user_agent=config.user_agent)
         self.sponsorblock_client = SponsorBlockClient(user_agent=config.user_agent)
+        self.disk_cache: DiskAudioCache | None = (
+            DiskAudioCache(
+                config.disk_cache_dir,
+                max_bytes=config.disk_cache_max_mb * 1024 * 1024,
+            )
+            if config.disk_cache_dir is not None
+            else None
+        )
+        self.lastfm_client = LastFmClient(
+            api_key=config.lastfm_api_key,
+            api_secret=config.lastfm_api_secret,
+        )
         self._media_resolver: MediaResolver | None = None
         self.quiz_manager = QuizManager(self)
         self.web_server = WebServerManager(self)
