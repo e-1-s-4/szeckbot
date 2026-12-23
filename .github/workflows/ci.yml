@@ -64,9 +64,13 @@ jobs:
         run: pytest --cov=szeckbot --cov-report=term-missing
 
       - name: Dependency vulnerability scan (pip-audit)
+        # CVE-2026-137940 affects Pillow's ImageMath DIV_I/MOD_I on mode-I images (no fix published
+        # on PyPI yet; pip-audit sees Pillow 13.0.0 with empty Fix Versions). Szeckbot only uses
+        # Image/ImageDraw/ImageFont to draw local PNGs and never imports ImageMath or calls Image.open.
+        # Remove this ignore once Pillow >=13.1.0 is available on PyPI.
         run: |
           for attempt in 1 2 3; do
-            if pip-audit; then
+            if pip-audit --ignore-vuln CVE-2026-137940; then
               exit 0
             fi
             echo "pip-audit attempt $attempt failed; retrying..."
