@@ -89,11 +89,11 @@ class WorkerClient(discord.Client):
                 await player.evaluate_voice_presence(settings)
             return
 
-        vc = guild.voice_client
+        vc = player.get_voice_client() or guild.voice_client
         if (
-            isinstance(vc, discord.VoiceClient)
-            and vc.is_connected()
-            and vc.channel is not None
+            vc is not None
+            and getattr(vc, "is_connected", lambda: False)()
+            and getattr(vc, "channel", None) is not None
             and (before.channel == vc.channel or after.channel == vc.channel)
         ):
             settings = await self._orchestrator.primary.settings_repo.get_settings(guild.id)
@@ -141,21 +141,48 @@ class BotOrchestrator:
             self._worker_tasks.append(task)
 
     async def _run_worker(self, worker: WorkerClient) -> None:
-        worker.status_text = "connecting"
-        try:
-            async with worker:
-                await worker.start(worker._token, reconnect=True)
-        except asyncio.CancelledError:
-            worker.status_text = "stopped"
-            return
-        except discord.LoginFailure:
-            worker.status_text = "failed"
-            worker.failed_reason = "Invalid Discord token"
-            logger.error("Worker #%d failed login: invalid Discord token.", worker.bot_index)
-        except Exception as exc:
-            worker.status_text = "failed"
-            worker.failed_reason = str(exc)[:160]
-            logger.error("Worker #%d crashed: %s", worker.bot_index, exc, exc_info=exc)
+        max_attempts = 5
+        for attempt in range(1, max_attempts + 1):
+            worker.status_text = "connecting"
+            try:
+                async with worker:
+                    await worker.start(worker._token, reconnect=True)
+                return
+            except asyncio.CancelledError:
+                worker.status_text = "stopped"
+                return
+            except discord.LoginFailure:
+                worker.status_text = "failed"
+                worker.failed_reason = "Invalid Discord token"
+                logger.error("Worker #%d failed login: invalid Discord token.", worker.bot_index)
+                return
+            except Exception as exc:
+                worker.failed_reason = str(exc)[:160]
+                if attempt >= max_attempts:
+                    worker.status_text = "failed"
+                    logger.error(
+                        "Worker #%d crashed after %d attempts: %s",
+                        worker.bot_index,
+                        attempt,
+                        exc,
+                        exc_info=exc,
+                    )
+                    return
+                delay = min(60.0, 5.0 * (2 ** (attempt - 1)))
+                worker.status_text = "reconnecting"
+                logger.warning(
+                    "Worker #%d transient crash (attempt %d/%d): %s; retrying in %.0fs",
+                    worker.bot_index,
+                    attempt,
+                    max_attempts,
+                    exc,
+                    delay,
+                )
+                try:
+                    await asyncio.sleep(delay)
+                except asyncio.CancelledError:
+                    worker.status_text = "stopped"
+                    return
 
     async def close_workers(self) -> None:
         for worker in self.workers:

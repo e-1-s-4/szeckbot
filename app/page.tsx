@@ -1,17 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Image from "next/image";
+import Link from "next/link";
 import {
-  Activity,
-  BookOpen,
-  Disc3,
   LogOut,
   Pause,
   Play,
-  Radio,
   SkipForward,
-  Sliders,
-  Terminal,
 } from "lucide-react";
 import { CommandExplorer } from "@/components/dashboard/CommandExplorer";
 import { DeploymentGuide } from "@/components/dashboard/DeploymentGuide";
@@ -42,12 +38,12 @@ import {
 
 type TabId = "player" | "filters" | "overview" | "commands" | "deploy";
 
-const TAB_ITEMS: Array<{ id: TabId; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: "player", icon: Radio },
-  { id: "filters", icon: Sliders },
-  { id: "overview", icon: Activity },
-  { id: "commands", icon: Terminal },
-  { id: "deploy", icon: BookOpen },
+const TAB_ITEMS: Array<{ id: TabId }> = [
+  { id: "player" },
+  { id: "filters" },
+  { id: "overview" },
+  { id: "commands" },
+  { id: "deploy" },
 ];
 
 const getServerLocale = (): UiLocale => "en";
@@ -402,28 +398,31 @@ export default function SzeckbotCompanionPage() {
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-[#F1F5F9]">
-      {/* 3-Zone Top Studio Bar */}
-      <header className="sticky top-0 z-20 border-b border-white/10 bg-[#0B0E14]/92 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 sm:gap-4 px-3 py-2.5 sm:px-6 sm:py-3">
-          {/* Zone 1: Brand */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
-            <div className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-md border border-indigo-500/35 bg-indigo-500/15 shrink-0">
-              <Disc3 className="h-4 w-4 sm:h-5 sm:w-5 text-indigo-400" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight text-slate-100 truncate">
-                Szeckbot
-              </div>
-              <div className="hidden sm:block font-mono text-[11px] text-slate-400">
-                DAVE E2EE · Multi-Bot DSP
-              </div>
-            </div>
-          </div>
+      {/* 3-Zone Top Navigation Bar */}
+      <header className="sticky top-0 z-20 border-b border-white/10 bg-[#0B0E14]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3 sm:px-6">
+          {/* Zone 1: Single-line Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab("player")}
+            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Image
+              src="/images/szeckbot-vinyl-emblem.jpg"
+              alt="Szeckbot"
+              width={28}
+              height={28}
+              referrerPolicy="no-referrer"
+              className="h-7 w-7 rounded object-cover"
+            />
+            <span className="text-base font-semibold tracking-tight text-slate-100 whitespace-nowrap">
+              Szeckbot
+            </span>
+          </button>
 
-          {/* Zone 2: Navigation */}
-          <nav className="hidden md:flex items-center gap-1 overflow-x-auto">
+          {/* Zone 2: Clean Typography Navigation Links */}
+          <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-6">
             {TAB_ITEMS.map((tab) => {
-              const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
                 <button
@@ -431,51 +430,43 @@ export default function SzeckbotCompanionPage() {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex h-10 items-center gap-2 rounded-md px-3 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    active
-                      ? "bg-white/10 text-slate-100"
-                      : "text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]"
+                  className={`relative py-2 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active ? "text-slate-100" : "text-slate-400 hover:text-slate-100"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 text-indigo-400" />
                   {dict.tabs[tab.id]}
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 -bottom-[13px] h-[2px] bg-indigo-400"
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Locale Switcher + Single Primary Auth CTA */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <select
-              aria-label={dict.auth.languageLabel}
-              value={locale}
-              onChange={(e) => handleLocaleChange(resolveUiLocale(e.target.value))}
-              className="h-9 max-w-[98px] sm:max-w-none rounded-md border border-white/10 bg-[#121722] px-1.5 sm:px-2 text-[11px] text-slate-300 focus:border-indigo-400 focus:outline-none cursor-pointer"
-            >
-              {SUPPORTED_UI_LOCALES.map((loc) => (
-                <option key={loc} value={loc}>
-                  {LOCALE_LABELS[loc]}
-                </option>
-              ))}
-            </select>
+          {/* Zone 3: Single Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
             {auth?.authenticated && auth.user ? (
-              <div className="flex items-center gap-2 rounded-md border border-white/10 bg-[#121722] px-2.5 py-1.5">
+              <div className="flex items-center gap-2.5">
                 {auth.user.avatarUrl && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={auth.user.avatarUrl}
                     alt={auth.user.username}
-                    className="h-6 w-6 rounded object-cover"
+                    referrerPolicy="no-referrer"
+                    className="h-7 w-7 rounded object-cover"
                   />
                 )}
-                <span className="max-w-[96px] sm:max-w-[120px] truncate text-xs font-medium text-slate-200">
+                <span className="hidden sm:inline max-w-[120px] truncate text-xs font-medium text-slate-200 whitespace-nowrap">
                   {auth.user.username}
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
                   aria-label={dict.auth.signOut}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:text-slate-100 hover:bg-white/10 cursor-pointer"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/10 text-slate-400 hover:text-slate-100 hover:bg-white/5 transition-colors cursor-pointer"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                 </button>
@@ -485,7 +476,7 @@ export default function SzeckbotCompanionPage() {
                 type="button"
                 disabled={authLoading || !auth?.oauthConfigured}
                 onClick={handleLogin}
-                className="inline-flex h-9 sm:h-10 items-center justify-center rounded-md bg-indigo-500 px-2.5 sm:px-3.5 text-xs font-semibold text-white whitespace-nowrap hover:bg-indigo-400 disabled:opacity-45 transition-colors cursor-pointer"
+                className="inline-flex h-9 items-center justify-center rounded-md bg-indigo-500 px-4 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-indigo-400 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {auth?.oauthConfigured
                   ? dict.auth.signIn
@@ -498,9 +489,11 @@ export default function SzeckbotCompanionPage() {
         </div>
 
         {/* Mobile Tab Strip */}
-        <div className="flex md:hidden border-t border-white/10 overflow-x-auto px-2">
+        <nav
+          aria-label="Mobile navigation"
+          className="flex md:hidden border-t border-white/10 overflow-x-auto px-3 gap-1"
+        >
           {TAB_ITEMS.map((tab) => {
-            const Icon = tab.icon;
             const active = activeTab === tab.id;
             return (
               <button
@@ -508,18 +501,17 @@ export default function SzeckbotCompanionPage() {
                 type="button"
                 aria-current={active ? "page" : undefined}
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
+                className={`border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? "border-indigo-400 text-indigo-200"
+                    ? "border-indigo-400 text-slate-100"
                     : "border-transparent text-slate-400"
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
                 {dict.tabs[tab.id]}
               </button>
             );
           })}
-        </div>
+        </nav>
       </header>
 
       {/* Main Content */}
@@ -619,6 +611,36 @@ export default function SzeckbotCompanionPage() {
           </div>
         </div>
       )}
+
+      {/* Quiet Studio Footer */}
+      <footer className="mt-12 border-t border-white/10">
+        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+            <span className="font-medium text-slate-300">Szeckbot</span>
+            <span aria-hidden="true">·</span>
+            <Link href="/activity" className="hover:text-slate-100 transition-colors">
+              Discord Activity
+            </Link>
+            <span aria-hidden="true">·</span>
+            <span>MIT License</span>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-400">
+            <span>{dict.auth.languageLabel}</span>
+            <select
+              aria-label={dict.auth.languageLabel}
+              value={locale}
+              onChange={(e) => handleLocaleChange(resolveUiLocale(e.target.value))}
+              className="h-8 rounded-md border border-white/10 bg-[#121722] px-2 text-xs text-slate-200 focus:border-indigo-400 focus:outline-none cursor-pointer"
+            >
+              {SUPPORTED_UI_LOCALES.map((loc) => (
+                <option key={loc} value={loc}>
+                  {LOCALE_LABELS[loc]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </footer>
     </div>
   );
 }

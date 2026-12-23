@@ -1,88 +1,124 @@
 "use client";
 
-import React from "react";
-import { Cpu, Lock, TerminalSquare } from "lucide-react";
+import React, { useState } from "react";
+import { Check, Copy } from "lucide-react";
+
+const QUICKSTART_BLOCKS = [
+  {
+    id: "env",
+    title: "Configure environment",
+    code: `git clone https://github.com/e-1-s-4/szeckbot.git
+cd szeckbot
+cp .env.example .env
+# Set DISCORD_TOKEN in .env`,
+  },
+  {
+    id: "python",
+    title: "Run the Python voice engine",
+    code: `pip install -e ".[dev]"
+python -m szeckbot --check
+python -m szeckbot`,
+  },
+  {
+    id: "docker",
+    title: "Run with Docker Compose",
+    code: `# Default bot (FFmpeg + Deno)
+docker compose up -d --build
+
+# Optional Lavalink v4.3 + yt-cipher profile
+docker compose --profile lavalink up -d --build`,
+  },
+] as const;
 
 export function DeploymentGuide() {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopy = async (id: string, code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
+    } catch {
+      // ignore clipboard errors in restricted browsers
+    }
+  };
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h2 className="text-lg font-semibold text-zinc-100 flex items-center gap-2">
-          <Lock className="h-4 w-4 text-emerald-400" />
-          Architecture &amp; Deployment Guide
+    <div className="space-y-6">
+      <div className="space-y-1">
+        <h2 className="text-lg font-semibold tracking-tight text-slate-100">
+          Architecture &amp; Deployment
         </h2>
-        <p className="text-sm text-zinc-400">
-          Run the Python 3.12+ DAVE E2EE voice engine alongside this Next.js companion app.
+        <p className="text-sm text-slate-400">
+          Run the Python 3.12+ DAVE E2EE voice engine alongside this Next.js companion console.
         </p>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-300">
-            <Lock className="h-3.5 w-3.5" />
-            DAVE E2EE Voice Stack
-          </div>
-          <p className="text-xs leading-relaxed text-zinc-400">
-            Built on <code className="font-mono text-zinc-200">discord.py[voice] &gt;= 2.7.1</code>{" "}
-            with <code className="font-mono text-zinc-200">davey</code> and{" "}
-            <code className="font-mono text-zinc-200">PyNaCl</code> for Discord&apos;s mandatory
-            Audio &amp; Video End-to-End Encryption, plus serialized per-guild{" "}
-            <code className="font-mono text-zinc-200">asyncio.Lock</code> transitions.
+      <div className="grid gap-6 md:grid-cols-3 border-t border-white/10 pt-5">
+        <div className="space-y-1.5">
+          <h3 className="text-sm font-semibold text-slate-100">DAVE E2EE voice stack</h3>
+          <p className="text-xs leading-relaxed text-slate-400">
+            Built on <code className="font-mono text-slate-200">discord.py &gt;= 2.7.1</code> with{" "}
+            <code className="font-mono text-slate-200">davey</code> and{" "}
+            <code className="font-mono text-slate-200">PyNaCl</code> for mandatory encrypted voice
+            plus serialized per-guild <code className="font-mono text-slate-200">asyncio.Lock</code>{" "}
+            state transitions.
           </p>
         </div>
 
-        <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
-            <Cpu className="h-3.5 w-3.5" />
-            FFmpeg &amp; Optional Lavalink
-          </div>
-          <p className="text-xs leading-relaxed text-zinc-400">
-            <code className="font-mono text-zinc-200">yt-dlp[default]</code> + Deno power the
-            default FFmpeg pipeline (equal-power dual-deck crossfade &amp; proactive refresh),
-            with an opt-in Lavalink v4.3+ pool supporting draining, guild migration, and session
-            recovery.
+        <div className="space-y-1.5">
+          <h3 className="text-sm font-semibold text-slate-100">FFmpeg &amp; optional Lavalink</h3>
+          <p className="text-xs leading-relaxed text-slate-400">
+            <code className="font-mono text-slate-200">yt-dlp[default]</code> + Deno drive the
+            default FFmpeg pipeline with equal-power dual-deck crossfades, with an opt-in Lavalink
+            v4.3+ pool supporting draining and session recovery.
           </p>
         </div>
 
-        <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
-            <TerminalSquare className="h-3.5 w-3.5" />
-            SQLite v1 Clean Schema
-          </div>
-          <p className="text-xs leading-relaxed text-zinc-400">
-            WAL-mode <code className="font-mono text-zinc-200">aiosqlite</code> stores guild
-            policies, shared playlists with voting, queue snapshots, playback position &amp; filter
-            sessions, player style, sync offsets, and play analytics in one clean schema.
+        <div className="space-y-1.5">
+          <h3 className="text-sm font-semibold text-slate-100">SQLite WAL persistence</h3>
+          <p className="text-xs leading-relaxed text-slate-400">
+            WAL-mode <code className="font-mono text-slate-200">aiosqlite</code> automatically
+            initializes guild policies, shared playlists, queue snapshots, playback positions, and
+            user preferences on first launch.
           </p>
         </div>
       </div>
 
-      <div className="rounded-lg border border-white/10 bg-[#0b0d12] p-4 space-y-3">
-        <div className="text-xs font-medium uppercase tracking-wider text-zinc-400">
-          Quick Start Commands
+      <div className="space-y-4 border-t border-white/10 pt-5">
+        <h3 className="text-sm font-semibold text-slate-100">Quick start</h3>
+        <div className="grid gap-4">
+          {QUICKSTART_BLOCKS.map((block) => (
+            <div
+              key={block.id}
+              className="rounded-lg border border-white/10 bg-[#121722] overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
+                <span className="text-xs font-medium text-slate-300">{block.title}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy(block.id, block.code)}
+                  className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-100 whitespace-nowrap cursor-pointer"
+                >
+                  {copiedId === block.id ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedId === block.id ? "Copied" : "Copy"}
+                </button>
+              </div>
+              <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-slate-300">
+                {block.code}
+              </pre>
+            </div>
+          ))}
         </div>
-        <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-zinc-300">
-{`# 1. Clone and configure secrets in .env (never commit .env)
-git clone https://github.com/e-1-s-4/szeckbot.git
-cd szeckbot
-cp .env.example .env
-# Set DISCORD_TOKEN=<your-bot-token>
-
-# 2. Run the Python music bot (Python 3.12+, FFmpeg, Deno)
-pip install -e ".[dev]"
-python -m szeckbot --check   # Preflight voice, FFmpeg, Deno & SQLite check
-python -m szeckbot           # Start Discord gateway & voice engine
-
-# 3. Docker Compose (default bot only)
-docker compose up -d --build
-
-# 4. Docker Compose with optional Lavalink v4.3 + yt-cipher
-# Set LAVALINK_SERVER_PASSWORD, YT_CIPHER_PASSWORD, SZECKBOT_AUDIO_BACKEND=lavalink
-# (or auto), and SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<password>
-docker compose --profile lavalink up -d --build
-# Note: Compose mounts lavalink/application.docker.yml (remoteCipher enabled).
-# Use lavalink/application.yml for standalone host Lavalink without yt-cipher.`}
-        </pre>
+        <p className="text-xs text-slate-500">
+          Compose mounts <code className="font-mono text-slate-400">lavalink/application.docker.yml</code>{" "}
+          (remoteCipher enabled). Use <code className="font-mono text-slate-400">lavalink/application.yml</code>{" "}
+          for standalone host Lavalink without <code className="font-mono text-slate-400">yt-cipher</code>.
+        </p>
       </div>
     </div>
   );

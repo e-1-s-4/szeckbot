@@ -180,17 +180,31 @@ class GuildQueue:
         repeats = [t for t in pool if t.metadata.webpage_url in recent]
 
         def _spread_artists(items: list[QueuedTrack]) -> list[QueuedTrack]:
+            from collections import Counter
+
             remaining = list(items)
+            artist_counts: Counter[str] = Counter(
+                _normalized_artist_key(item.metadata.artist) for item in remaining
+            )
             ordered: list[QueuedTrack] = []
             while remaining:
                 last_artist = _normalized_artist_key(ordered[-1].metadata.artist) if ordered else ""
-                picked_idx = 0
+                best_idx = 0
+                best_weight = -1
                 for idx, cand in enumerate(remaining):
                     cand_artist = _normalized_artist_key(cand.metadata.artist)
-                    if not last_artist or not cand_artist or cand_artist != last_artist:
-                        picked_idx = idx
-                        break
-                ordered.append(remaining.pop(picked_idx))
+                    differs = not last_artist or not cand_artist or cand_artist != last_artist
+                    if not differs:
+                        continue
+                    weight = artist_counts.get(cand_artist, 0) if cand_artist else 0
+                    if weight > best_weight:
+                        best_weight = weight
+                        best_idx = idx
+                picked = remaining.pop(best_idx)
+                picked_artist = _normalized_artist_key(picked.metadata.artist)
+                if picked_artist:
+                    artist_counts[picked_artist] -= 1
+                ordered.append(picked)
             return ordered
 
         self._items = _spread_artists(fresh) + _spread_artists(repeats)

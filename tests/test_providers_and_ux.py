@@ -235,13 +235,15 @@ def test_lrc_parsing_and_lyrics_embed() -> None:
 async def test_lrclib_client_caching_candidates_and_offset(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 
-    async def fake_fetch_json(session: Any, url: str, **kwargs: Any) -> tuple[int, Any]:
+    async def fake_fetch_bytes(
+        session: Any, url: str, **kwargs: Any
+    ) -> tuple[int, dict[str, str], bytes]:
         nonlocal calls
         calls += 1
         assert kwargs["headers"]["User-Agent"].startswith("Szeckbot/")
         if calls == 1:
-            return 429, None
-        return 200, [
+            return 429, {}, b""
+        payload = [
             {
                 "trackName": "Test Song",
                 "artistName": "Test Artist",
@@ -250,8 +252,9 @@ async def test_lrclib_client_caching_candidates_and_offset(monkeypatch: pytest.M
                 "syncedLyrics": "[00:01.00]Line A\n[00:10.00]Line B",
             }
         ]
+        return 200, {}, json.dumps(payload).encode("utf-8")
 
-    monkeypatch.setattr("szeckbot.providers.lyrics.safe_fetch_json", fake_fetch_json)
+    monkeypatch.setattr("szeckbot.providers.lyrics.safe_fetch_bytes", fake_fetch_bytes)
     client = LrclibClient(user_agent="Szeckbot/2.0.0 (https://github.com/e-1-s-4/szeckbot)")
 
     res1 = await client.get_lyrics(None, query="Test Song")  # type: ignore[arg-type]

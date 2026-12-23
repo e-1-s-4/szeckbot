@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 
 
@@ -14,7 +14,7 @@ class CooldownResult:
 
 
 class UserCooldownLimiter:
-    """Sliding-window rate limiter keyed by (guild_id, user_id, action)."""
+    """Bounded sliding-window rate limiter keyed by (guild_id, user_id, action)."""
 
     def __init__(
         self,
@@ -25,8 +25,8 @@ class UserCooldownLimiter:
     ) -> None:
         self._max_calls = max_calls
         self._window_seconds = window_seconds
-        self._max_buckets = max_buckets
-        self._buckets: dict[tuple[int, int, str], deque[float]] = {}
+        self._max_buckets = max(1, max_buckets)
+        self._buckets: OrderedDict[tuple[int, int, str], deque[float]] = OrderedDict()
 
     def _prune_stale(self, cutoff: float) -> None:
         stale_keys = [
@@ -38,11 +38,19 @@ class UserCooldownLimiter:
     def check(self, guild_id: int, user_id: int, action: str) -> CooldownResult:
         now = time.monotonic()
         cutoff = now - self._window_seconds
-        if len(self._buckets) >= self._max_buckets:
-            self._prune_stale(cutoff)
-
         key = (guild_id, user_id, action)
-        bucket = self._buckets.setdefault(key, deque())
+
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            if len(self._buckets) >= self._max_buckets:
+                self._prune_stale(cutoff)
+            while len(self._buckets) >= self._max_buckets:
+                self._buckets.popitem(last=False)
+            bucket = deque()
+            self._buckets[key] = bucket
+        else:
+            self._buckets.move_to_end(key)
+
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import {
   ArrowDown,
   ArrowUp,
@@ -610,116 +611,137 @@ export function LivePlayerConsole({
 
   if (!auth?.authenticated) {
     return (
-      <div className="space-y-6">
-        <div className="rounded-lg border border-white/10 bg-[#121722] p-6 sm:p-8 flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-          <div className="space-y-2 max-w-2xl">
-            <h2 className="text-xl font-semibold tracking-tight text-slate-100">
-              Live Web Player &amp; Orchestra Control
-            </h2>
-            <p className="text-sm text-slate-300 leading-relaxed">
-              Sign in with your Discord account to control active voice channels in real time,
-              drag-and-drop reorder queues, adjust 10-band FFmpeg DSP filters, manage server
-              playlists, and follow LRCLIB synced lyrics.
-            </p>
-            {!auth?.oauthConfigured ? (
-              <div className="pt-2 space-y-2">
-                <p className="text-xs font-medium text-amber-300">
-                  Live bot API not connected yet. Connect in 3 steps (no demo or mock playback):
+      <div className="space-y-8">
+        <section className="overflow-hidden rounded-xl border border-white/10 bg-[#111620] grid lg:grid-cols-12 items-stretch">
+          <div className="lg:col-span-7 flex flex-col justify-between gap-6 p-6 sm:p-8 lg:p-10">
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-indigo-300">
+                  Companion Console
                 </p>
-                <ol className="space-y-1.5 text-xs text-slate-300 list-decimal list-inside">
-                  <li>
-                    Copy <code className="font-mono text-slate-100">.env.example</code> to{" "}
-                    <code className="font-mono text-slate-100">.env</code> and set{" "}
-                    <code className="font-mono text-slate-100">DISCORD_TOKEN</code>,{" "}
-                    <code className="font-mono text-slate-100">SZECKBOT_API_ENABLED=true</code>,{" "}
-                    <code className="font-mono text-slate-100">DISCORD_CLIENT_ID</code>, and{" "}
-                    <code className="font-mono text-slate-100">DISCORD_CLIENT_SECRET</code>.
-                  </li>
-                  <li>
-                    Run <code className="font-mono text-slate-100">python -m szeckbot --check</code>{" "}
-                    then start the bot process.
-                  </li>
-                  <li>Reload this page and sign in with Discord to control live voice channels.</li>
-                </ol>
+                <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-50 leading-tight">
+                  Precision audio control for your Discord voice channels
+                </h2>
               </div>
-            ) : (
-              <p className="text-xs text-emerald-300 pt-1">
-                Bot API detected and ready. Sign in with Discord to control your active servers.
+              <p className="text-sm text-slate-300 leading-relaxed max-w-xl">
+                Connect your Discord account to manage live playback, reorder queues with
+                drag-and-drop, shape 10-band FFmpeg DSP filters, organize server playlists, and
+                follow synced LRCLIB lyrics.
               </p>
-            )}
-            <div className="flex flex-wrap gap-2 pt-2">
+
+              {!auth?.oauthConfigured ? (
+                <div className="border-t border-white/10 pt-4 space-y-2.5">
+                  <p className="text-xs font-medium text-amber-300">
+                    Bot API not connected. Finish setup to enable live voice control (no demo playback):
+                  </p>
+                  <ol className="space-y-1.5 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
+                    <li>
+                      Copy <code className="font-mono text-slate-100">.env.example</code> to{" "}
+                      <code className="font-mono text-slate-100">.env</code> and set{" "}
+                      <code className="font-mono text-slate-100">DISCORD_TOKEN</code>,{" "}
+                      <code className="font-mono text-slate-100">SZECKBOT_API_ENABLED=true</code>,{" "}
+                      <code className="font-mono text-slate-100">DISCORD_CLIENT_ID</code>, and{" "}
+                      <code className="font-mono text-slate-100">DISCORD_CLIENT_SECRET</code>.
+                    </li>
+                    <li>
+                      Run <code className="font-mono text-slate-100">python -m szeckbot --check</code>{" "}
+                      and start the bot process.
+                    </li>
+                    <li>Reload this console and sign in with Discord.</li>
+                  </ol>
+                </div>
+              ) : (
+                <p className="border-t border-white/10 pt-4 text-xs text-emerald-300">
+                  Bot API reachable. Sign in with Discord to control your shared servers.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 pt-1">
               <button
                 type="button"
-                onClick={onOpenFilterStudio}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+                disabled={!auth?.oauthConfigured}
+                onClick={onLogin}
+                className="inline-flex min-h-[42px] items-center justify-center rounded-md bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
               >
-                <Sliders className="h-3.5 w-3.5 text-indigo-400" />
-                Open Filter Studio
+                Sign in with Discord
               </button>
-              {onOpenCommands && (
-                <button
-                  type="button"
-                  onClick={onOpenCommands}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  <ListMusic className="h-3.5 w-3.5 text-emerald-400" />
-                  Browse Commands
-                </button>
-              )}
-              {onOpenDeployGuide && (
-                <button
-                  type="button"
-                  onClick={onOpenDeployGuide}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
-                >
-                  <Settings className="h-3.5 w-3.5 text-amber-400" />
-                  Setup Guide
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="shrink-0">
-            <button
-              type="button"
-              disabled={!auth?.oauthConfigured}
-              onClick={onLogin}
-              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-md bg-indigo-500 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 transition-colors cursor-pointer"
-            >
-              Sign in with Discord
-            </button>
-          </div>
-        </div>
 
-        <div className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-1.5">
-            <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
-              Multi-Bot Orchestra
+              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                <button
+                  type="button"
+                  onClick={onOpenFilterStudio}
+                  className="inline-flex items-center gap-1.5 hover:text-white transition-colors cursor-pointer"
+                >
+                  <Sliders className="h-3.5 w-3.5 text-indigo-400" />
+                  Filter Studio
+                </button>
+                {onOpenCommands && (
+                  <button
+                    type="button"
+                    onClick={onOpenCommands}
+                    className="inline-flex items-center gap-1.5 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <ListMusic className="h-3.5 w-3.5 text-slate-400" />
+                    Commands
+                  </button>
+                )}
+                {onOpenDeployGuide && (
+                  <button
+                    type="button"
+                    onClick={onOpenDeployGuide}
+                    className="inline-flex items-center gap-1.5 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <Settings className="h-3.5 w-3.5 text-slate-400" />
+                    Setup Guide
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Switch between Primary and Worker bots serving separate voice channels in the same
-              Discord server simultaneously.
+          </div>
+
+          <div className="lg:col-span-5 relative min-h-[240px] lg:min-h-full border-t lg:border-t-0 lg:border-l border-white/10 bg-gradient-to-br from-[#161C2B] via-[#0F131D] to-[#0B0E14]">
+            <Image
+              src="/images/szeckbot-studio-hero.jpg"
+              alt="Szeckbot obsidian audio mastering console"
+              fill
+              priority
+              sizes="(max-width: 1024px) 100vw, 42vw"
+              referrerPolicy="no-referrer"
+              className="object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0E14]/85 via-[#0B0E14]/25 to-transparent" />
+            <div className="absolute bottom-4 left-4 right-4 flex items-center justify-between text-xs text-slate-300">
+              <span className="font-medium text-slate-100">Multi-bot voice engine</span>
+              <span className="font-mono text-[11px] text-slate-400">FFmpeg · Lavalink</span>
+            </div>
+          </div>
+        </section>
+
+        <section className="grid gap-6 border-t border-white/10 pt-6 md:grid-cols-3">
+          <div className="space-y-1.5">
+            <h3 className="text-sm font-medium text-slate-100">Multi-bot orchestra</h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Route primary and worker bots to separate voice channels within the same Discord
+              server without queue collisions.
             </p>
           </div>
-          <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-1.5">
-            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              RBAC Parity
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Permissions mirror Discord exactly: listeners can queue and vote-skip, requesters
-              manage their tracks, and DJs/Admins run full transport &amp; settings.
+          <div className="space-y-1.5 md:border-l md:border-white/10 md:pl-6">
+            <h3 className="text-sm font-medium text-slate-100">Discord permission parity</h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Access rules mirror Discord roles directly: listeners queue and vote-skip, requesters
+              manage their tracks, and DJs or admins control transport and settings.
             </p>
           </div>
-          <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-1.5">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Open Architecture
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Real-time WebSocket updates backed directly by the Python{" "}
-              <code className="font-mono text-slate-200">aiohttp</code> server and SQLite WAL
-              persistence — zero paywalls.
+          <div className="space-y-1.5 md:border-l md:border-white/10 md:pl-6">
+            <h3 className="text-sm font-medium text-slate-100">Direct self-hosted architecture</h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Live WebSocket state synced straight from the Python{" "}
+              <code className="font-mono text-slate-300">aiohttp</code> server and SQLite WAL
+              storage with no third-party paywalls.
             </p>
           </div>
-        </div>
+        </section>
       </div>
     );
   }

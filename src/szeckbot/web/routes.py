@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -71,11 +72,41 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+_MAX_STREAMS_PER_USER = 4
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_trusted_proxy_ip(raw_ip: str | None) -> bool:
+    if not raw_ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(raw_ip.split("%", 1)[0].strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in _TRUSTED_PROXY_NETS)
+
+
 def _client_ip(request: web.Request) -> str:
-    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded[:64]
-    return str(request.remote or "unknown")
+    peer = str(request.remote or "").strip()
+    if _is_trusted_proxy_ip(peer):
+        forwarded_raw = request.headers.get("X-Forwarded-For", "").strip()
+        if forwarded_raw:
+            hops = [h.strip() for h in forwarded_raw.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if not _is_trusted_proxy_ip(hop):
+                    return hop[:64]
+            if hops:
+                return hops[0][:64]
+    return (peer or "unknown")[:64]
 
 
 def _extract_token(request: web.Request) -> tuple[str | None, bool]:
@@ -174,6 +205,25 @@ class ApiRouter:
         self.bot = bot
         self.sessions = sessions
         self.ws_hub = ws_hub
+        self._active_streams: dict[int, int] = {}
+
+    def _allowed_origin(self, origin: str) -> bool:
+        clean = origin.strip().rstrip("/")
+        if not clean:
+            return True
+        allowed = {
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            self.bot.config.public_url.rstrip("/"),
+            *(o.rstrip("/") for o in self.bot.config.cors_origins if o.strip()),
+        }
+        if clean in allowed:
+            return True
+        return bool(
+            self.bot.config.discord_client_id
+            and clean.startswith("https://")
+            and clean.endswith(".discordsays.com")
+        )
 
     def register(self, app: web.Application) -> None:
         app.router.add_get("/api/health", self.health)
@@ -383,6 +433,12 @@ class ApiRouter:
                 content_type="application/json",
             )
         if mutation and not is_bearer:
+            origin = request.headers.get("Origin", "").strip()
+            if origin and not self._allowed_origin(origin):
+                raise web.HTTPForbidden(
+                    text=json.dumps({"error": "Cross-origin mutation denied."}),
+                    content_type="application/json",
+                )
             csrf = request.headers.get("X-CSRF-Token", "").strip()
             if not csrf or not hmac.compare_digest(csrf, sess.csrf_token):
                 raise web.HTTPForbidden(
@@ -506,7 +562,14 @@ class ApiRouter:
                 )
         self.sessions.revoke_token(token)
         resp = web.json_response({"ok": True})
-        resp.del_cookie(SESSION_COOKIE_NAME, path="/")
+        secure_cookie = self.bot.config.public_url.startswith("https://")
+        resp.del_cookie(
+            SESSION_COOKIE_NAME,
+            path="/",
+            secure=secure_cookie,
+            samesite="Lax",
+            httponly=True,
+        )
         return resp
 
     async def auth_me(self, request: web.Request) -> web.Response:
@@ -756,8 +819,16 @@ class ApiRouter:
         if raw_range and re.fullmatch(r"bytes=\d*-\d*", raw_range) and raw_range != "bytes=-":
             upstream_headers["Range"] = raw_range
 
+        active_for_user = self._active_streams.get(sess.user_id, 0)
+        if active_for_user >= _MAX_STREAMS_PER_USER:
+            return web.json_response(
+                {"error": "Too many concurrent listen-along streams for this account."},
+                status=429,
+            )
+
         resp_stream: web.StreamResponse | None = None
         prepared = False
+        self._active_streams[sess.user_id] = active_for_user + 1
         try:
             timeout = aiohttp.ClientTimeout(total=None, connect=10.0, sock_read=20.0)
             for _ in range(4):
@@ -837,6 +908,12 @@ class ApiRouter:
                     {"error": "Upstream audio stream unavailable."}, status=502
                 )
             return resp_stream
+        finally:
+            remaining = self._active_streams.get(sess.user_id, 1) - 1
+            if remaining <= 0:
+                self._active_streams.pop(sess.user_id, None)
+            else:
+                self._active_streams[sess.user_id] = remaining
 
     async def guild_search(self, request: web.Request) -> web.Response:
         sess = self._require_session(request)
@@ -1027,11 +1104,17 @@ class ApiRouter:
 
         try:
             vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
-            player = (
-                self.bot.players.get(gid, bot_index=bidx)
-                if "botIndex" in body or "bot_index" in body
-                else self.bot.players.for_voice(gid, vc_channel.id)
-            )
+            if "botIndex" in body or "bot_index" in body:
+                orchestrator = getattr(self.bot, "orchestrator", None)
+                if orchestrator is not None and orchestrator._is_bot_busy_elsewhere(
+                    gid, bidx, vc_channel.id
+                ):
+                    raise OrchestraBusyError(
+                        "The selected Szeckbot instance is already active in another voice channel."
+                    )
+                player = self.bot.players.get(gid, bot_index=bidx)
+            else:
+                player = self.bot.players.for_voice(gid, vc_channel.id)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 

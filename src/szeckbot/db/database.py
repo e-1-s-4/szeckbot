@@ -81,6 +81,33 @@ class DatabaseManager:
             await cur.fetchone()
         return round((time.perf_counter() - started) * 1000.0, 2)
 
+    async def health_stats(self) -> dict[str, int | str]:
+        """Return lightweight SQLite storage and journal health metrics."""
+        async with self._lock:
+            mode_cur = await self.conn.execute("PRAGMA journal_mode;")
+            mode_row = await mode_cur.fetchone()
+            pages_cur = await self.conn.execute("PRAGMA page_count;")
+            pages_row = await pages_cur.fetchone()
+            size_cur = await self.conn.execute("PRAGMA page_size;")
+            size_row = await size_cur.fetchone()
+            free_cur = await self.conn.execute("PRAGMA freelist_count;")
+            free_row = await free_cur.fetchone()
+            ver_cur = await self.conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations"
+            )
+            ver_row = await ver_cur.fetchone()
+        page_count = int(pages_row[0]) if pages_row else 0
+        page_size = int(size_row[0]) if size_row else 0
+        freelist = int(free_row[0]) if free_row else 0
+        return {
+            "journal_mode": str(mode_row[0]) if mode_row else "unknown",
+            "schema_version": int(ver_row["version"]) if ver_row else 0,
+            "page_count": page_count,
+            "page_size": page_size,
+            "freelist_count": freelist,
+            "size_bytes": page_count * page_size,
+        }
+
     async def migrate(self) -> list[int]:
         """Apply all pending migrations atomically and return applied versions."""
         applied_now: list[int] = []

@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from szeckbot.providers.models import LyricLine, LyricsResult
-from szeckbot.security.ssrf import SSRFError, safe_fetch_json, sanitize_input_text
+from szeckbot.security.ssrf import SSRFError, safe_fetch_bytes, sanitize_input_text
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +132,8 @@ class LrclibClient:
     ) -> list[LyricsResult]:
         clean_title = _clean_search_title(query)
         clean_artist = sanitize_input_text(artist or "", max_length=150)
+        if clean_artist.lower() in {"unknown", "discord attachment", "direct stream"}:
+            clean_artist = ""
         q = f"{clean_artist} {clean_title}".strip() if clean_artist else clean_title
         params = urlencode({"q": q})
         status, data = await self._request_json_with_backoff(
@@ -160,14 +162,14 @@ class LrclibClient:
         delays = (0.5, 1.2)
         for attempt in range(len(delays) + 1):
             try:
-                status, data = await safe_fetch_json(
+                status, resp_headers, body = await safe_fetch_bytes(
                     session,
                     url,
                     headers=headers,
                     timeout_seconds=8.0,
                     allowed_hosts=_LRCLIB_HOSTS,
                 )
-            except (aiohttp.ClientError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
                 logger.debug("LRCLIB transient fetch error (attempt %d): %s", attempt + 1, exc)
                 if attempt < len(delays):
                     await asyncio.sleep(delays[attempt])
@@ -177,8 +179,23 @@ class LrclibClient:
                 logger.debug("LRCLIB SSRF guard rejected request: %s", exc)
                 return 502, None
             if status in {429, 503} and attempt < len(delays):
-                await asyncio.sleep(delays[attempt])
+                wait = delays[attempt]
+                raw_retry = resp_headers.get("Retry-After") or resp_headers.get("retry-after")
+                if raw_retry:
+                    try:
+                        wait = max(0.5, min(5.0, float(raw_retry.strip())))
+                    except ValueError:
+                        wait = delays[attempt]
+                await asyncio.sleep(wait)
                 continue
+            try:
+                data: object = json.loads(body.decode("utf-8")) if body else None
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                logger.debug("LRCLIB JSON decode error (attempt %d): %s", attempt + 1, exc)
+                if status == 200 and attempt < len(delays):
+                    await asyncio.sleep(delays[attempt])
+                    continue
+                return status, None
             return status, data
         return 503, None
 

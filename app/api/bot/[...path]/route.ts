@@ -55,6 +55,8 @@ async function proxyRequest(
     "cookie",
     "authorization",
     "x-csrf-token",
+    "origin",
+    "x-forwarded-host",
     "content-type",
     "accept",
     "range",

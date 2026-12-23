@@ -10,7 +10,12 @@ from dataclasses import dataclass
 import aiohttp
 
 from szeckbot.audio.filters import FILTER_PRESETS
-from szeckbot.security.ssrf import SSRFError, sanitize_input_text, validate_http_url_async
+from szeckbot.security.ssrf import (
+    SSRFError,
+    _verify_response_peer_ip,
+    sanitize_input_text,
+    validate_http_url_async,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +231,7 @@ async def plan_smart_dj(
         async with session.post(
             validated, json=payload, headers=headers, timeout=timeout, allow_redirects=False
         ) as resp:
+            _verify_response_peer_ip(resp)
             if resp.status >= 400:
                 return fallback
             raw = await resp.json(content_type=None)

@@ -200,20 +200,28 @@ export async function GET(req: NextRequest) {
   const authorized = (publicOptIn && isLoopbackHost(req)) || (await isAuthenticatedSession(req));
 
   if (!authorized) {
-    return NextResponse.json({
-      appVersion: "2.0.0",
-      checkedAt: new Date().toISOString(),
-      restricted: true,
-      env: null,
-      heartbeat: {
-        present: heartbeat.present,
-        lastTimestamp: null,
-        ageSeconds: null,
-        healthy: heartbeat.healthy,
+    return NextResponse.json(
+      {
+        appVersion: "2.0.0",
+        checkedAt: new Date().toISOString(),
+        restricted: true,
+        env: null,
+        heartbeat: {
+          present: heartbeat.present,
+          lastTimestamp: null,
+          ageSeconds: null,
+          healthy: heartbeat.healthy,
+        },
+        binaries: [],
+        database: null,
       },
-      binaries: [],
-      database: null,
-    });
+      {
+        headers: {
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      },
+    );
   }
 
   const dbPath = path.resolve(cwd, process.env.SZECKBOT_DB_PATH || "data/szeckbot.db");
@@ -229,23 +237,32 @@ export async function GET(req: NextRequest) {
     inspectSqlite(dbPath),
   ]);
 
-  return NextResponse.json({
-    appVersion: "2.0.0",
-    checkedAt: new Date().toISOString(),
-    restricted: false,
-    env: {
-      discordTokenConfigured: Boolean(process.env.DISCORD_TOKEN?.trim()),
-      devGuildConfigured: Boolean(process.env.SZECKBOT_DEV_GUILD_ID?.trim()),
-      sponsorblockEnabled: (process.env.SZECKBOT_SPONSORBLOCK_ENABLED || "true").toLowerCase() !== "false",
-      logLevel: process.env.SZECKBOT_LOG_LEVEL || "INFO",
-      audioBackend: (() => {
-        const raw = (process.env.SZECKBOT_AUDIO_BACKEND || "ffmpeg").trim().toLowerCase();
-        return raw === "lavalink" || raw === "auto" ? raw : "ffmpeg";
-      })(),
-      lavalinkNodesConfigured: Boolean(process.env.SZECKBOT_LAVALINK_NODES?.trim()),
+  return NextResponse.json(
+    {
+      appVersion: "2.0.0",
+      checkedAt: new Date().toISOString(),
+      restricted: false,
+      env: {
+        discordTokenConfigured: Boolean(process.env.DISCORD_TOKEN?.trim()),
+        devGuildConfigured: Boolean(process.env.SZECKBOT_DEV_GUILD_ID?.trim()),
+        sponsorblockEnabled:
+          (process.env.SZECKBOT_SPONSORBLOCK_ENABLED || "true").toLowerCase() !== "false",
+        logLevel: process.env.SZECKBOT_LOG_LEVEL || "INFO",
+        audioBackend: (() => {
+          const raw = (process.env.SZECKBOT_AUDIO_BACKEND || "ffmpeg").trim().toLowerCase();
+          return raw === "lavalink" || raw === "auto" ? raw : "ffmpeg";
+        })(),
+        lavalinkNodesConfigured: Boolean(process.env.SZECKBOT_LAVALINK_NODES?.trim()),
+      },
+      heartbeat,
+      binaries,
+      database,
     },
-    heartbeat,
-    binaries,
-    database,
-  });
+    {
+      headers: {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    },
+  );
 }
