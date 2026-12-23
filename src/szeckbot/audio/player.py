@@ -147,7 +147,7 @@ def install_audio_player_pacing_patch() -> bool:
             next_time = self._start + self.DELAY * self.loops
             now = time.perf_counter()
             remaining = next_time - now
-            if remaining < -0.06:
+            if remaining < -0.04:
                 # Re-anchor cadence after a stall rather than bursting queued frames in <1ms.
                 self._start = now - self.DELAY * self.loops
                 remaining = 0.0

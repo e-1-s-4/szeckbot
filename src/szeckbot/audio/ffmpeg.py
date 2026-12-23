@@ -63,10 +63,13 @@ _ACTIVE_FFMPEG = 0
 _PCM_CHECK_FRAME_LIMIT = 750
 _PCM_SILENCE_WARN_FRAMES = frozenset({50, 250, 500})
 _PCM_BUFFER_FRAMES = 750  # 15.0s of 20ms 48kHz stereo s16le frames (~2.88 MB)
-_PCM_PREFILL_FRAMES = 50  # 1.0s startup cushion before voice thread starts reading
-_PCM_PREFILL_MAX_WAIT_SECONDS = 2.0  # Wait for slow YouTube TLS handshakes before vc.play()
-_PCM_PREFILL_QUIET_SECONDS = 0.08  # Start once frames arrive and the stream pauses
+_PCM_PREFILL_FRAMES = 75  # 1.5s startup cushion before voice thread starts reading
+_PCM_PREFILL_MAX_WAIT_SECONDS = 2.5  # Wait for slow YouTube TLS handshakes before vc.play()
+_PCM_PREFILL_QUIET_SECONDS = 0.22  # Bridge normal TLS burst gaps before starting playback
 _PCM_UNDERRUN_LIMIT = 250  # Max 5.0s of consecutive silence padding on network stall
+_PCM_REBUFFER_TRIGGER = 3  # Enter re-buffer hysteresis after 60ms empty stall
+_PCM_REBUFFER_TARGET = 15  # Accumulate 300ms cushion before resuming after a stall
+_PCM_REBUFFER_MAX_FRAMES = 20  # Never hold silence more than 400ms waiting to refill
 
 
 _SILENCE_FRAME = b"\x00" * discord.opus.Encoder.FRAME_SIZE
@@ -92,7 +95,7 @@ def _get_aresample_spec() -> str:
                     check=False,
                 )
                 if res.returncode == 0 and "soxr" in (res.stdout or "").lower():
-                    spec = "aresample=48000:async=1:first_pts=0:resampler=soxr:precision=28:cheby=1"
+                    spec = "aresample=48000:async=1:first_pts=0:resampler=soxr:precision=20"
         _ARESAMPLE_SPEC_CACHE = spec
         return spec
 
@@ -270,7 +273,7 @@ def build_ffmpeg_options(
     if stream_url.startswith(("http://", "https://")):
         before_parts.append(
             "-protocol_whitelist http,https,tcp,tls,crypto "
-            "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
+            "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 2 "
             "-reconnect_on_network_error 1 -reconnect_on_http_error 408,429,500,502,503,504 "
             "-rw_timeout 5000000 "
             "-probesize 65536 -analyzeduration 300000 -fflags +discardcorrupt"
@@ -338,6 +341,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         self._pcm_prefilled = False
         self._consecutive_underruns = 0
         self._underrun_count = 0
+        self._rebuffering = False
+        self._rebuffer_waited = 0
         self._last_rms = 0.0
         self._last_peak = 0.0
         self._last_real_frame: bytes | None = None
@@ -501,6 +506,25 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
         if not self._pcm_prefilled and self._pcm_frames_read == 0:
             self._wait_initial_prefill()
 
+        if getattr(self, "_rebuffering", False):
+            reader = self._pcm_reader_thread
+            rebuffer_waited = int(getattr(self, "_rebuffer_waited", 0))
+            if (
+                reader is None
+                or not reader.is_alive()
+                or self._pcm_queue.qsize() >= _PCM_REBUFFER_TARGET
+                or rebuffer_waited >= _PCM_REBUFFER_MAX_FRAMES
+                or self._consecutive_underruns >= _PCM_UNDERRUN_LIMIT
+            ):
+                self._rebuffering = False
+                self._rebuffer_waited = 0
+            else:
+                self._rebuffer_waited = rebuffer_waited + 1
+                self._consecutive_underruns += 1
+                self._underrun_count = getattr(self, "_underrun_count", 0) + 1
+                self._had_recent_underrun = True
+                return _SILENCE_FRAME
+
         try:
             frame = self._pcm_queue.get_nowait()
         except queue.Empty:
@@ -510,6 +534,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 self._pcm_eof = True
                 return b""
             self._consecutive_underruns = 0
+            self._rebuffering = False
+            self._rebuffer_waited = 0
             self._last_real_frame = frame
             if getattr(self, "_had_recent_underrun", False):
                 self._had_recent_underrun = False
@@ -528,6 +554,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                     self._pcm_eof = True
                     return b""
                 self._consecutive_underruns = 0
+                self._rebuffering = False
+                self._rebuffer_waited = 0
                 self._last_real_frame = frame
                 if getattr(self, "_had_recent_underrun", False):
                     self._had_recent_underrun = False
@@ -537,6 +565,9 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 self._consecutive_underruns += 1
                 self._underrun_count = getattr(self, "_underrun_count", 0) + 1
                 self._had_recent_underrun = True
+                if self._consecutive_underruns >= _PCM_REBUFFER_TRIGGER:
+                    self._rebuffering = True
+                    self._rebuffer_waited = 0
                 if self._consecutive_underruns in {5, 50}:
                     logger.debug(
                         "FFmpeg PCM buffer underrun; injecting silence frame (%d/%d)",
@@ -558,6 +589,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 self._pcm_eof = True
                 return b""
             self._consecutive_underruns = 0
+            self._rebuffering = False
+            self._rebuffer_waited = 0
             self._last_real_frame = frame
             if getattr(self, "_had_recent_underrun", False):
                 self._had_recent_underrun = False

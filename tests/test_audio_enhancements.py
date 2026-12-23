@@ -356,3 +356,91 @@ async def test_web_api_queue_jump_endpoint(bot_config: BotConfig) -> None:
     finally:
         await client.close()
         await bot.close()
+
+
+def test_ffmpeg_rebuffer_hysteresis_and_max_wait_cap() -> None:
+    from szeckbot.audio.ffmpeg import (
+        _PCM_REBUFFER_MAX_FRAMES,
+        _PCM_REBUFFER_TARGET,
+        _PCM_REBUFFER_TRIGGER,
+        build_ffmpeg_options,
+    )
+
+    opts = build_ffmpeg_options("https://cdn.example.com/audio.webm")
+    assert "-reconnect_delay_max 2" in opts["before_options"]
+    assert "precision=28" not in _get_aresample_spec()
+
+    src = object.__new__(ManagedFFmpegAudio)
+    src._pcm_queue = queue.Queue(maxsize=64)
+    src._pcm_stop = threading.Event()
+    src._pcm_prefilled = True
+    src._pcm_eof = False
+    src._pcm_check_done = True
+    src._pcm_frames_read = 20
+    src._pcm_peak_seen = 12000
+    src._consecutive_underruns = 0
+    src._underrun_count = 0
+    src._rebuffering = False
+    src._rebuffer_waited = 0
+    src._last_rms = 0.0
+    src._last_peak = 0.0
+    src._last_real_frame = None
+    src._had_recent_underrun = False
+    src._stderr_buffer = SimpleNamespace(summary=lambda: "")
+    src._slot_held = False
+    src._process = SimpleNamespace(
+        poll=lambda: None, terminate=lambda: None, wait=lambda timeout=1.0: 0
+    )
+    src._stdout = None
+
+    class _AliveThread:
+        def is_alive(self) -> bool:
+            return True
+
+    src._pcm_reader_thread = _AliveThread()  # type: ignore[assignment]
+    sample = b"\x00\x20" * (discord.opus.Encoder.FRAME_SIZE // 2)
+
+    # 3 consecutive empty reads enter re-buffer hysteresis mode.
+    for _ in range(_PCM_REBUFFER_TRIGGER):
+        assert src._read_buffered_frame() == _SILENCE_FRAME
+    assert src._rebuffering is True
+
+    # A single trickled frame stays buffered (silence) instead of chopping back and forth.
+    src._pcm_queue.put(sample)
+    assert src._read_buffered_frame() == _SILENCE_FRAME
+    assert src._rebuffering is True
+
+    # Once cushion hits _PCM_REBUFFER_TARGET, playback resumes immediately with clickless ramp-in.
+    for _ in range(_PCM_REBUFFER_TARGET - 1):
+        src._pcm_queue.put(sample)
+    resumed = src._read_buffered_frame()
+    assert resumed != _SILENCE_FRAME
+    assert resumed != sample
+    assert resumed[96 * 2 :] == sample[96 * 2 :]
+    assert src._rebuffering is False
+    assert src._consecutive_underruns == 0
+
+    # Max wait cap forces resumption even when only a single frame is available.
+    src._rebuffering = True
+    src._rebuffer_waited = _PCM_REBUFFER_MAX_FRAMES
+    src._had_recent_underrun = True
+    while not src._pcm_queue.empty():
+        src._pcm_queue.get_nowait()
+    src._pcm_queue.put(sample)
+    capped_resume = src._read_buffered_frame()
+    assert capped_resume != _SILENCE_FRAME
+    assert src._rebuffering is False
+
+    src._pcm_stop.set()
+    src._pcm_reader_thread = None
+
+
+def test_lavalink_configs_use_expanded_frame_buffer() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "lavalink"
+    for name in ("application.yml", "application.docker.yml"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert "nonAllocatingFrameBuffer: false" in text
+        assert "bufferDurationMs: 800" in text
+        assert "frameBufferDurationMs: 10000" in text
