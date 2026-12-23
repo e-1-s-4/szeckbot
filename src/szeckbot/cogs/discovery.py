@@ -542,6 +542,19 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        if (
+            settings.dj_only_queue
+            and isinstance(interaction.user, discord.Member)
+            and not is_dj_or_admin(interaction.user, settings)
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "DJ Mode Active",
+                    translate("dj_required", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer()
         seeds = await self.bot.history_repo.get_discovery_seeds(
             guild_id=interaction.guild.id, user_id=interaction.user.id, limit=3

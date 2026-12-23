@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,28 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _AUTOCOMPLETE_TTL_SECONDS = 20.0
+_HISTORY_TOKEN_RE = re.compile(r"^#?([1-9]\d{0,9})$")
+
+
+def _parse_history_id_query(query: str) -> list[int]:
+    """Parse explicit history replay queries like '#45', '#45 #16', or '45 16 15'."""
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+    tokens = [t for t in re.split(r"[\s,]+", cleaned) if t]
+    if not tokens or len(tokens) > 25:
+        return []
+    has_hash = any(t.startswith("#") for t in tokens)
+    if len(tokens) == 1 and not has_hash:
+        # Avoid hijacking song title searches like "1999" or "22" without a '#' prefix.
+        return []
+    ids: list[int] = []
+    for tok in tokens:
+        match = _HISTORY_TOKEN_RE.match(tok)
+        if match is None:
+            return []
+        ids.append(int(match.group(1)))
+    return ids
 
 
 class PlaybackCog(commands.Cog):
@@ -223,24 +246,64 @@ class PlaybackCog(commands.Cog):
             )
             tracks_meta.append(meta)
         elif query:
-            remaining_slots = 100 if is_dj else max(1, settings.max_queue_size - len(player.queue))
-            if not is_dj and settings.max_user_queue_items > 0:
-                remaining_slots = min(
-                    remaining_slots, max(1, settings.max_user_queue_items - user_queued)
-                )
-            resolved = await self.bot.media_resolver.resolve_query(
-                query,
-                max_playlist_items=min(100, remaining_slots),
-                guild_id=guild.id,
-                enabled_sources_csv=settings.enabled_sources,
-                disabled_sources_csv=settings.disabled_sources,
-            )
-            if isinstance(resolved, PlaylistResolution):
-                playlist_title = resolved.title
-                truncated = resolved.truncated
-                tracks_meta.extend(resolved.tracks)
+            history_ids = _parse_history_id_query(query)
+            if history_ids and callable(getattr(self.bot.history_repo, "get_by_ids", None)):
+                hist_records = await self.bot.history_repo.get_by_ids(guild.id, history_ids)
+                if not hist_records:
+                    return error_embed(
+                        "History Track Not Found",
+                        f"No saved history entries matched: {', '.join(f'#{i}' for i in history_ids)}.",
+                    ), False
+                registry = getattr(self.bot, "provider_registry", None)
+                allowed_records = []
+                for rec in hist_records:
+                    if registry is not None and not registry.is_source_allowed(
+                        rec.provider,
+                        enabled_sources_csv=settings.enabled_sources,
+                        disabled_sources_csv=settings.disabled_sources,
+                    ):
+                        continue
+                    allowed_records.append(rec)
+                if not allowed_records:
+                    return error_embed(
+                        "Source Disabled",
+                        "None of the selected history tracks come from an enabled source.",
+                    ), False
+                for rec in allowed_records:
+                    tracks_meta.append(
+                        TrackMetadata(
+                            track_id=rec.track_key or rec.url,
+                            title=rec.title,
+                            artist=rec.artist,
+                            webpage_url=rec.url,
+                            provider=rec.provider,
+                            duration=rec.duration,
+                            needs_stream_refresh=True,
+                        )
+                    )
+                if len(tracks_meta) > 1:
+                    playlist_title = f"History Replay ({len(tracks_meta)} tracks)"
             else:
-                tracks_meta.append(resolved)
+                remaining_slots = (
+                    100 if is_dj else max(1, settings.max_queue_size - len(player.queue))
+                )
+                if not is_dj and settings.max_user_queue_items > 0:
+                    remaining_slots = min(
+                        remaining_slots, max(1, settings.max_user_queue_items - user_queued)
+                    )
+                resolved = await self.bot.media_resolver.resolve_query(
+                    query,
+                    max_playlist_items=min(100, remaining_slots),
+                    guild_id=guild.id,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                )
+                if isinstance(resolved, PlaylistResolution):
+                    playlist_title = resolved.title
+                    truncated = resolved.truncated
+                    tracks_meta.extend(resolved.tracks)
+                else:
+                    tracks_meta.append(resolved)
         else:
             return error_embed(
                 "Missing Input", "Provide a song name, URL, or audio attachment."

@@ -153,6 +153,8 @@ async def _serialize_base_guild_state(
         "state": player.state.value,
         "audioBackend": getattr(bot.config, "audio_backend", "ffmpeg"),
         "activeBackend": getattr(player, "active_backend", "ffmpeg"),
+        "opusPassthrough": bool(getattr(player, "opus_passthrough_active", False)),
+        "sessionTracksPlayed": int(getattr(player, "session_tracks_played", 0)),
         "volume": player.volume,
         "loopMode": player.loop_mode.value,
         "autoplay": player.autoplay,

@@ -830,14 +830,16 @@ class HistoryRepository:
         artist: str,
         duration: int | None,
         provider: str,
-    ) -> None:
+        status: str = "played",
+    ) -> int:
+        safe_status = status if status in {"played", "skipped"} else "played"
         async with self._db.lock:
-            await self._db.conn.execute(
+            cur = await self._db.conn.execute(
                 """
                 INSERT INTO play_history (
-                    guild_id, user_id, track_key, title, url, artist, duration, provider
+                    guild_id, user_id, track_key, title, url, artist, duration, provider, status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     guild_id,
@@ -848,9 +850,108 @@ class HistoryRepository:
                     _clip(artist, MAX_TEXT_LEN) or "Unknown",
                     duration,
                     _clip(provider, 64) or "youtube",
+                    safe_status,
                 ),
             )
             await self._db.conn.commit()
+            return int(cur.lastrowid or 0)
+
+    async def mark_status(self, history_id: int, status: str) -> None:
+        if history_id <= 0 or status not in {"played", "skipped"}:
+            return
+        async with self._db.lock:
+            await self._db.conn.execute(
+                "UPDATE play_history SET status = ? WHERE id = ?",
+                (status, history_id),
+            )
+            await self._db.conn.commit()
+
+    async def get_guild_history_page(
+        self, guild_id: int, *, page: int = 1, page_size: int = 15
+    ) -> tuple[list[HistoryRecord], int]:
+        safe_size = max(1, min(50, page_size))
+        safe_page = max(1, page)
+        offset = (safe_page - 1) * safe_size
+        async with self._db.lock:
+            cnt_cur = await self._db.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM play_history WHERE guild_id = ?",
+                (guild_id,),
+            )
+            cnt_row = await cnt_cur.fetchone()
+            total = int(cnt_row["cnt"]) if cnt_row else 0
+            cur = await self._db.conn.execute(
+                """
+                SELECT * FROM play_history
+                WHERE guild_id = ?
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (guild_id, safe_size, offset),
+            )
+            rows = await cur.fetchall()
+            return [_row_to_history(r) for r in rows], total
+
+    async def get_user_history_page(
+        self,
+        user_id: int,
+        *,
+        guild_id: int | None = None,
+        page: int = 1,
+        page_size: int = 15,
+    ) -> tuple[list[HistoryRecord], int]:
+        safe_size = max(1, min(50, page_size))
+        safe_page = max(1, page)
+        offset = (safe_page - 1) * safe_size
+        async with self._db.lock:
+            if guild_id is not None:
+                cnt_cur = await self._db.conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM play_history WHERE user_id = ? AND guild_id = ?",
+                    (user_id, guild_id),
+                )
+                cnt_row = await cnt_cur.fetchone()
+                total = int(cnt_row["cnt"]) if cnt_row else 0
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT * FROM play_history
+                    WHERE user_id = ? AND guild_id = ?
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (user_id, guild_id, safe_size, offset),
+                )
+            else:
+                cnt_cur = await self._db.conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM play_history WHERE user_id = ?",
+                    (user_id,),
+                )
+                cnt_row = await cnt_cur.fetchone()
+                total = int(cnt_row["cnt"]) if cnt_row else 0
+                cur = await self._db.conn.execute(
+                    """
+                    SELECT * FROM play_history
+                    WHERE user_id = ?
+                    ORDER BY id DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (user_id, safe_size, offset),
+                )
+            rows = await cur.fetchall()
+            return [_row_to_history(r) for r in rows], total
+
+    async def get_by_ids(self, guild_id: int, history_ids: list[int]) -> list[HistoryRecord]:
+        clean_ids = [int(i) for i in history_ids if isinstance(i, int) and i > 0][:25]
+        if not clean_ids:
+            return []
+        placeholders = ",".join("?" for _ in clean_ids)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                f"SELECT * FROM play_history WHERE guild_id = ? AND id IN ({placeholders})",  # noqa: S608
+                (guild_id, *clean_ids),
+            )
+            rows = await cur.fetchall()
+            by_id = {int(r["id"]): _row_to_history(r) for r in rows}
+            # Preserve the exact order requested by the user (e.g. /play 45 16 15)
+            return [by_id[i] for i in clean_ids if i in by_id]
 
     async def get_guild_history(self, guild_id: int, *, limit: int = 25) -> list[HistoryRecord]:
         async with self._db.lock:
@@ -1784,6 +1885,13 @@ def _row_to_favorite(row: Any) -> FavoriteRecord:
 
 
 def _row_to_history(row: Any) -> HistoryRecord:
+    raw_status = "played"
+    try:
+        val = row["status"]
+        if val in {"played", "skipped"}:
+            raw_status = str(val)
+    except (KeyError, IndexError):
+        raw_status = "played"
     return HistoryRecord(
         id=int(row["id"]),
         guild_id=int(row["guild_id"]),
@@ -1795,6 +1903,7 @@ def _row_to_history(row: Any) -> HistoryRecord:
         duration=int(row["duration"]) if row["duration"] is not None else None,
         provider=str(row["provider"]),
         played_at=str(row["played_at"]),
+        status=raw_status,
     )
 
 

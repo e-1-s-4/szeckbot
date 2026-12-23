@@ -1003,6 +1003,36 @@ class HistoryCog(commands.Cog):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
 
+    @staticmethod
+    def _build_history_embed(
+        *,
+        records: list[Any],
+        total: int,
+        page: int,
+        page_size: int,
+        selected: str,
+        user: discord.abc.User,
+        guild: discord.Guild,
+    ) -> discord.Embed:
+        lines = []
+        for r in records:
+            dur = format_compact_duration(r.duration)
+            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            link = f"[{safe_t}]({r.url})" if r.url.startswith("http") else safe_t
+            status_tag = " *(skipped)*" if getattr(r, "status", "played") == "skipped" else ""
+            lines.append(f"`#{r.id}` **{link}** · {r.artist} · `{dur}`{status_tag}")
+        title = "Your Recent Plays" if selected == "me" else "Server Playback History"
+        embed = info_embed(title, "\n".join(lines))
+        if selected == "me":
+            embed.set_thumbnail(url=user.display_avatar.url)
+        elif guild.icon:
+            embed.set_thumbnail(url=guild.icon.url)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        embed.set_footer(
+            text=f"Page {page}/{total_pages} · {total} recorded · Replay with /play #45 or /play 45 16 15"
+        )
+        return embed
+
     @app_commands.command(
         name="history", description="Show recently played tracks in this server or your history"
     )
@@ -1012,45 +1042,69 @@ class HistoryCog(commands.Cog):
             app_commands.Choice(name="My Plays", value="me"),
         ]
     )
+    @app_commands.describe(
+        scope="Show history for this server or just your plays",
+        page="Page number (15 entries per page)",
+    )
     async def history_cmd(
         self,
         interaction: discord.Interaction,
         scope: app_commands.Choice[str] | None = None,
+        page: app_commands.Range[int, 1, 200] = 1,
     ) -> None:
         if interaction.guild is None:
             return
         selected = scope.value if scope else "server"
-        records = (
-            await self.bot.history_repo.get_user_history(
-                interaction.user.id, guild_id=interaction.guild.id, limit=15
+        page_size = 15
+        get_user_page = getattr(self.bot.history_repo, "get_user_history_page", None)
+        get_guild_page = getattr(self.bot.history_repo, "get_guild_history_page", None)
+        if selected == "me" and callable(get_user_page):
+            records, total = await get_user_page(
+                interaction.user.id,
+                guild_id=interaction.guild.id,
+                page=page,
+                page_size=page_size,
             )
-            if selected == "me"
-            else await self.bot.history_repo.get_guild_history(interaction.guild.id, limit=15)
-        )
+        elif selected != "me" and callable(get_guild_page):
+            records, total = await get_guild_page(
+                interaction.guild.id, page=page, page_size=page_size
+            )
+        else:
+            records = (
+                await self.bot.history_repo.get_user_history(
+                    interaction.user.id, guild_id=interaction.guild.id, limit=page_size
+                )
+                if selected == "me"
+                else await self.bot.history_repo.get_guild_history(
+                    interaction.guild.id, limit=page_size
+                )
+            )
+            total = len(records)
         if not records:
             await interaction.response.send_message(
                 embed=info_embed("Playback History", "No recently played tracks recorded yet."),
                 ephemeral=True,
             )
             return
-        lines = []
-        for idx, r in enumerate(records, start=1):
-            dur = format_compact_duration(r.duration)
-            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
-            link = f"[{safe_t}]({r.url})" if r.url.startswith("http") else safe_t
-            lines.append(f"`{idx:02d}` **{link}** · {r.artist} · `{dur}`")
-        title = "Your Recent Plays" if selected == "me" else "Server Playback History"
-        embed = info_embed(title, "\n".join(lines))
-        if selected == "me":
-            embed.set_thumbnail(url=interaction.user.display_avatar.url)
-        elif interaction.guild.icon:
-            embed.set_thumbnail(url=interaction.guild.icon.url)
-        embed.set_footer(text="Select a track below to re-queue instantly")
+        embed = self._build_history_embed(
+            records=records,
+            total=total,
+            page=page,
+            page_size=page_size,
+            selected=selected,
+            user=interaction.user,
+            guild=interaction.guild,
+        )
         view = HistoryReplayView(
             self.bot,
             records=records,
             guild_id=interaction.guild.id,
             channel_id=interaction.channel_id or 0,
+            scope=selected,
+            page=page,
+            total=total,
+            page_size=page_size,
+            user_id=interaction.user.id,
         )
         await interaction.response.send_message(embed=embed, view=view)
 
@@ -1059,11 +1113,11 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
     def __init__(self, records: list[Any]) -> None:
         options = [
             discord.SelectOption(
-                label=f"{idx}. {r.title}"[:100],
+                label=f"#{r.id} · {r.title}"[:100],
                 description=f"{r.artist} · {format_compact_duration(r.duration)}"[:100],
-                value=str(idx - 1),
+                value=str(idx),
             )
-            for idx, r in enumerate(records[:15], start=1)
+            for idx, r in enumerate(records[:15])
         ]
         super().__init__(
             placeholder="Quick re-queue from history...",
@@ -1086,8 +1140,87 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             or not isinstance(interaction.user, discord.Member)
         ):
             return
-        await interaction.response.defer()
+        settings = await self.view.bot.settings_repo.get_settings(self.view.guild_id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate("channel_not_allowed", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "DJ Mode Active",
+                    translate("dj_required", locale=settings.locale),
+                ),
+                ephemeral=True,
+            )
+            return
+        registry = getattr(self.view.bot, "provider_registry", None)
+        if registry is not None and not registry.is_source_allowed(
+            rec.provider,
+            enabled_sources_csv=settings.enabled_sources,
+            disabled_sources_csv=settings.disabled_sources,
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Source Disabled",
+                    f"The `{rec.provider}` source is disabled in this server.",
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(f"{rec.title} {rec.artist}", settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Blocked Content", str(exc)),
+                ephemeral=True,
+            )
+            return
+        if (
+            not is_dj
+            and settings.max_track_duration > 0
+            and rec.duration
+            and rec.duration > settings.max_track_duration
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Track Too Long",
+                    f"**{rec.title}** exceeds this server's max track duration limit.",
+                ),
+                ephemeral=True,
+            )
+            return
         player = self.view.bot.players.for_voice(self.view.guild_id, vc.id)
+        if not is_dj and len(player.queue) >= settings.max_queue_size:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Queue Full",
+                    f"Queue has reached the server limit of **{settings.max_queue_size}** tracks.",
+                ),
+                ephemeral=True,
+            )
+            return
+        if (
+            not is_dj
+            and settings.max_user_queue_items > 0
+            and player.queue.count_for_requester(interaction.user.id)
+            >= settings.max_user_queue_items
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Queue Limit Reached",
+                    f"You already have the maximum of **{settings.max_user_queue_items}** queued tracks.",
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer()
         meta = TrackMetadata(
             track_id=rec.track_key or rec.url,
             title=rec.title,
@@ -1125,7 +1258,7 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
 
 
 class HistoryReplayView(discord.ui.View):
-    """Quick re-queue dropdown for /history entries."""
+    """Paginated quick re-queue dropdown for /history entries."""
 
     def __init__(
         self,
@@ -1134,13 +1267,90 @@ class HistoryReplayView(discord.ui.View):
         records: list[Any],
         guild_id: int,
         channel_id: int,
+        scope: str = "server",
+        page: int = 1,
+        total: int | None = None,
+        page_size: int = 15,
+        user_id: int = 0,
     ) -> None:
         super().__init__(timeout=120)
         self.bot = bot
         self.records = records
         self.guild_id = guild_id
         self.channel_id = channel_id
-        self.add_item(_HistoryReplaySelect(records))
+        self.scope = scope
+        self.page = max(1, page)
+        self.page_size = max(1, page_size)
+        self.total = total if total is not None else len(records)
+        self.user_id = user_id
+        self._rebuild()
+
+    @property
+    def _total_pages(self) -> int:
+        return max(1, (self.total + self.page_size - 1) // self.page_size)
+
+    def _rebuild(self) -> None:
+        self.clear_items()
+        if self.records:
+            self.add_item(_HistoryReplaySelect(self.records))
+        if self._total_pages > 1:
+            prev_btn: discord.ui.Button[HistoryReplayView] = discord.ui.Button(
+                label="Prev",
+                style=discord.ButtonStyle.secondary,
+                disabled=self.page <= 1,
+                row=1,
+            )
+            next_btn: discord.ui.Button[HistoryReplayView] = discord.ui.Button(
+                label="Next",
+                style=discord.ButtonStyle.secondary,
+                disabled=self.page >= self._total_pages,
+                row=1,
+            )
+
+            async def _on_prev(interaction: discord.Interaction) -> None:
+                await self._change_page(interaction, self.page - 1)
+
+            async def _on_next(interaction: discord.Interaction) -> None:
+                await self._change_page(interaction, self.page + 1)
+
+            prev_btn.callback = _on_prev  # type: ignore[method-assign]
+            next_btn.callback = _on_next  # type: ignore[method-assign]
+            self.add_item(prev_btn)
+            self.add_item(next_btn)
+
+    async def _change_page(self, interaction: discord.Interaction, target_page: int) -> None:
+        if interaction.guild is None:
+            return
+        safe_page = max(1, min(self._total_pages, target_page))
+        get_user_page = getattr(self.bot.history_repo, "get_user_history_page", None)
+        get_guild_page = getattr(self.bot.history_repo, "get_guild_history_page", None)
+        if self.scope == "me" and callable(get_user_page):
+            records, total = await get_user_page(
+                self.user_id or interaction.user.id,
+                guild_id=self.guild_id,
+                page=safe_page,
+                page_size=self.page_size,
+            )
+        elif callable(get_guild_page):
+            records, total = await get_guild_page(
+                self.guild_id, page=safe_page, page_size=self.page_size
+            )
+        else:
+            return
+        self.records = records
+        self.total = total
+        self.page = safe_page
+        self._rebuild()
+        embed = HistoryCog._build_history_embed(
+            records=records,
+            total=total,
+            page=safe_page,
+            page_size=self.page_size,
+            selected=self.scope,
+            user=interaction.user,
+            guild=interaction.guild,
+        )
+        await interaction.response.edit_message(embed=embed, view=self)
 
 
 async def setup(bot: Szeckbot) -> None:

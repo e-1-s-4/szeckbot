@@ -112,6 +112,7 @@ class HistoryRecord:
     duration: int | None
     provider: str
     played_at: str
+    status: str = "played"
 
 
 @dataclass(frozen=True, slots=True)

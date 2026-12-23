@@ -226,14 +226,9 @@ class NowPlayingView(discord.ui.View):
             )
             return
 
-        is_fav = False
-        if player.current:
-            is_fav = await self.bot.favorites_repo.is_favorite(
-                member.id, player.current.metadata.webpage_url
-            )
-        self.sync_for_player(player, settings, is_favorited=is_fav)
+        self.sync_for_player(player, settings, is_favorited=False)
         await interaction.response.edit_message(
-            embed=build_now_playing_embed(player, settings, is_favorited=is_fav),
+            embed=build_now_playing_embed(player, settings, is_favorited=False),
             view=self,
         )
 
@@ -552,15 +547,6 @@ class NowPlayingView(discord.ui.View):
         added = await self.bot.favorites_repo.add_favorite(interaction.user.id, track_in)
         if not added:
             await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
-        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
-        self.sync_for_player(player, settings, is_favorited=added)
-        if interaction.message is not None:
-            with contextlib.suppress(discord.HTTPException, discord.Forbidden):
-                await interaction.response.edit_message(
-                    embed=build_now_playing_embed(player, settings, is_favorited=added),
-                    view=self,
-                )
-                return
         if added:
             await interaction.response.send_message(
                 embed=success_embed(
@@ -913,14 +899,10 @@ class SearchSelectView(discord.ui.View):
         existing_user_count = player.queue.count_for_requester(interaction.user.id)
         registry = getattr(self.bot, "provider_registry", None)
         for meta in chosen:
-            if (
-                not is_dj
-                and registry is not None
-                and not registry.is_source_allowed(
-                    meta.provider,
-                    enabled_sources_csv=settings.enabled_sources,
-                    disabled_sources_csv=settings.disabled_sources,
-                )
+            if registry is not None and not registry.is_source_allowed(
+                meta.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
             ):
                 skipped_reason.append(f"{meta.title} (source disabled)")
                 continue
@@ -1223,7 +1205,7 @@ class HelpView(discord.ui.View):
             "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists\n"
             "`/playlist share|join|save-queue|import` — Collaborative share codes & imports\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
-            "`/history [scope]` — Recently played tracks in the guild or your history\n"
+            "`/history [scope] [page]` — Paginated history with persistent `#ID` replay (`/play #45` or `/play 45 16 15`)\n"
             "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio\n"
             "`/radio <station>` — Live SomaFM & internet radio stations\n"
             "`/dj <prompt>` — Natural-language Smart DJ playlist builder\n"

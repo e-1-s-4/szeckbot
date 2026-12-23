@@ -287,10 +287,10 @@ def main() -> int:
     if unused_env:
         print(f"  (Info) .env.example keys used externally (e.g. Docker Compose): {unused_env}")
 
-    # 4. Python i18n locale parity
+    # 4. Python i18n locale key & placeholder parity
     i18n_src = (REPO_ROOT / "src" / "szeckbot" / "i18n" / "__init__.py").read_text(encoding="utf-8")
     i18n_tree = ast.parse(i18n_src)
-    locale_keys: dict[str, set[str]] = {}
+    locale_entries: dict[str, dict[str, str]] = {}
     for node in i18n_tree.body:
         if (
             isinstance(node, ast.AnnAssign)
@@ -300,23 +300,39 @@ def main() -> int:
         ):
             for loc_node, dict_node in zip(node.value.keys, node.value.values, strict=True):
                 if isinstance(loc_node, ast.Constant) and isinstance(dict_node, ast.Dict):
-                    locale_keys[str(loc_node.value)] = {
-                        str(k.value)
-                        for k in dict_node.keys
-                        if isinstance(k, ast.Constant) and isinstance(k.value, str)
-                    }
-    if "en" not in locale_keys:
+                    entries: dict[str, str] = {}
+                    for k, v in zip(dict_node.keys, dict_node.values, strict=True):
+                        if (
+                            isinstance(k, ast.Constant)
+                            and isinstance(k.value, str)
+                            and isinstance(v, ast.Constant)
+                            and isinstance(v.value, str)
+                        ):
+                            entries[k.value] = v.value
+                    locale_entries[str(loc_node.value)] = entries
+    placeholder_pat = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+    if "en" not in locale_entries:
         issues.append("i18n MESSAGES missing 'en' locale")
     else:
-        en_keys = locale_keys["en"]
-        print(f"i18n: {len(locale_keys)} locales, {len(en_keys)} keys")
-        for loc, keys in sorted(locale_keys.items()):
+        en_map = locale_entries["en"]
+        en_keys = set(en_map.keys())
+        print(f"i18n: {len(locale_entries)} locales, {len(en_keys)} keys (with placeholder checks)")
+        for loc, loc_map in sorted(locale_entries.items()):
+            keys = set(loc_map.keys())
             missing_loc = sorted(en_keys - keys)
             extra_loc = sorted(keys - en_keys)
             if missing_loc:
                 issues.append(f"i18n locale '{loc}' missing keys: {missing_loc}")
             if extra_loc:
                 issues.append(f"i18n locale '{loc}' extra keys: {extra_loc}")
+            for k in sorted(en_keys & keys):
+                en_ph = set(placeholder_pat.findall(en_map[k]))
+                loc_ph = set(placeholder_pat.findall(loc_map[k]))
+                if en_ph != loc_ph:
+                    issues.append(
+                        f"i18n locale '{loc}' key '{k}' placeholder mismatch: "
+                        f"en={sorted(en_ph)} vs {loc}={sorted(loc_ph)}"
+                    )
 
     if issues:
         print("\nDRIFT DETECTED:", file=sys.stderr)

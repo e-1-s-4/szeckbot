@@ -1454,13 +1454,7 @@ class ApiRouter:
 
     async def player_volume(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
-        try:
-            vol = int(body.get("volume", 80))
-        except (TypeError, ValueError) as exc:
-            raise web.HTTPBadRequest(
-                text=json.dumps({"error": "Volume must be an integer 0-200."}),
-                content_type="application/json",
-            ) from exc
+        vol = _safe_int(body.get("volume", 80), "volume")
         await player.set_volume(max(0, min(200, vol)))
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
@@ -1833,14 +1827,10 @@ class ApiRouter:
         existing_user_count = player.queue.count_for_requester(member.id)
         registry = getattr(self.bot, "provider_registry", None)
         for it in items:
-            if (
-                not is_dj
-                and registry is not None
-                and not registry.is_source_allowed(
-                    it.provider,
-                    enabled_sources_csv=settings.enabled_sources,
-                    disabled_sources_csv=settings.disabled_sources,
-                )
+            if registry is not None and not registry.is_source_allowed(
+                it.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
             ):
                 skipped_count += 1
                 continue
@@ -1979,18 +1969,28 @@ class ApiRouter:
                 text=json.dumps({"error": "No track specified to favorite."}),
                 content_type="application/json",
             )
-        if not url.lower().startswith(("http://", "https://")):
+        try:
+            url = await validate_http_url_async(url)
+        except SSRFError as exc:
             raise web.HTTPBadRequest(
-                text=json.dumps({"error": "Favorite track URL must use http:// or https://."}),
+                text=json.dumps({"error": f"Favorite track URL rejected: {exc}"}),
                 content_type="application/json",
-            )
+            ) from exc
+        if thumb:
+            try:
+                thumb = await validate_http_url_async(thumb)
+            except SSRFError:
+                thumb = None
+        parsed_dur = (
+            dur if isinstance(dur, int) and not isinstance(dur, bool) and dur >= 0 else None
+        )
         added = await self.bot.favorites_repo.add_favorite(
             sess.user_id,
             TrackInput(
                 title=title,
                 url=url,
                 artist=artist,
-                duration=int(dur) if isinstance(dur, int) else None,
+                duration=parsed_dur,
                 thumbnail_url=thumb,
                 provider=provider,
             ),
@@ -2045,14 +2045,10 @@ class ApiRouter:
         existing_user_count = player.queue.count_for_requester(member.id)
         registry = getattr(self.bot, "provider_registry", None)
         for f in favs:
-            if (
-                not is_dj
-                and registry is not None
-                and not registry.is_source_allowed(
-                    f.provider,
-                    enabled_sources_csv=settings.enabled_sources,
-                    disabled_sources_csv=settings.disabled_sources,
-                )
+            if registry is not None and not registry.is_source_allowed(
+                f.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
             ):
                 skipped_count += 1
                 continue
@@ -2272,7 +2268,7 @@ class ApiRouter:
             )
         if "maxQueueSize" in body:
             updates["max_queue_size"] = max(
-                1, min(1000, _safe_int(body["maxQueueSize"], "maxQueueSize"))
+                10, min(2000, _safe_int(body["maxQueueSize"], "maxQueueSize"))
             )
         if "maxUserQueueItems" in body:
             updates["max_user_queue_items"] = max(
@@ -2296,7 +2292,7 @@ class ApiRouter:
             updates["autoplay_mode"] = str(body["autoplayMode"])
         if "crossfadeSeconds" in body:
             updates["crossfade_seconds"] = round(
-                max(0.0, min(8.0, _safe_float(body["crossfadeSeconds"], "crossfadeSeconds"))), 1
+                max(0.0, min(5.0, _safe_float(body["crossfadeSeconds"], "crossfadeSeconds"))), 1
             )
         if "fairQueue" in body:
             updates["fair_queue"] = bool(body["fairQueue"])

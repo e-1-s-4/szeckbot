@@ -31,6 +31,7 @@ class QueuedTrack:
     request_channel_id: int
     sponsor_segments: list[SponsorSegment] = field(default_factory=list)
     retry_count: int = 0
+    recovery_attempts: int = 0
 
 
 def _normalized_artist_key(artist: str) -> str:

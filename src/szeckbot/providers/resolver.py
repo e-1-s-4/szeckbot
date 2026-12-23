@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
@@ -509,6 +510,8 @@ class MediaResolver:
         *,
         guild_id: int | None = None,
         force_ffmpeg: bool = False,
+        enabled_sources_csv: str = "",
+        disabled_sources_csv: str = "",
     ) -> TrackMetadata:
         if not force_ffmpeg and track.encoded_track and self._lavalink_ready():
             return track
@@ -534,16 +537,36 @@ class MediaResolver:
         token = extraction_guild_id.set(guild_id) if guild_id is not None else None
         try:
             if track.search_query or is_metadata_only_url(track.webpage_url):
-                best = await self._ytdlp.search_best_match(
-                    title=track.title,
-                    artist="" if track.artist == "Unknown" else track.artist,
-                    target_duration=track.duration,
-                    fallback_to_soundcloud=True,
+                yt_allowed = self._registry.is_source_allowed(
+                    "youtube",
+                    enabled_sources_csv=enabled_sources_csv,
+                    disabled_sources_csv=disabled_sources_csv,
                 )
+                sc_allowed = self._registry.is_source_allowed(
+                    "soundcloud",
+                    enabled_sources_csv=enabled_sources_csv,
+                    disabled_sources_csv=disabled_sources_csv,
+                )
+                allowed_list = tuple(
+                    s for s, ok in (("youtube", yt_allowed), ("soundcloud", sc_allowed)) if ok
+                )
+                if not allowed_list and (enabled_sources_csv or disabled_sources_csv):
+                    raise TrackUnavailableError(
+                        "Neither YouTube nor SoundCloud is enabled to play this metadata track."
+                    )
+                search_kwargs: dict[str, Any] = {
+                    "title": track.title,
+                    "artist": "" if track.artist == "Unknown" else track.artist,
+                    "target_duration": track.duration,
+                    "fallback_to_soundcloud": sc_allowed,
+                }
+                if allowed_list and len(allowed_list) < 2:
+                    search_kwargs["allowed_sources"] = allowed_list
+                best = await self._ytdlp.search_best_match(**search_kwargs)
                 try:
                     resolved = await self._ytdlp.resolve_stream(best)
                 except BotCheckError:
-                    if best.provider == "youtube":
+                    if best.provider == "youtube" and sc_allowed:
                         resolved = await self._resolve_soundcloud_alternative(
                             title=track.title,
                             artist="" if track.artist == "Unknown" else track.artist,
@@ -554,6 +577,12 @@ class MediaResolver:
                 if track.thumbnail_url and not resolved.thumbnail_url:
                     resolved.thumbnail_url = track.thumbnail_url
                 return resolved
+            if enabled_sources_csv or disabled_sources_csv:
+                self._assert_source_allowed(
+                    track.provider,
+                    enabled_sources_csv=enabled_sources_csv,
+                    disabled_sources_csv=disabled_sources_csv,
+                )
             return await self._ytdlp.resolve_stream(track)
         finally:
             if token is not None:

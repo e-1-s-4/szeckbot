@@ -566,6 +566,7 @@ class YtDlpProvider:
         artist: str = "",
         target_duration: int | None = None,
         fallback_to_soundcloud: bool = True,
+        allowed_sources: tuple[str, ...] | None = None,
     ) -> TrackMetadata:
         """Search and score candidates across YouTube (and optional SoundCloud fallback)."""
         query = f"{artist} - {title}".strip(" -") if artist else title
@@ -577,6 +578,14 @@ class YtDlpProvider:
             search_order = ("youtube", "soundcloud")
         else:
             search_order = ("youtube",)
+
+        if allowed_sources is not None:
+            allowed_set = {s.strip().lower() for s in allowed_sources}
+            search_order = tuple(s for s in search_order if s in allowed_set)
+            if not search_order:
+                raise TrackNotFoundError(
+                    "No allowed playable sources are enabled to match this track."
+                )
 
         for source in search_order:
             try:

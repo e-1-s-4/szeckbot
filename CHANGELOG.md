@@ -12,6 +12,13 @@
 - **Updated** `/api/status` and `TelemetryPanel` to surface `schemaReady` / `tableCount` cleanly instead of legacy migration versions.
 - **Documented** optional Lavalink v4.2+/v4.3+ `sponsorblock-plugin` and `lavasrc-plugin` entries in `lavalink/application.yml` and `lavalink/application.docker.yml`, and added `docs/EMOJI_SYSTEM.md`.
 
+### Audit, Resilience, Security & Ergonomics Pass
+- **Fixed** soundboard FFmpeg subprocess leak in `GuildPlayer.play_soundboard_clip` when `ensure_prefilled`, DAVE wait, or `vc.play` raises inside the first lock block.
+- **Fixed** source allow/blocklist bypasses across deferred metadata playlist resolution (`MediaResolver.ensure_stream_ready`), `SearchSelectView`, web `playlists_play` and `favorites_play`, and moderation/quota bypasses in `_HistoryReplaySelect.callback` and `discover recommendations`.
+- **Hardened** web API input and SSRF checks: `_safe_int` on `player_volume` (rejecting booleans/floats), `validate_http_url_async` on `favorites_toggle` URL and thumbnail, and clamp parity between slash commands, `settings_patch`, and the Companion Console (`maxQueueSize` `10–2000`, `crossfadeSeconds` `0–5s`).
+- **Upgraded** playback resilience and ergonomics: progress-aware mid-stream recovery budget reset (`>= 30s` sustained playback resets retry window up to 3 total recoveries), Stage channel auto-unsuppress with `request_to_speak()` fallback, `can_passthrough_opus()` telemetry exposed via WebSocket (`opusPassthrough` / `OPUS DIRECT` badge), shared-card favorite privacy (ephemeral confirmations instead of mutating the guild card), chronological `SessionRecapView` with `played`/`skipped` tracking snapshotted before disconnect, and persistent paginated `/history` `#ID` replay (`/play #45` or `/play 45 16 15`).
+- **Added** `docs/CONVENTIONS.md` documenting concurrency, audio, security, UI, sync invariants, and DAVE-compatible voice-ducking feasibility, and extended `scripts/check_sync.py` with i18n `{placeholder}` parity checks across all 5 locales.
+
 ## [2.3.0] - 2026-12-19
 
 ### AudioBackend Abstraction, Hardening, Operations & Repo Standardization

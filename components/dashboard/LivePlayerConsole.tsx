@@ -836,7 +836,8 @@ export function LivePlayerConsole({
           <div className="flex items-center justify-between gap-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
             <span>Orchestra Instance</span>
             <span className="font-mono text-[11px] text-slate-400">
-              {wsConnected ? "LIVE WS" : "POLLING"} · {activeBackend} ·{" "}
+              {wsConnected ? "LIVE WS" : "POLLING"} · {activeBackend}
+              {playerState?.opusPassthrough && activeBackend === "FFMPEG" ? " (OPUS DIRECT)" : ""} ·{" "}
               {playerState?.permissions.role.toUpperCase() ?? "LISTENER"}
             </span>
           </div>
@@ -2027,11 +2028,11 @@ export function LivePlayerConsole({
                           />
                         </label>
                         <label className="space-y-1">
-                          <span className="text-slate-400">Crossfade (0-8s)</span>
+                          <span className="text-slate-400">Crossfade (0-5s)</span>
                           <input
                             type="number"
                             min={0}
-                            max={8}
+                            max={5}
                             step={0.5}
                             disabled={!canEditSettings}
                             value={guildSettings.crossfadeSeconds}
@@ -2045,11 +2046,11 @@ export function LivePlayerConsole({
                           />
                         </label>
                         <label className="space-y-1">
-                          <span className="text-slate-400">Max Queue</span>
+                          <span className="text-slate-400">Max Queue (10-2000)</span>
                           <input
                             type="number"
-                            min={1}
-                            max={1000}
+                            min={10}
+                            max={2000}
                             disabled={!canEditSettings}
                             value={guildSettings.maxQueueSize}
                             onChange={(e) =>

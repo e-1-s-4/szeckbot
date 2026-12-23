@@ -109,6 +109,8 @@ export interface PlayerStatePayload {
   state: "idle" | "loading" | "playing" | "paused" | "stopping";
   audioBackend?: "ffmpeg" | "lavalink" | "auto";
   activeBackend?: "ffmpeg" | "lavalink";
+  opusPassthrough?: boolean;
+  sessionTracksPlayed?: number;
   volume: number;
   loopMode: "off" | "track" | "queue";
   autoplay: boolean;

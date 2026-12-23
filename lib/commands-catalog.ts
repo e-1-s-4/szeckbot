@@ -160,10 +160,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Maintain cross-guild personal favorite tracks and queue them anytime.",
   },
   {
-    command: "/history [server|me]",
+    command: "/history [server|me] [page]",
     category: "Playlists & Library",
     permission: "Everyone",
-    description: "Browse recently played tracks in this server or your personal play log.",
+    description: "Browse paginated listening history with persistent #IDs (replay via /play #45 or /play 45 16 15).",
   },
   {
     command: "/wrapped [period] [scope] / /leaderboard / /quiz",

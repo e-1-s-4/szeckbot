@@ -18,6 +18,7 @@ from szeckbot.audio.crossfade import CrossfadeAudioSource
 from szeckbot.audio.ffmpeg import (
     ManagedFFmpegAudio,
     build_ffmpeg_options,
+    can_passthrough_opus,
     ensure_windows_high_res_timer,
 )
 from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile
@@ -81,6 +82,8 @@ async def _call_ensure_stream_ready(
     *,
     guild_id: int | None = None,
     force_ffmpeg: bool = False,
+    enabled_sources_csv: str = "",
+    disabled_sources_csv: str = "",
 ) -> TrackMetadata:
     fn = resolver.ensure_stream_ready
     params = inspect.signature(fn).parameters
@@ -90,7 +93,16 @@ async def _call_ensure_stream_ready(
         kwargs["guild_id"] = guild_id
     if accepts_var_kw or "force_ffmpeg" in params:
         kwargs["force_ffmpeg"] = force_ffmpeg
+    if accepts_var_kw or "enabled_sources_csv" in params:
+        kwargs["enabled_sources_csv"] = enabled_sources_csv
+    if accepts_var_kw or "disabled_sources_csv" in params:
+        kwargs["disabled_sources_csv"] = disabled_sources_csv
     return cast("TrackMetadata", await fn(track, **kwargs))
+
+
+_MAX_SESSION_LOG = 50
+_MAX_TRACK_RECOVERIES = 3
+_RECOVERY_RESET_SECONDS = 30.0
 
 
 _AUDIO_PACING_PATCH_ATTR = "_szeckbot_pacing_patched"
@@ -187,6 +199,8 @@ class GuildPlayer:
         self.session_tracks_played: int = 0
         self.session_started_at: float | None = None
         self.session_listeners: set[int] = set()
+        self.session_log: list[dict[str, Any]] = []
+        self.last_session_recap: dict[str, Any] | None = None
         self.inline_lyrics_enabled: bool = False
         self.inline_lyrics_result: Any = None
         self.inline_lyrics_track_id: str | None = None
@@ -201,6 +215,8 @@ class GuildPlayer:
         self._track_wall_started: float | None = None
         self._pending_filter_reapply: bool = False
         self._active_backend: str = "ffmpeg"
+        self._active_opus_passthrough: bool = False
+        self._current_history_id: int | None = None
         self._voice_generation: int = 0
         self._lavalink_active_encoded: str | None = None
         self._lavalink_active_provider: str | None = None
@@ -228,6 +244,63 @@ class GuildPlayer:
     @property
     def active_backend(self) -> str:
         return self._active_backend
+
+    @property
+    def opus_passthrough_active(self) -> bool:
+        return self._active_opus_passthrough
+
+    def snapshot_session_recap(self, *, reason: str = "Session ended") -> dict[str, Any]:
+        """Return an immutable snapshot of the current/last session for recap cards."""
+        entries = [dict(e) for e in self.session_log]
+        last_title = (
+            entries[-1]["title"]
+            if entries
+            else (self.current.metadata.title if self.current else None)
+        )
+        duration_s = (
+            max(0.0, time.monotonic() - self.session_started_at)
+            if self.session_started_at is not None
+            else 0.0
+        )
+        return {
+            "tracks_played": self.session_tracks_played,
+            "skipped_count": sum(1 for e in entries if e.get("status") == "skipped"),
+            "listener_count": len(self.session_listeners),
+            "duration_seconds": int(duration_s),
+            "last_title": last_title,
+            "entries": entries,
+            "reason": reason,
+        }
+
+    async def _try_unsuppress_stage(self, vc: Any) -> None:
+        """Attempt to promote the bot to Speaker on Stage channels safely."""
+        channel = getattr(vc, "channel", None)
+        if not isinstance(channel, discord.StageChannel):
+            return
+        guild = getattr(channel, "guild", None)
+        me = getattr(guild, "me", None) if guild is not None else None
+        voice_state = getattr(me, "voice", None) if me is not None else None
+        if me is None or not bool(getattr(voice_state, "suppress", False)):
+            return
+        try:
+            await me.edit(suppress=False)
+            logger.info(
+                "Auto-unsuppressed bot in Stage channel '%s'.",
+                getattr(channel, "name", channel.id),
+                extra={"guild_id": self.guild_id},
+            )
+            return
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+        request_fn = getattr(me, "request_to_speak", None)
+        if callable(request_fn):
+            with contextlib.suppress(discord.Forbidden, discord.HTTPException, TypeError):
+                await request_fn()
+                logger.info(
+                    "Requested to speak in Stage channel '%s'.",
+                    getattr(channel, "name", channel.id),
+                    extra={"guild_id": self.guild_id},
+                )
 
     def _lavalink_manager(self) -> Any:
         if self.assigned_bot_index != 0:
@@ -452,6 +525,7 @@ class GuildPlayer:
                             f"Cannot play voice audio without libopus: {opus_detail}"
                         )
                         break
+                    await self._try_unsuppress_stage(vc)
                     return vc
             except Exception as exc:
                 last_exc = exc
@@ -575,6 +649,18 @@ class GuildPlayer:
                 return None
             if skipped is not None:
                 pos = self.playback_position()
+                if self.session_log and self.session_log[-1].get("url") == (
+                    skipped.metadata.webpage_url or skipped.metadata.track_id
+                ):
+                    self.session_log[-1]["status"] = "skipped"
+                hist_id = self._current_history_id
+                self._current_history_id = None
+                mark_status_fn = getattr(self.bot.history_repo, "mark_status", None)
+                if hist_id and callable(mark_status_fn):
+                    self.bot.track_task(
+                        mark_status_fn(hist_id, "skipped"),
+                        name=f"history_skip:{self.guild_id}",
+                    )
                 skip_repo = getattr(self.bot, "skip_signal_repo", None)
                 if pos < 35.0 and skip_repo is not None:
                     self.bot.track_task(
@@ -740,11 +826,16 @@ class GuildPlayer:
             self._cancel_sleep_task()
             if disconnect:
                 self.intentional_disconnect = True
+                if self.session_tracks_played > 0 or self.session_log:
+                    self.last_session_recap = self.snapshot_session_recap(reason="Playback ended")
                 self._clear_ffmpeg_sticky()
                 self._preresolved_bridge_encoded.clear()
                 self.session_started_at = None
                 self.session_tracks_played = 0
                 self.session_listeners.clear()
+                self.session_log.clear()
+                self._current_history_id = None
+                self._active_opus_passthrough = False
                 self._cancel_inactivity_task()
                 vc = self._get_voice_client()
                 if vc is not None:
@@ -857,13 +948,16 @@ class GuildPlayer:
                 and media_resolver is not None
                 and hasattr(media_resolver, "ensure_stream_ready")
             ):
+                cur_settings = await self.sync_defaults()
                 return await _call_ensure_stream_ready(
                     media_resolver,
                     meta,
                     guild_id=self.guild_id,
                     force_ffmpeg=True,
+                    enabled_sources_csv=str(getattr(cur_settings, "enabled_sources", "") or ""),
+                    disabled_sources_csv=str(getattr(cur_settings, "disabled_sources", "") or ""),
                 )
-            return await ytdlp.resolve_stream(meta)
+            return cast("TrackMetadata", await ytdlp.resolve_stream(meta))
 
         if reused_cached_url:
             resolved = track.metadata
@@ -1194,6 +1288,8 @@ class GuildPlayer:
                         track.metadata,
                         guild_id=self.guild_id,
                         force_ffmpeg=True,
+                        enabled_sources_csv=str(getattr(settings, "enabled_sources", "") or ""),
+                        disabled_sources_csv=str(getattr(settings, "disabled_sources", "") or ""),
                     )
                 except Exception as exc:
                     from szeckbot.providers.models import BotCheckError
@@ -1257,6 +1353,15 @@ class GuildPlayer:
                 return False
 
             effective_fade_in = 0.0 if outgoing_source is not None else crossfade
+            opus_passthrough = can_passthrough_opus(
+                codec=getattr(ready_meta, "audio_codec", None),
+                volume=self.volume,
+                filter_profile=self.filter_profile,
+                fade_in_seconds=effective_fade_in,
+                ducking_active=bool(getattr(self.bot, "voice_ducking_active", False)),
+                start_seconds=start_seconds,
+            )
+            self._active_opus_passthrough = opus_passthrough
             ffmpeg_opts = build_ffmpeg_options(
                 ready_meta.stream_url,
                 start_seconds=start_seconds,
@@ -1386,8 +1491,23 @@ class GuildPlayer:
             if self.session_started_at is None:
                 self.session_started_at = now
             self.session_listeners.add(track.requester_id)
+            self._current_history_id = None
+            self.session_log.append(
+                {
+                    "title": ready_meta.title,
+                    "artist": ready_meta.artist,
+                    "url": ready_meta.webpage_url or ready_meta.track_id,
+                    "requester": track.requester_name,
+                    "duration": ready_meta.duration,
+                    "status": "played",
+                }
+            )
+            if len(self.session_log) > _MAX_SESSION_LOG:
+                del self.session_log[:-_MAX_SESSION_LOG]
             if metrics is not None:
                 metrics.tracks_played += 1
+
+            expected_gen = active_gen
 
             async def _record_history_if_opted_in() -> None:
                 prefs_repo = getattr(self.bot, "user_prefs_repo", None)
@@ -1396,7 +1516,7 @@ class GuildPlayer:
                     if prefs.analytics_opt_out:
                         return
                 with contextlib.suppress(Exception):
-                    await self.bot.history_repo.record_play(
+                    inserted_id = await self.bot.history_repo.record_play(
                         guild_id=self.guild_id,
                         user_id=track.requester_id,
                         track_key=ready_meta.webpage_url or ready_meta.track_id,
@@ -1406,6 +1526,12 @@ class GuildPlayer:
                         duration=ready_meta.duration,
                         provider=ready_meta.provider,
                     )
+                    if (
+                        isinstance(inserted_id, int)
+                        and inserted_id > 0
+                        and self._generation == expected_gen
+                    ):
+                        self._current_history_id = inserted_id
 
             self.bot.track_task(
                 _record_history_if_opted_in(),
@@ -1524,6 +1650,12 @@ class GuildPlayer:
                                 fail_provider,
                                 "premature track end on lavalink",
                             )
+                if self.current is not None and wall_played >= _RECOVERY_RESET_SECONDS:
+                    # Reset retry window after sustained healthy playback while respecting total cap.
+                    self.current.retry_count = 0
+                cur_recoveries = (
+                    int(getattr(self.current, "recovery_attempts", 0)) if self.current else 0
+                )
                 can_retry_bridge_fallback = (
                     self._active_backend == "lavalink"
                     and self._lavalink_used_http_bridge
@@ -1532,12 +1664,15 @@ class GuildPlayer:
                 )
                 if (
                     self.current is not None
+                    and cur_recoveries < _MAX_TRACK_RECOVERIES
                     and (self.current.retry_count == 0 or can_retry_bridge_fallback)
                     and self.current.metadata.provider not in {"direct", "attachment"}
                 ):
                     failed_backend = self._active_backend
                     was_bridge = self._lavalink_used_http_bridge
                     self.current.retry_count += 1
+                    with contextlib.suppress(AttributeError):
+                        self.current.recovery_attempts = cur_recoveries + 1
                     track_key = self.current.metadata.track_id or self.current.metadata.webpage_url
                     if was_bridge:
                         self._preresolved_bridge_encoded.pop(track_key, None)
@@ -1958,11 +2093,18 @@ class GuildPlayer:
                         ):
                             resolved = await ytdlp.resolve_stream(track.metadata)
                         else:
+                            cur_settings = await self.sync_defaults()
                             resolved = await _call_ensure_stream_ready(
                                 self.bot.media_resolver,
                                 track.metadata,
                                 guild_id=self.guild_id,
                                 force_ffmpeg=not is_lavalink_active,
+                                enabled_sources_csv=str(
+                                    getattr(cur_settings, "enabled_sources", "") or ""
+                                ),
+                                disabled_sources_csv=str(
+                                    getattr(cur_settings, "disabled_sources", "") or ""
+                                ),
                             )
                         track.metadata = resolved
                         # If the refreshed URL still expires immediately, cool down to prevent loops.
@@ -2534,8 +2676,12 @@ class GuildPlayer:
             )
         if suppress:
             logger.warning(
-                "Bot is suppressed in a Stage channel; promote it to Speaker so listeners can hear audio.",
+                "Bot is suppressed in a Stage channel; attempting auto-unsuppress / speak request.",
                 extra={"guild_id": self.guild_id},
+            )
+            self.bot.track_task(
+                self._try_unsuppress_stage(vc),
+                name=f"stage_unsuppress:{self.guild_id}",
             )
         if dave_ver and dave_ver > 0 and not dave_can_encrypt:
             logger.warning(
@@ -2672,19 +2818,27 @@ class GuildPlayer:
                     return
                 loop.call_soon_threadsafe(done.set)
 
-            prefill_fn = getattr(clip_source, "ensure_prefilled", None)
-            if callable(prefill_fn):
-                await asyncio.gather(
-                    self._wait_for_dave_ready(vc, timeout=8.0),
-                    asyncio.to_thread(prefill_fn),
-                )
-            else:
-                await self._wait_for_dave_ready(vc, timeout=8.0)
+            try:
+                prefill_fn = getattr(clip_source, "ensure_prefilled", None)
+                if callable(prefill_fn):
+                    await asyncio.gather(
+                        self._wait_for_dave_ready(vc, timeout=8.0),
+                        asyncio.to_thread(prefill_fn),
+                    )
+                else:
+                    await self._wait_for_dave_ready(vc, timeout=8.0)
 
-            install_audio_player_pacing_patch()
-            self._tune_voice_encoder(vc)
-            vc.play(clip_tx, **self._build_vc_play_kwargs(vc, after=_after_clip))
-            self._tune_voice_encoder(vc)
+                install_audio_player_pacing_patch()
+                self._tune_voice_encoder(vc)
+                vc.play(clip_tx, **self._build_vc_play_kwargs(vc, after=_after_clip))
+                self._tune_voice_encoder(vc)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    clip_source.terminate_process()
+                if self._active_source is clip_source:
+                    self._active_source = None
+                    self._transformer = None
+                raise
 
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(done.wait(), timeout=12.0)

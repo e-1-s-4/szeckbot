@@ -792,18 +792,43 @@ if supports_components_v2():
             tracks_played: int = 0,
             last_title: str | None = None,
             reason: str = "Session ended",
+            entries: list[dict[str, Any]] | None = None,
+            skipped_count: int = 0,
+            listener_count: int = 0,
+            duration_seconds: int = 0,
         ) -> None:
             super().__init__(timeout=None)
             self.bot = bot
             app_id = getattr(bot, "application_id", None)
             emojis = get_ui_emojis(app_id)
             safe_last = _sanitize_text(last_title, max_len=80) if last_title else None
+            stat_parts = [f"Played: **{tracks_played}**"]
+            if skipped_count > 0:
+                stat_parts.append(f"Skipped: **{skipped_count}**")
+            if listener_count > 0:
+                stat_parts.append(f"Listeners: **{listener_count}**")
+            if duration_seconds > 0:
+                stat_parts.append(f"Duration: **{format_compact_duration(duration_seconds)}**")
             lines = [
                 f"### {emojis.info} {reason}",
-                f"-# Tracks played: **{tracks_played}**"
-                + (f"  ·  Last track: **{safe_last}**" if safe_last else ""),
-                "-# Use `/play` anytime to start a new session.",
+                "-# " + "  ·  ".join(stat_parts),
             ]
+            if entries:
+                lines.append("")
+                tail = entries[-10:]
+                start_num = max(1, len(entries) - len(tail) + 1)
+                for offset, item in enumerate(tail):
+                    num = start_num + offset
+                    title = _sanitize_text(str(item.get("title") or "Unknown"), max_len=48)
+                    status = str(item.get("status") or "played")
+                    badge = " *(skipped)*" if status == "skipped" else ""
+                    dur = format_compact_duration(item.get("duration"))
+                    lines.append(f"- `{num:02d}` **{title}** · `{dur}`{badge}")
+                if len(entries) > len(tail):
+                    lines.append(f"-# *...and {len(entries) - len(tail)} earlier track(s).*")
+            elif safe_last:
+                lines.append(f"-# Last track: **{safe_last}**")
+            lines.append("-# Use `/play` anytime to start a new session.")
             self.add_item(
                 _container_with_accent(
                     [discord.ui.TextDisplay("\n".join(lines))],
@@ -1039,13 +1064,7 @@ if supports_components_v2():
                 )
                 return
 
-            is_fav = self.is_favorited
-            if player.current is not None and getattr(self.bot, "favorites_repo", None) is not None:
-                with contextlib.suppress(Exception):
-                    is_fav = await self.bot.favorites_repo.is_favorite(
-                        interaction.user.id, player.current.metadata.webpage_url
-                    )
-            updated_view = NowPlayingCardView(self.bot, player, settings, is_favorited=is_fav)
+            updated_view = NowPlayingCardView(self.bot, player, settings, is_favorited=False)
             await interaction.response.edit_message(view=updated_view)
 
         async def _on_skip(self, interaction: discord.Interaction) -> None:
@@ -1529,12 +1548,22 @@ if supports_components_v2():
                 provider=meta.provider,
             )
             added = await self.bot.favorites_repo.add_favorite(interaction.user.id, track_in)
-            if added:
-                self.is_favorited = True
-            else:
+            if not added:
                 await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
-                self.is_favorited = False
-            await self._rerender(interaction)
+            if added:
+                await interaction.response.send_message(
+                    embed=success_embed(
+                        "Added to Favorites", f"Saved **{meta.title}** to your favorites."
+                    ),
+                    ephemeral=True,
+                )
+            else:
+                await interaction.response.send_message(
+                    embed=info_embed(
+                        "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
+                    ),
+                    ephemeral=True,
+                )
 
         async def _on_stop(self, interaction: discord.Interaction) -> None:
             guarded = await _guard_same_voice(interaction)
@@ -1552,15 +1581,29 @@ if supports_components_v2():
                     ephemeral=True,
                 )
                 return
-            last_title = player.current.metadata.title if player.current else None
-            played_count = len(player.queue.history) + (1 if player.current else 0)
+            snap_fn = getattr(player, "snapshot_session_recap", None)
+            recap_data: dict[str, Any] = (
+                snap_fn(reason="Playback ended")
+                if callable(snap_fn)
+                else {
+                    "tracks_played": len(player.queue.history) + (1 if player.current else 0),
+                    "last_title": player.current.metadata.title if player.current else None,
+                    "reason": "Playback ended",
+                }
+            )
             await interaction.response.defer(ephemeral=True)
             await player.stop(disconnect=True)
+            raw_last = recap_data.get("last_title")
+            raw_entries = recap_data.get("entries")
             recap = SessionRecapView(
                 self.bot,
-                tracks_played=played_count,
-                last_title=last_title,
-                reason="Playback ended",
+                tracks_played=int(recap_data.get("tracks_played", 0) or 0),
+                last_title=str(raw_last) if raw_last is not None else None,
+                reason=str(recap_data.get("reason", "Playback ended")),
+                entries=raw_entries if isinstance(raw_entries, list) else None,
+                skipped_count=int(recap_data.get("skipped_count", 0) or 0),
+                listener_count=int(recap_data.get("listener_count", 0) or 0),
+                duration_seconds=int(recap_data.get("duration_seconds", 0) or 0),
             )
             await interaction.followup.send(view=recap, ephemeral=True)
 
