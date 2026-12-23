@@ -19,7 +19,6 @@ from __future__ import annotations
 import http.server
 import io
 import math
-import os
 import re
 import shlex
 import shutil
@@ -88,7 +87,7 @@ def _pcm_peak_rms_clipped(pcm: bytes) -> tuple[int, float, int]:
 
 def _make_fault_handler(wav_bytes: bytes, secret_file: Path) -> type[http.server.BaseHTTPRequestHandler]:
     class FaultHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             return None
 
         def do_GET(self) -> None:
@@ -190,7 +189,7 @@ def _run_ffmpeg_pcm(
         cmd.extend(["-af", filtergraph])
     cmd.extend(["-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "pipe:1"])
     t0 = time.perf_counter()
-    proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
+    proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)  # noqa: S603
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return proc.returncode, proc.stdout, proc.stderr, elapsed_ms
 
@@ -221,7 +220,7 @@ def _measure_first_frame_ms(ffmpeg_bin: str, url: str) -> float:
         "pipe:1",
     ]
     t0 = time.perf_counter()
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # noqa: S603
     try:
         assert proc.stdout is not None
         first = proc.stdout.read(FRAME_BYTES)
@@ -375,12 +374,21 @@ def main() -> int:
             print(f"[PASS] {cycle_count} rapid start/stop cycles completed in {total_ms:.0f}ms (avg {total_ms/cycle_count:.1f}ms/cycle)")
 
             # Check for zombie/running ffmpeg children
-            ps = subprocess.run(["ps", "-eo", "pid,stat,comm"], capture_output=True, text=True, check=False)
-            live_ff = [ln for ln in ps.stdout.splitlines() if "ffmpeg" in ln]
-            if live_ff:
-                failures.append(f"Orphan ffmpeg processes detected: {live_ff}")
+            ps_bin = shutil.which("ps")
+            if ps_bin is None:
+                failures.append("ps executable not found for orphan ffmpeg check")
             else:
-                print("[PASS] Zero orphan ffmpeg processes remaining")
+                ps = subprocess.run(  # noqa: S603
+                    [ps_bin, "-eo", "pid,stat,comm"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                live_ff = [ln for ln in ps.stdout.splitlines() if "ffmpeg" in ln]
+                if live_ff:
+                    failures.append(f"Orphan ffmpeg processes detected: {live_ff}")
+                else:
+                    print("[PASS] Zero orphan ffmpeg processes remaining")
 
         finally:
             server.shutdown()

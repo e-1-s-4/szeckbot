@@ -80,7 +80,8 @@ def test_lastfm_api_sig_and_scrobble_eligibility() -> None:
         "track[0]Roygbiv"
         "secret999"
     )
-    assert build_api_sig(params, "secret999") == hashlib.md5(expected_raw.encode("utf-8")).hexdigest()
+    expected_sig = hashlib.md5(expected_raw.encode("utf-8"), usedforsecurity=False).hexdigest()
+    assert build_api_sig(params, "secret999") == expected_sig
 
     assert is_scrobble_eligible(duration_seconds=29, played_seconds=29) is False
     assert is_scrobble_eligible(duration_seconds=180, played_seconds=89) is False

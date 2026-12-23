@@ -63,7 +63,7 @@ __all__ = [
     "get_ui_emojis",
     "info_embed",
     "reset_ui_emojis",
+    "success_embed",
     "supports_components_v2",
     "supports_modal_select",
-    "success_embed",
 ]

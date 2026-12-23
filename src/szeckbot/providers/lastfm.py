@@ -40,7 +40,7 @@ def build_api_sig(params: dict[str, str], api_secret: str) -> str:
             continue
         parts.append(f"{key}{params[key]}")
     payload = ("".join(parts) + api_secret).encode("utf-8")
-    return hashlib.md5(payload).hexdigest()
+    return hashlib.md5(payload, usedforsecurity=False).hexdigest()
 
 
 def is_scrobble_eligible(*, duration_seconds: float | None, played_seconds: float) -> bool:

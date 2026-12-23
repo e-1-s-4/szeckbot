@@ -284,7 +284,7 @@ class VolumeModal(discord.ui.Modal):
         self.bot_index = bot_index
         current_vol = bot.players.get(guild_id, bot_index=bot_index).volume
         self.volume_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
-            label="Playback volume (0–200%)",
+            label="Playback volume (0-200%)",
             default=str(current_vol),
             placeholder="80",
             min_length=1,
@@ -396,10 +396,7 @@ if supports_components_v2():
                         is_paused=is_paused,
                     )
 
-                if lyrics_snippet:
-                    body_md = f"{header_md}\n\n{lyrics_snippet}"
-                else:
-                    body_md = header_md
+                body_md = f"{header_md}\n\n{lyrics_snippet}" if lyrics_snippet else header_md
 
                 if meta.thumbnail_url:
                     container_items.append(

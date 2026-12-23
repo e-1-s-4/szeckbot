@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -133,10 +134,8 @@ class DiskAudioCache:
             if (now - st.st_mtime) > self._ttl_seconds:
                 path.unlink(missing_ok=True)
                 return None
-            try:
+            with contextlib.suppress(OSError):
                 os.utime(path, (now, now))
-            except OSError:
-                pass
             return path
 
     def put_bytes(self, key: str, payload: bytes, *, suffix: str = ".audio") -> Path | None:
