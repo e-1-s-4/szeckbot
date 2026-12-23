@@ -104,6 +104,107 @@ function normalizeQuizScores(
     .sort((a, b) => b.score - a.score);
 }
 
+function ProxiedArtworkImage({
+  src,
+  alt,
+  apiOpts,
+  className,
+  fallback,
+}: {
+  src: string | null | undefined;
+  alt: string;
+  apiOpts: ApiClientOptions;
+  className: string;
+  fallback: React.ReactNode;
+}) {
+  const [state, setState] = useState<{
+    key: string;
+    url: string | null;
+    failed: boolean;
+  }>({ key: "", url: null, failed: false });
+
+  const isLocalOrBlob =
+    typeof src === "string" &&
+    ((src.startsWith("/") && !src.startsWith("//")) || src.startsWith("blob:"));
+  const isSafeExternalHttp =
+    typeof src === "string" &&
+    (src.startsWith("https://") || src.startsWith("http://"));
+  const base = (apiOpts.apiBase || "/api/bot").replace(/\/$/, "");
+  const requestKey = `${base}|${apiOpts.bearerToken || ""}|${src || ""}`;
+
+  useEffect(() => {
+    if (!src || isLocalOrBlob || !isSafeExternalHttp) {
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const controller = new AbortController();
+    const headers: Record<string, string> = {};
+    if (apiOpts.bearerToken) {
+      headers.Authorization = `Bearer ${apiOpts.bearerToken}`;
+    }
+
+    void fetch(`${base}/artwork?url=${encodeURIComponent(src)}`, {
+      method: "GET",
+      headers,
+      credentials: "include",
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        const mime = blob.type.toLowerCase();
+        if (!mime.startsWith("image/") || mime.includes("svg")) {
+          throw new Error("Unsupported image type");
+        }
+        if (cancelled) {
+          return;
+        }
+        objectUrl = URL.createObjectURL(blob);
+        setState({ key: requestKey, url: objectUrl, failed: false });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setState({ key: requestKey, url: null, failed: true });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [src, isLocalOrBlob, isSafeExternalHttp, base, requestKey, apiOpts.bearerToken]);
+
+  const activeSrc = !src
+    ? null
+    : isLocalOrBlob
+      ? src
+      : isSafeExternalHttp && state.key === requestKey && !state.failed
+        ? state.url
+        : null;
+
+  if (!activeSrc || (state.key === requestKey && state.failed)) {
+    return <>{fallback}</>;
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={activeSrc}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setState({ key: requestKey, url: null, failed: true })}
+      className={className}
+    />
+  );
+}
+
 const REACTION_EMOJIS = ["🔥", "🎵", "👏", "💜"] as const;
 
 export function ActivityApp() {
@@ -1333,17 +1434,13 @@ export function ActivityApp() {
       <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-4">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
           <div className="h-20 w-20 shrink-0 overflow-hidden rounded-md border border-white/10 bg-[#0D111A] flex items-center justify-center">
-            {current?.thumbnailUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={current.thumbnailUrl}
-                alt={current.title}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <Disc3 className="h-9 w-9 text-slate-600" />
-            )}
+            <ProxiedArtworkImage
+              src={current?.thumbnailUrl}
+              alt={current?.title || "Album art"}
+              apiOpts={apiOpts}
+              className="h-full w-full object-cover"
+              fallback={<Disc3 className="h-9 w-9 text-slate-600" />}
+            />
           </div>
 
           <div className="min-w-0 flex-1 space-y-1">

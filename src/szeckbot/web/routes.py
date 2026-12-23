@@ -8,6 +8,8 @@ import json
 import logging
 import math
 import re
+import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin
 
@@ -40,6 +42,7 @@ from szeckbot.security.moderation import (
 from szeckbot.security.ssrf import (
     SSRFError,
     _verify_response_peer_ip,
+    safe_fetch_bytes,
     validate_http_url_async,
 )
 from szeckbot.utils.permissions import (
@@ -73,6 +76,13 @@ logger = logging.getLogger(__name__)
 
 
 _MAX_STREAMS_PER_USER = 4
+_ARTWORK_MAX_BYTES = 5 * 1024 * 1024
+_ARTWORK_CACHE_MAX_BYTES = 2 * 1024 * 1024
+_ARTWORK_CACHE_MAX_ENTRIES = 64
+_ARTWORK_CACHE_TTL_SECONDS = 600.0
+_ALLOWED_ARTWORK_TYPES = frozenset(
+    {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}
+)
 _TRUSTED_PROXY_NETS = (
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
@@ -206,6 +216,7 @@ class ApiRouter:
         self.sessions = sessions
         self.ws_hub = ws_hub
         self._active_streams: dict[int, int] = {}
+        self._artwork_cache: OrderedDict[str, tuple[float, str, bytes]] = OrderedDict()
 
     def _allowed_origin(self, origin: str) -> bool:
         clean = origin.strip().rstrip("/")
@@ -227,6 +238,7 @@ class ApiRouter:
 
     def register(self, app: web.Application) -> None:
         app.router.add_get("/api/health", self.health)
+        app.router.add_get("/api/artwork", self.artwork_proxy)
         app.router.add_get("/api/auth/login", self.auth_login)
         app.router.add_get("/api/auth/callback", self.auth_callback)
         app.router.add_post("/api/auth/logout", self.auth_logout)
@@ -287,6 +299,89 @@ class ApiRouter:
         app.router.add_get("/api/guilds/{guild_id}/settings", self.settings_get)
         app.router.add_patch("/api/guilds/{guild_id}/settings", self.settings_patch)
         app.router.add_post("/api/guilds/{guild_id}/dj", self.guild_dj)
+
+    async def artwork_proxy(self, request: web.Request) -> web.Response:
+        """Authenticated SSRF-safe image proxy so external album art renders under Discord Activity CSP."""
+        _ = self._require_session(request)
+        raw_url = (request.query.get("url") or "").strip()
+        if not raw_url:
+            return web.json_response({"error": "Missing url query parameter."}, status=400)
+
+        try:
+            validated_url = await validate_http_url_async(raw_url)
+        except SSRFError as exc:
+            return web.json_response({"error": str(exc)}, status=403)
+
+        now = time.monotonic()
+        cached = self._artwork_cache.get(validated_url)
+        if cached is not None:
+            expires_at, cached_ctype, cached_bytes = cached
+            if expires_at > now:
+                self._artwork_cache.move_to_end(validated_url)
+                return web.Response(
+                    body=cached_bytes,
+                    content_type=cached_ctype,
+                    headers={
+                        "Cache-Control": "private, max-age=600",
+                        "Content-Disposition": "inline",
+                        "X-Content-Type-Options": "nosniff",
+                    },
+                )
+            self._artwork_cache.pop(validated_url, None)
+
+        try:
+            status, resp_headers, body = await safe_fetch_bytes(
+                self.bot.http_session,
+                validated_url,
+                headers={
+                    "Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.5"
+                },
+                timeout_seconds=8.0,
+                max_bytes=_ARTWORK_MAX_BYTES,
+                max_redirects=4,
+            )
+        except SSRFError as exc:
+            return web.json_response({"error": str(exc)}, status=403)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        except Exception:
+            return web.json_response({"error": "Could not fetch artwork."}, status=502)
+
+        if status >= 400 or not body:
+            return web.json_response(
+                {"error": f"Upstream artwork returned HTTP {status}."},
+                status=502,
+            )
+
+        lowered_headers = {k.lower(): v for k, v in resp_headers.items()}
+        content_type = lowered_headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type == "image/jpg":
+            content_type = "image/jpeg"
+        if content_type not in _ALLOWED_ARTWORK_TYPES:
+            return web.json_response(
+                {"error": "Unsupported artwork media type."},
+                status=415,
+            )
+
+        if len(body) <= _ARTWORK_CACHE_MAX_BYTES:
+            self._artwork_cache[validated_url] = (
+                now + _ARTWORK_CACHE_TTL_SECONDS,
+                content_type,
+                body,
+            )
+            self._artwork_cache.move_to_end(validated_url)
+            while len(self._artwork_cache) > _ARTWORK_CACHE_MAX_ENTRIES:
+                self._artwork_cache.popitem(last=False)
+
+        return web.Response(
+            body=body,
+            content_type=content_type,
+            headers={
+                "Cache-Control": "private, max-age=600",
+                "Content-Disposition": "inline",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     async def sources_list(self, request: web.Request) -> web.Response:
         _ = self._require_session(request)

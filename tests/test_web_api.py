@@ -395,3 +395,88 @@ async def test_web_stream_compliance_and_websocket_updates(bot_config: BotConfig
     finally:
         await client.close()
         await bot.close()
+
+
+async def test_artwork_proxy_security_and_caching(bot_config: BotConfig) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    bot, client, sessions, _ = await _make_test_env(bot_config)
+    try:
+        # 1. Unauthenticated requests rejected (401).
+        r_unauth = await client.get("/api/artwork?url=https://i.ytimg.com/vi/abc/hqdefault.jpg")
+        assert r_unauth.status == 401
+
+        _sess, tok = sessions.create_session(
+            user_id=1002,
+            username="AdminDJ",
+            avatar_url=None,
+            guilds=[UserGuildClaim(4200, "Szeck Guild", None, 8, True)],
+            auth_type="activity",
+            bound_guild_id=4200,
+        )
+        auth_headers = {"Authorization": f"Bearer {tok}"}
+
+        # 2. Missing url -> 400.
+        r_missing = await client.get("/api/artwork", headers=auth_headers)
+        assert r_missing.status == 400
+
+        # 3. SSRF loopback target -> 403.
+        r_ssrf = await client.get(
+            "/api/artwork?url=http://127.0.0.1/secret.png",
+            headers=auth_headers,
+        )
+        assert r_ssrf.status == 403
+
+        # 4. SVG response blocked (415) for XSS safety.
+        svg_mock = AsyncMock(return_value=(200, {"Content-Type": "image/svg+xml"}, b"<svg></svg>"))
+        with (
+            patch(
+                "szeckbot.web.routes.validate_http_url_async",
+                new=AsyncMock(return_value="https://i.ytimg.com/vi/svg/hqdefault.jpg"),
+            ),
+            patch("szeckbot.web.routes.safe_fetch_bytes", new=svg_mock),
+        ):
+            r_svg = await client.get(
+                "/api/artwork?url=https://i.ytimg.com/vi/svg/hqdefault.jpg",
+                headers=auth_headers,
+            )
+            assert r_svg.status == 415
+
+        # 5. Valid JPEG returns bytes, strict headers, and caches repeat requests.
+        jpeg_bytes = b"\xff\xd8\xff\xe0test-jpeg-payload"
+        jpg_mock = AsyncMock(
+            return_value=(200, {"Content-Type": "image/jpg; charset=binary"}, jpeg_bytes)
+        )
+        target = "https://i.ytimg.com/vi/ok/hqdefault.jpg"
+        with (
+            patch(
+                "szeckbot.web.routes.validate_http_url_async",
+                new=AsyncMock(return_value=target),
+            ),
+            patch("szeckbot.web.routes.safe_fetch_bytes", new=jpg_mock),
+        ):
+            r_ok_1 = await client.get(
+                f"/api/artwork?url={target}",
+                headers=auth_headers,
+            )
+            assert r_ok_1.status == 200
+            assert await r_ok_1.read() == jpeg_bytes
+            assert r_ok_1.headers["Content-Type"] == "image/jpeg"
+            assert r_ok_1.headers["X-Content-Type-Options"] == "nosniff"
+            assert r_ok_1.headers["Content-Disposition"] == "inline"
+            assert r_ok_1.headers["Cache-Control"] == "private, max-age=600"
+            assert jpg_mock.await_count == 1
+
+            # Second request served from LRU cache without refetching upstream.
+            r_ok_2 = await client.get(
+                f"/api/artwork?url={target}",
+                headers=auth_headers,
+            )
+            assert r_ok_2.status == 200
+            assert await r_ok_2.read() == jpeg_bytes
+            assert r_ok_2.headers["Content-Type"] == "image/jpeg"
+            assert r_ok_2.headers["X-Content-Type-Options"] == "nosniff"
+            assert jpg_mock.await_count == 1
+    finally:
+        await client.close()
+        await bot.close()
