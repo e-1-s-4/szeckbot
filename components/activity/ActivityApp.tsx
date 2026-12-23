@@ -68,6 +68,7 @@ import {
 } from "@/lib/i18n";
 
 type ActivityTab = "queue" | "lyrics" | "trivia" | "room";
+type VisualizerMode = "spectrum" | "wave" | "orb";
 
 const getServerLocale = (): UiLocale => "en";
 
@@ -258,6 +259,23 @@ export function ActivityApp() {
   const analyserRef = useRef<AnalyserNode | null>(null);
   const mediaSrcNodeRef = useRef<{ el: HTMLAudioElement; node: MediaElementAudioSourceNode } | null>(null);
   const fftBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const [vizMode, setVizMode] = useState<VisualizerMode>(() => {
+    if (typeof window === "undefined") {
+      return "spectrum";
+    }
+    try {
+      const saved = window.localStorage.getItem("szeckbot:viz-mode");
+      if (saved === "spectrum" || saved === "wave" || saved === "orb") {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return "spectrum";
+  });
+  const vizBarsRef = useRef<Float32Array>(new Float32Array(56));
+  const vizPeaksRef = useRef<Float32Array>(new Float32Array(56));
+  const vizPeakHoldRef = useRef<Float32Array>(new Float32Array(56));
 
   // Lyrics & Karaoke
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -910,9 +928,20 @@ export function ActivityApp() {
     }
   }, [streamSrc, playbackState, currentIsLive, serverTimeMs]);
 
-  // Interactive HTML5 Canvas spectrum visualizer driven by effective speed & live PCM audio levels
+  // HiDPI multi-mode HTML5 Canvas visualizer driven by Web Audio FFT, live PCM levels, or beat-synced harmonics
   const effectiveSpeed = playerState ? resolveEffectiveSpeed(playerState) : 1;
   const bassBoost = playerState?.filterProfile?.bass ?? 0;
+  const activeFilterKey = playerState?.filterProfile?.key ?? "off";
+  const activeBackendName = playerState?.activeBackend ?? "ffmpeg";
+  const handleVizModeChange = useCallback((mode: VisualizerMode) => {
+    setVizMode(mode);
+    try {
+      window.localStorage.setItem("szeckbot:viz-mode", mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) {
@@ -926,39 +955,90 @@ export function ActivityApp() {
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+    const palette = currentIsLive
+      ? { a: "#FB7185", b: "#F43F5E", c: "#FBBF24", glow: "rgba(244, 63, 94, 0.35)" }
+      : activeFilterKey === "lofi" || activeFilterKey === "soft" || activeFilterKey === "jazz"
+        ? { a: "#34D399", b: "#22D3EE", c: "#818CF8", glow: "rgba(34, 211, 238, 0.30)" }
+        : activeFilterKey === "nightcore" ||
+            activeFilterKey === "party" ||
+            activeFilterKey === "bassboost" ||
+            activeFilterKey === "bassboost_high" ||
+            activeFilterKey === "electronic"
+          ? { a: "#C084FC", b: "#6366F1", c: "#38BDF8", glow: "rgba(168, 85, 247, 0.36)" }
+          : { a: "#818CF8", b: "#6366F1", c: "#22D3EE", glow: "rgba(99, 102, 241, 0.32)" };
+
+    const syncCanvasSize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+      const cssW = Math.max(200, Math.round(rect.width || 680));
+      const cssH = Math.max(76, Math.round(rect.height || 104));
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { w: cssW, h: cssH };
+    };
+
+    let dims = syncCanvasSize();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => {
+        dims = syncCanvasSize();
+      });
+      ro.observe(canvas);
+    }
+
+    const barCount = 48;
+    const smoothBars = vizBarsRef.current;
+    const peakCaps = vizPeaksRef.current;
+    const peakHold = vizPeakHoldRef.current;
+
     let rafId = 0;
     let phase = 0;
     let smoothRms = 0;
     let smoothPeak = 0;
+    let lastTime = performance.now();
 
-    const drawFrame = () => {
-      const w = canvas.width;
-      const h = canvas.height;
+    const drawRoundRect = (x: number, y: number, w: number, h: number, r: number) => {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    };
+
+    const drawFrame = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.008, (now - lastTime) / 1000));
+      lastTime = now;
+      const { w, h } = dims;
       ctx.clearRect(0, 0, w, h);
-      const bars = 36;
-      const gap = 3;
-      const barWidth = Math.max(3, (w - gap * (bars - 1)) / bars);
+
       const isPlaying = playbackState === "playing";
       const liveLevel = audioLevelRef.current;
 
       if (isPlaying && liveLevel.live) {
-        // Fast attack, smooth exponential decay toward live backend PCM RMS/peak levels
         const targetRms = liveLevel.rms;
         const targetPeak = liveLevel.peak;
-        smoothRms += (targetRms - smoothRms) * (targetRms > smoothRms ? 0.35 : 0.12);
-        smoothPeak += (targetPeak - smoothPeak) * (targetPeak > smoothPeak ? 0.4 : 0.1);
+        smoothRms += (targetRms - smoothRms) * (targetRms > smoothRms ? 0.38 : 0.14);
+        smoothPeak += (targetPeak - smoothPeak) * (targetPeak > smoothPeak ? 0.45 : 0.12);
       } else {
-        smoothRms *= 0.85;
-        smoothPeak *= 0.85;
+        smoothRms *= 0.9;
+        smoothPeak *= 0.9;
       }
 
-      if (isPlaying && !reducedMotion) {
-        phase += 0.085 * effectiveSpeed;
+      if (!reducedMotion) {
+        phase += dt * (isPlaying ? 3.2 * effectiveSpeed : 0.75);
       }
-
-      const drive = liveLevel.live
-        ? Math.min(1.35, Math.max(0.08, smoothRms * 2.2 + smoothPeak * 0.45))
-        : 1.0;
 
       const analyser = analyserRef.current;
       const fftBins = fftBinsRef.current;
@@ -972,53 +1052,260 @@ export function ActivityApp() {
         useFft = energySum > 32;
       }
 
-      for (let i = 0; i < bars; i += 1) {
-        let clamped: number;
+      // Compute smooth per-band energy in [0..1]
+      const kickPulse = isPlaying
+        ? Math.pow(Math.max(0, Math.sin(phase * 1.65)), 6) * (0.28 + Math.max(0, bassBoost) * 0.025)
+        : 0;
+      const liveDrive = liveLevel.live
+        ? Math.min(1.35, Math.max(0.18, smoothRms * 2.15 + smoothPeak * 0.48))
+        : 1.0;
+
+      for (let i = 0; i < barCount; i += 1) {
+        const t = i / (barCount - 1);
+        let target: number;
         if (useFft && fftBins) {
-          const binIdx = Math.min(
-            fftBins.length - 1,
-            Math.floor((i / bars) * (fftBins.length * 0.78)),
-          );
-          const norm = fftBins[binIdx] / 255.0;
-          const bassWeight = i < 10 ? 1 + Math.max(0, bassBoost) * 0.03 : 1;
-          clamped = Math.min(0.96, Math.max(0.06, norm * bassWeight));
+          // Logarithmic bin spacing so bass, mids, and sparkling highs stay balanced
+          const maxBin = Math.max(1, Math.floor(fftBins.length * 0.82));
+          const lo = Math.floor(Math.pow(i / barCount, 1.45) * maxBin);
+          const hi = Math.max(lo + 1, Math.floor(Math.pow((i + 1) / barCount, 1.45) * maxBin));
+          let sum = 0;
+          let count = 0;
+          for (let b = lo; b < Math.min(hi, fftBins.length); b += 1) {
+            sum += fftBins[b];
+            count += 1;
+          }
+          const avg = count > 0 ? sum / (count * 255) : 0;
+          const bassTilt = t < 0.28 ? 1 + (0.28 - t) * (0.45 + Math.max(0, bassBoost) * 0.04) : 1 + t * 0.16;
+          target = Math.min(0.98, Math.max(0.05, avg * bassTilt));
+        } else if (isPlaying) {
+          const bell = 1 - Math.abs(t - 0.5) * 1.15;
+          const wave1 = Math.sin(phase * 1.35 + i * 0.34) * 0.5 + 0.5;
+          const wave2 = Math.cos(phase * 0.82 - i * 0.22) * 0.5 + 0.5;
+          const wave3 = Math.sin(phase * 2.1 + i * 0.67) * 0.5 + 0.5;
+          const subWeight = t < 0.25 ? 1.18 + Math.max(0, bassBoost) * 0.03 : t > 0.78 ? 0.78 : 1.0;
+          const raw =
+            (0.16 + wave1 * 0.34 + wave2 * 0.24 + wave3 * 0.16 + (t < 0.32 ? kickPulse * 0.9 : kickPulse * 0.3)) *
+            (0.58 + 0.52 * bell) *
+            subWeight *
+            liveDrive;
+          target = Math.min(0.96, Math.max(0.07, raw));
         } else {
-          const bassWeight = i < 10 ? 1 + Math.max(0, bassBoost) * 0.04 : 1;
-          const centerShape = 1 - Math.abs(i - (bars - 1) / 2) / (bars * 0.85);
-          const energy = isPlaying
-            ? (0.22 +
-                0.4 * Math.abs(Math.sin(phase + i * 0.42)) +
-                0.24 * Math.abs(Math.cos(phase * 0.7 - i * 0.25))) *
-              bassWeight *
-              (liveLevel.live ? drive * (0.65 + 0.55 * centerShape) : 1.0)
-            : 0.12;
-          clamped = Math.min(0.95, Math.max(0.06, energy));
+          // Calm ambient breathing line when paused/idle
+          target = 0.06 + (Math.sin(phase * 0.9 + i * 0.28) * 0.5 + 0.5) * 0.05;
         }
-        const barH = Math.round(clamped * (h - 6));
-        const x = i * (barWidth + gap);
-        const y = h - barH;
-        ctx.fillStyle = isPlaying
-          ? (useFft && clamped > 0.82) || (liveLevel.live && smoothPeak > 0.85 && clamped > 0.78)
-            ? "#A5B4FC"
-            : i % 3 === 0
-              ? "#818CF8"
-              : "#6366F1"
-          : "rgba(148, 163, 184, 0.25)";
-        ctx.fillRect(x, y, barWidth, barH);
+
+        const prev = smoothBars[i] || 0;
+        const rate = target > prev ? 0.36 : 0.14;
+        smoothBars[i] = prev + (target - prev) * rate;
+
+        if (smoothBars[i] >= (peakCaps[i] || 0)) {
+          peakCaps[i] = smoothBars[i];
+          peakHold[i] = 14;
+        } else if ((peakHold[i] || 0) > 0) {
+          peakHold[i] = (peakHold[i] || 0) - 1;
+        } else {
+          peakCaps[i] = Math.max(smoothBars[i], (peakCaps[i] || 0) - dt * 0.85);
+        }
       }
 
-      if (isPlaying && !reducedMotion) {
+      // Subtle horizon background grid line
+      const avgEnergy = smoothBars.reduce((acc, v) => acc + v, 0) / barCount;
+      const ambientGrad = ctx.createRadialGradient(w / 2, h * 0.72, 8, w / 2, h * 0.72, w * 0.55);
+      ambientGrad.addColorStop(0, isPlaying ? palette.glow.replace(/[\d.]+\)$/, `${(0.12 + avgEnergy * 0.22).toFixed(2)})`) : "rgba(99, 102, 241, 0.05)");
+      ambientGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = ambientGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      if (vizMode === "spectrum") {
+        const horizon = Math.round(h * 0.78);
+        const gap = w >= 420 ? 3.5 : 2;
+        const barW = Math.max(2.5, (w - gap * (barCount - 1)) / barCount);
+
+        const barGrad = ctx.createLinearGradient(0, 6, 0, horizon);
+        barGrad.addColorStop(0, palette.c);
+        barGrad.addColorStop(0.45, palette.a);
+        barGrad.addColorStop(1, palette.b);
+
+        const reflGrad = ctx.createLinearGradient(0, horizon, 0, h);
+        reflGrad.addColorStop(0, palette.b + "55");
+        reflGrad.addColorStop(1, "rgba(0,0,0,0)");
+
+        // Hairline baseline
+        ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+        ctx.fillRect(0, horizon, w, 1);
+
+        for (let i = 0; i < barCount; i += 1) {
+          const val = smoothBars[i] || 0;
+          const peakVal = peakCaps[i] || val;
+          const barH = Math.max(3, val * (horizon - 10));
+          const x = i * (barW + gap);
+          const y = horizon - barH;
+
+          // Main rounded bar
+          ctx.fillStyle = isPlaying ? barGrad : "rgba(148, 163, 184, 0.28)";
+          drawRoundRect(x, y, barW, barH, Math.min(3, barW / 2));
+          ctx.fill();
+
+          // Soft mirror reflection below horizon
+          if (isPlaying) {
+            const reflH = Math.min(h - horizon - 2, barH * 0.34);
+            ctx.fillStyle = reflGrad;
+            drawRoundRect(x, horizon + 2, barW, reflH, 2);
+            ctx.fill();
+
+            // Glowing peak-hold cap
+            const capY = Math.max(2, horizon - peakVal * (horizon - 10) - 3);
+            ctx.fillStyle = peakVal > 0.72 ? "#F8FAFC" : palette.c;
+            ctx.globalAlpha = Math.min(1, 0.45 + peakVal * 0.55);
+            drawRoundRect(x, capY, barW, 2.2, 1.1);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+          }
+        }
+      } else if (vizMode === "wave") {
+        const midY = h / 2;
+        const ampMax = h * 0.43;
+
+        const strokeGrad = ctx.createLinearGradient(0, 0, w, 0);
+        strokeGrad.addColorStop(0, palette.b);
+        strokeGrad.addColorStop(0.5, palette.c);
+        strokeGrad.addColorStop(1, palette.a);
+
+        // Filled symmetrical harmonic ribbon
+        ctx.beginPath();
+        for (let i = 0; i < barCount; i += 1) {
+          const x = (i / (barCount - 1)) * w;
+          const val = smoothBars[i] || 0;
+          const mod = Math.sin(phase * 1.4 + i * 0.4) * 0.12;
+          const y = midY - Math.max(2, (val + mod * (isPlaying ? 0.5 : 0)) * ampMax);
+          if (i === 0) ctx.moveTo(x, y);
+          else {
+            const prevX = ((i - 1) / (barCount - 1)) * w;
+            ctx.quadraticCurveTo(prevX, midY - (smoothBars[i - 1] || 0) * ampMax, (prevX + x) / 2, (y + midY - (smoothBars[i - 1] || 0) * ampMax) / 2);
+          }
+        }
+        for (let i = barCount - 1; i >= 0; i -= 1) {
+          const x = (i / (barCount - 1)) * w;
+          const val = smoothBars[i] || 0;
+          const mod = Math.cos(phase * 1.15 - i * 0.35) * 0.1;
+          const y = midY + Math.max(2, (val + mod * (isPlaying ? 0.45 : 0)) * ampMax);
+          ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+
+        const ribbonFill = ctx.createLinearGradient(0, midY - ampMax, 0, midY + ampMax);
+        ribbonFill.addColorStop(0, palette.c + "42");
+        ribbonFill.addColorStop(0.5, palette.b + "22");
+        ribbonFill.addColorStop(1, palette.a + "42");
+        ctx.fillStyle = isPlaying ? ribbonFill : "rgba(148, 163, 184, 0.12)";
+        ctx.fill();
+
+        // Crisp luminous center waveform line
+        ctx.beginPath();
+        for (let i = 0; i <= 96; i += 1) {
+          const t = i / 96;
+          const x = t * w;
+          const idx = t * (barCount - 1);
+          const i0 = Math.floor(idx);
+          const i1 = Math.min(barCount - 1, i0 + 1);
+          const frac = idx - i0;
+          const env = (smoothBars[i0] || 0) * (1 - frac) + (smoothBars[i1] || 0) * frac;
+          const carrier = isPlaying
+            ? Math.sin(t * Math.PI * 10 + phase * 2.4) * 0.7 + Math.sin(t * Math.PI * 19 - phase * 1.6) * 0.3
+            : Math.sin(t * Math.PI * 4 + phase * 0.8) * 0.45;
+          const y = midY + carrier * env * ampMax * 0.92;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = isPlaying ? strokeGrad : "rgba(148, 163, 184, 0.35)";
+        ctx.lineWidth = isPlaying ? 2.1 : 1.3;
+        ctx.shadowColor = isPlaying ? palette.glow : "transparent";
+        ctx.shadowBlur = isPlaying ? 10 : 0;
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // Baseline
+        ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+        ctx.fillRect(0, midY, w, 1);
+      } else {
+        // Radial beat-reactive Orb halo mode
+        const cx = w / 2;
+        const cy = h / 2;
+        const baseR = Math.min(w, h) * 0.23;
+        const pulseR = baseR + (isPlaying ? avgEnergy * (Math.min(w, h) * 0.12) + kickPulse * 6 : 0);
+
+        // Soft glowing core
+        const coreGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, pulseR * 1.9);
+        coreGrad.addColorStop(0, isPlaying ? palette.c + "66" : "rgba(148,163,184,0.16)");
+        coreGrad.addColorStop(0.55, isPlaying ? palette.b + "28" : "rgba(148,163,184,0.06)");
+        coreGrad.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, pulseR * 1.9, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Radial frequency spokes
+        const spokes = 44;
+        for (let i = 0; i < spokes; i += 1) {
+          const angle = (i / spokes) * Math.PI * 2 - Math.PI / 2 + (isPlaying && !reducedMotion ? phase * 0.08 : 0);
+          const bin = Math.floor((Math.abs((i / spokes) * 2 - 1)) * (barCount - 1));
+          const mag = smoothBars[bin] || 0;
+          const r0 = pulseR + 3;
+          const r1 = r0 + Math.max(2, mag * Math.min(w * 0.12, h * 0.34));
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(angle) * r0, cy + Math.sin(angle) * r0);
+          ctx.lineTo(cx + Math.cos(angle) * r1, cy + Math.sin(angle) * r1);
+          ctx.strokeStyle = isPlaying ? (i % 2 === 0 ? palette.c : palette.a) : "rgba(148, 163, 184, 0.25)";
+          ctx.lineWidth = 2;
+          ctx.lineCap = "round";
+          ctx.stroke();
+        }
+
+        // Crisp inner ring
+        ctx.beginPath();
+        ctx.arc(cx, cy, pulseR, 0, Math.PI * 2);
+        ctx.strokeStyle = isPlaying ? palette.c : "rgba(148, 163, 184, 0.32)";
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        // Side ambient meter wings so wide Activity cards feel balanced
+        const sideW = Math.max(0, cx - pulseR - 46);
+        if (sideW > 28) {
+          const wingBars = 12;
+          const wGap = 4;
+          const wBarW = Math.max(2, Math.min(6, (sideW - wGap * (wingBars - 1)) / wingBars));
+          for (let i = 0; i < wingBars; i += 1) {
+            const val = smoothBars[i * 3] || 0;
+            const wh = Math.max(2, val * (h * 0.56));
+            const alpha = (1 - i / wingBars) * (isPlaying ? 0.55 : 0.2);
+            ctx.fillStyle = palette.a;
+            ctx.globalAlpha = alpha;
+            const lx = cx - pulseR - 36 - i * (wBarW + wGap) - wBarW;
+            const rx = cx + pulseR + 36 + i * (wBarW + wGap);
+            drawRoundRect(lx, cy - wh / 2, wBarW, wh, 2);
+            ctx.fill();
+            drawRoundRect(rx, cy - wh / 2, wBarW, wh, 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+        }
+      }
+
+      if (!reducedMotion) {
         rafId = window.requestAnimationFrame(drawFrame);
       }
     };
 
-    drawFrame();
+    rafId = window.requestAnimationFrame(drawFrame);
     return () => {
       if (rafId) {
         window.cancelAnimationFrame(rafId);
       }
+      if (ro) {
+        ro.disconnect();
+      }
     };
-  }, [playbackState, effectiveSpeed, bassBoost, streamSrc]);
+  }, [playbackState, effectiveSpeed, bassBoost, streamSrc, vizMode, currentIsLive, activeFilterKey]);
 
   const postAction = async (
     subpath: string,
@@ -1476,14 +1763,49 @@ export function ActivityApp() {
           </div>
         </div>
 
-        {/* Live Canvas Spectrum Visualizer */}
-        <div className="rounded-md border border-white/5 bg-[#0B0E14] px-3 py-2">
+        {/* HiDPI Multi-Mode Audio Visualizer */}
+        <div className="rounded-lg border border-white/10 bg-[#0A0D14] px-3 pt-2 pb-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              {playbackState === "playing"
+                ? streamSrc
+                  ? "LIVE FFT"
+                  : activeBackendName === "lavalink"
+                    ? `LAVALINK${playerState?.lavalinkHealth?.pingMs != null ? ` · ${playerState.lavalinkHealth.pingMs}ms` : ""}`
+                    : "PCM SIGNAL"
+                : "STANDBY"}
+            </span>
+            <div className="flex items-center gap-1" role="tablist" aria-label="Visualizer mode">
+              {(
+                [
+                  ["spectrum", "Bars"],
+                  ["wave", "Wave"],
+                  ["orb", "Orb"],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={vizMode === mode}
+                  onClick={() => handleVizModeChange(mode)}
+                  className={`rounded px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
+                    vizMode === mode
+                      ? "bg-indigo-500/25 text-indigo-200 border border-indigo-400/40"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <canvas
             ref={canvasRef}
             width={680}
-            height={52}
-            className="h-12 w-full"
-            aria-label="Live audio spectrum visualizer"
+            height={104}
+            className="h-24 sm:h-28 w-full block"
+            aria-label={`Live audio ${vizMode} visualizer`}
           />
         </div>
 

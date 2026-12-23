@@ -302,6 +302,11 @@ def _build_status_line(
     elif player.sleep_deadline is not None:
         rem = max(0, int(player.sleep_deadline - time.monotonic()))
         parts.append(f"Sleep {format_compact_duration(rem)}")
+    if len(player.queue) > 0:
+        q_count = len(player.queue)
+        parts.append(f"{q_count} up next")
+    if player.active_backend == "lavalink":
+        parts.append("LL·Bridge" if getattr(player, "_lavalink_used_http_bridge", False) else "LL")
     return "-# " + "  ·  ".join(parts)
 
 

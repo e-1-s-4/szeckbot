@@ -126,6 +126,18 @@ export interface PlayerStatePayload {
     underruns: number;
     pcmFrames: number;
   };
+  lavalinkHealth?: {
+    nodeName: string;
+    pingMs: number | null;
+    framesSent: number;
+    framesDeficit: number;
+    framesNulled: number;
+    players: number;
+    playingPlayers: number;
+    cpuLoad: number;
+    memoryUsedMb: number | null;
+    sourceMode: "native" | "http-bridge";
+  };
   current: TrackItem | null;
   queue: QueueItem[];
   queueLength: number;

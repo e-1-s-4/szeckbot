@@ -236,14 +236,23 @@ class Szeckbot(commands.AutoShardedBot):
         exc_info: dict[str, Any] = raw_exc if isinstance(raw_exc, dict) else {}
         exc_msg = str(exc_info.get("message") or payload)
         current_track = getattr(player, "current", None)
-        provider = (
+        active_ll_provider = getattr(player, "_lavalink_active_provider", None)
+        raw_provider = (
             getattr(getattr(current_track, "metadata", None), "provider", "youtube")
             if current_track is not None
             else "youtube"
         )
+        provider = str(active_ll_provider or raw_provider or "youtube")
         used_bridge = bool(getattr(player, "_lavalink_used_http_bridge", False))
         tripped = False
         lavalink_mgr = getattr(self, "lavalink", None)
+        if not active_ll_provider and not used_bridge and lavalink_mgr is not None:
+            supports_source = getattr(lavalink_mgr, "supports_source", None)
+            if callable(supports_source) and supports_source(provider) is False:
+                provider = str(
+                    getattr(getattr(self, "config", None), "default_search_source", "youtube")
+                    or "youtube"
+                ).lower()
         if used_bridge:
             record_bridge_fail = getattr(lavalink_mgr, "record_http_bridge_failure", None)
             tripped = bool(record_bridge_fail(exc_msg)) if callable(record_bridge_fail) else False

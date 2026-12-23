@@ -93,8 +93,8 @@ lavalink:
     nonAllocatingFrameBuffer: false
     bufferDurationMs: 800
     frameBufferDurationMs: 10000
-    opusEncodingQuality: 7
-    resamplingQuality: MEDIUM
+    opusEncodingQuality: 10
+    resamplingQuality: HIGH
     trackStuckThresholdMs: 10000
     useSeekGhosting: true
     youtubePlaylistLoadLimit: 6

@@ -170,6 +170,11 @@ async def _serialize_base_guild_state(
             "underruns": int(audio_health.get("underruns", 0)),
             "pcmFrames": int(audio_health.get("pcmFrames", 0)),
         },
+        **(
+            {"lavalinkHealth": audio_health["lavalink"]}
+            if isinstance(audio_health.get("lavalink"), dict)
+            else {}
+        ),
         "current": current_payload,
         "queue": queue_payload,
         "queueLength": len(queue_payload),

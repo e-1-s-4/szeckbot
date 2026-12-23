@@ -414,34 +414,71 @@ export function TelemetryPanel({
                 )}
               </div>
 
-              {bufferHealth && (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                  {[
-                    ["Backend", (playerState?.activeBackend ?? "ffmpeg").toUpperCase()],
-                    ["Buffer Cushion", `${bufferHealth.bufferFrames * 20} ms`],
-                    ["Underruns", String(bufferHealth.underruns)],
-                    ["PCM Frames", String(bufferHealth.pcmFrames)],
-                    [
-                      "Level (RMS/Pk)",
-                      audioLevel
-                        ? `${Math.round(audioLevel.rms * 100)}% / ${Math.round(audioLevel.peak * 100)}%`
-                        : "—",
-                    ],
-                  ].map(([label, val]) => (
-                    <div
-                      key={String(label)}
-                      className="rounded-md border border-white/5 bg-[#0D111A] p-3"
-                    >
-                      <div className="text-[11px] uppercase tracking-wider text-slate-500">
-                        {label}
+              {(bufferHealth || playerState?.lavalinkHealth || lavalinkStatus) && (() => {
+                const isLavalinkActive =
+                  (playerState?.activeBackend ?? "").toLowerCase() === "lavalink";
+                const llHealth = playerState?.lavalinkHealth;
+                const fallbackNode =
+                  lavalinkStatus?.nodes.find((n) => n.connected && !n.draining) ??
+                  lavalinkStatus?.nodes.find((n) => n.connected) ??
+                  lavalinkStatus?.nodes[0];
+                const metrics: Array<[string, string]> = isLavalinkActive
+                  ? [
+                      [
+                        "Backend",
+                        llHealth?.sourceMode === "http-bridge"
+                          ? "LAVALINK (BRIDGE)"
+                          : "LAVALINK",
+                      ],
+                      [
+                        "Node Ping",
+                        (llHealth?.pingMs ?? fallbackNode?.pingMs) != null
+                          ? `${llHealth?.pingMs ?? fallbackNode?.pingMs} ms`
+                          : "—",
+                      ],
+                      [
+                        "Frames Sent",
+                        String(llHealth?.framesSent ?? fallbackNode?.framesSent ?? 0),
+                      ],
+                      [
+                        "Deficit / Nulled",
+                        `${llHealth?.framesDeficit ?? fallbackNode?.framesDeficit ?? 0} / ${llHealth?.framesNulled ?? fallbackNode?.framesNulled ?? 0}`,
+                      ],
+                      [
+                        "Audio Node",
+                        llHealth?.nodeName || fallbackNode?.name || "—",
+                      ],
+                    ]
+                  : [
+                      ["Backend", (playerState?.activeBackend ?? "ffmpeg").toUpperCase()],
+                      ["Buffer Cushion", `${(bufferHealth?.bufferFrames ?? 0) * 20} ms`],
+                      ["Underruns", String(bufferHealth?.underruns ?? 0)],
+                      ["PCM Frames", String(bufferHealth?.pcmFrames ?? 0)],
+                      [
+                        "Level (RMS/Pk)",
+                        audioLevel
+                          ? `${Math.round(audioLevel.rms * 100)}% / ${Math.round(audioLevel.peak * 100)}%`
+                          : "—",
+                      ],
+                    ];
+                return (
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                    {metrics.map(([label, val]) => (
+                      <div
+                        key={label}
+                        className="rounded-md border border-white/5 bg-[#0D111A] p-3"
+                      >
+                        <div className="text-[11px] uppercase tracking-wider text-slate-500">
+                          {label}
+                        </div>
+                        <div className="mt-1 truncate font-mono text-sm font-semibold text-slate-100 tabular-nums">
+                          {val}
+                        </div>
                       </div>
-                      <div className="mt-1 font-mono text-sm font-semibold text-slate-100 tabular-nums">
-                        {val}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
+                    ))}
+                  </div>
+                );
+              })()}
 
               {opsNotice && (
                 <div

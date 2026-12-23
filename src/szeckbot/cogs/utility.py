@@ -104,14 +104,29 @@ class UtilityCog(commands.Cog):
     @app_commands.command(name="ping", description="Check gateway latency and active voice players")
     async def ping_cmd(self, interaction: discord.Interaction) -> None:
         latency_ms = round(self.bot.latency * 1000)
-        dot = "🟢" if latency_ms < 100 else ("🟡" if latency_ms < 250 else "🔴")
+        dot = "🟢" if latency_ms < 120 else ("🟡" if latency_ms <= 260 else "🔴")
+        ll = getattr(self.bot, "lavalink", None)
+        audio_line = f"Backend **{self.bot.config.audio_backend.upper()}**"
+        if ll is not None and ll.configured:
+            ll_h = ll.health()
+            best = (
+                ll.best_node()
+                if callable(getattr(ll, "best_node", None))
+                else None
+            )
+            ping_ms = getattr(best, "ping_ms", None) if best is not None else None
+            ll_bit = f"{ll_h.healthy_nodes}/{ll_h.node_count} nodes"
+            if ping_ms is not None:
+                ll_bit += f" · `{ping_ms}ms`"
+            audio_line = f"Lavalink **{ll_bit}**"
         embed = info_embed(
             "Pong!",
             (
                 f"### {dot} Gateway Latency: **{latency_ms}ms**\n"
-                f"-# Servers **{len(self.bot.guilds)}**  ·  "
-                f"Active Voice Players **{self.bot.players.active_count()}**  ·  "
-                f"Queued Tracks **{self.bot.players.total_queued_count()}**"
+                f"-# {audio_line}  ·  "
+                f"Servers **{len(self.bot.guilds)}**  ·  "
+                f"Players **{self.bot.players.active_count()}**  ·  "
+                f"Queued **{self.bot.players.total_queued_count()}**"
             ),
         )
         await interaction.response.send_message(embed=embed)
@@ -147,17 +162,34 @@ class UtilityCog(commands.Cog):
         lines.append(f"**[OK] SQLite Round-Trip:** {db_ms:.2f}ms")
         lines.append(f"**[OK] Audio Backend:** `{self.bot.config.audio_backend}`")
         lines.append(f"**[OK] FFmpeg Slots:** `{active_ffmpeg_count()}/{get_ffmpeg_cap()}` active")
+        hints: list[str] = []
         ll = getattr(self.bot, "lavalink", None)
         if ll is not None and ll.configured:
             ll_h = ll.health()
             tag = "OK" if ll_h.healthy else "WARN"
             lines.append(f"**[{tag}] Lavalink Pool:** {ll_h.detail}")
+            cds = ll.provider_cooldowns()
+            if cds:
+                cd_str = ", ".join(f"`{k}` ({secs}s)" for k, secs in cds.items())
+                lines.append(f"**[WARN] Source Cooldowns:** {cd_str}")
+                hints.append(
+                    "Run `/lavalink clearcooldown` after fixing upstream source errors (or enable `remoteCipher` / `yt-cipher` for YouTube)."
+                )
         if metrics is not None:
+            total_failures = (
+                metrics.ffmpeg_failures + metrics.extraction_failures + metrics.playback_failures
+            )
             lines.append(
                 f"**[INFO] Operational Metrics:** played=`{metrics.tracks_played}` "
                 f"recoveries=`{metrics.stream_recoveries}` cache_hit=`{metrics.cache_hit_rate * 100:.1f}%` "
-                f"failures=`{metrics.ffmpeg_failures + metrics.extraction_failures + metrics.playback_failures}`"
+                f"failures=`{total_failures}`"
             )
+            if total_failures > 0 and metrics.tracks_played > 0:
+                hints.append(
+                    "High recovery/failure count usually indicates upstream YouTube throttles or expired streams — try `/lavalink nodes` to check frame deficit/nulled."
+                )
+        if hints:
+            lines.append("\n-# " + "  ·  ".join(hints))
         await interaction.response.send_message(
             embed=info_embed("Szeckbot System Diagnostics", "\n".join(lines)),
             ephemeral=True,
@@ -427,18 +459,22 @@ class LavalinkCog(
         cd_text = (
             ", ".join(f"`{k}` ({secs}s)" for k, secs in cooldowns.items()) if cooldowns else "none"
         )
-        embed = info_embed(
-            "Lavalink Pool Status",
-            (
-                f"**Configured Mode:** `{backend_mode}`\n"
-                f"**Active Backend Here:** `{active_here}`\n"
-                f"**Pool Health:** {'Healthy' if h.healthy else 'Degraded'} — {h.detail}\n"
-                f"**Draining Nodes:** `{draining_count}` | **Failovers:** `{st.failover_events}`\n"
-                f"**Playing Players:** `{st.active_players}` | **Cooldowns:** {cd_text}\n"
-                f"**Avg CPU Load:** `{f'{st.cpu_load * 100:.1f}%' if st.cpu_load is not None else 'n/a'}` | "
-                f"**Total RAM Used:** `{f'{st.memory_mb:.1f} MiB' if st.memory_mb is not None else 'n/a'}`"
-            ),
+        health_dot = "🟢" if h.healthy else "🟡"
+        body = (
+            f"### {health_dot} {'Healthy' if h.healthy else 'Degraded'} — {h.detail}\n"
+            f"-# Configured **`{backend_mode}`**  ·  Active here **`{active_here}`**  ·  "
+            f"Playing **`{st.active_players}`**\n\n"
+            f"**Draining Nodes:** `{draining_count}`  ·  **Failovers:** `{st.failover_events}`\n"
+            f"**Avg CPU Load:** `{f'{st.cpu_load * 100:.1f}%' if st.cpu_load is not None else 'n/a'}`  ·  "
+            f"**Total RAM Used:** `{f'{st.memory_mb:.1f} MiB' if st.memory_mb is not None else 'n/a'}`\n"
+            f"**Cooldowns:** {cd_text}"
         )
+        if cooldowns:
+            body += (
+                "\n\n-# Tip: Use `/lavalink clearcooldown` to reset cooldowns, "
+                "or enable `remoteCipher` (`yt-cipher`) if YouTube deciphering fails."
+            )
+        embed = info_embed("Lavalink Pool Status", body)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
@@ -457,22 +493,30 @@ class LavalinkCog(
         for node in snap.get("nodes", []):
             if not node.get("connected"):
                 state = "OFFLINE"
+                dot = "🔴"
             elif node.get("draining"):
                 state = "DRAINING"
+                dot = "🟡"
             else:
                 state = "READY"
+                dot = "🟢"
             ver = node.get("version") or "unknown"
             ping = f"{node['pingMs']}ms" if node.get("pingMs") is not None else "n/a"
             plugins = ", ".join(node.get("plugins") or []) or "none"
             assigned = node.get("assignedGuilds", 0)
+            sent = node.get("framesSent", 0)
+            deficit = node.get("framesDeficit", 0)
+            nulled = node.get("framesNulled", 0)
             lines.append(
-                f"**[{state}] {node.get('name')}** (`{node.get('uri')}`)\n"
-                f"Version: `{ver}` | Ping: `{ping}` | Players: `{node.get('playingPlayers', 0)}/{node.get('players', 0)}` "
-                f"| Pinned Guilds: `{assigned}` | Penalty: `{node.get('penalty', 0)}`\n"
-                f"CPU: `{node.get('lavalinkLoad', 0) * 100:.1f}%` | RAM: `{node.get('memoryUsedMb', 0)} MiB` | Plugins: `{plugins}`"
+                f"{dot} **[{state}] {node.get('name')}** (`{node.get('uri')}`)\n"
+                f"Version: `{ver}` · Ping: `{ping}` · Players: `{node.get('playingPlayers', 0)}/{node.get('players', 0)}` "
+                f"· Pinned: `{assigned}` · Penalty: `{node.get('penalty', 0)}`\n"
+                f"Frames: `{sent}` sent (`{deficit}` deficit / `{nulled}` nulled) · "
+                f"CPU: `{node.get('lavalinkLoad', 0) * 100:.1f}%` · RAM: `{node.get('memoryUsedMb', 0)} MiB`\n"
+                f"-# Plugins: `{plugins}`"
             )
             if node.get("lastError"):
-                lines.append(f"Last Error: `{str(node['lastError'])[:140]}`")
+                lines.append(f"-# Last Error: `{str(node['lastError'])[:140]}`")
         await interaction.response.send_message(
             embed=info_embed("Lavalink Nodes", "\n\n".join(lines) or "No nodes."),
             ephemeral=True,

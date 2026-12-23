@@ -956,36 +956,64 @@ export function LivePlayerConsole({
                   </p>
                 )}
 
-                {isPlaying && (playerState?.audioLevel || playerState?.bufferHealth) && (
+                {isPlaying && (playerState?.audioLevel || playerState?.bufferHealth || playerState?.lavalinkHealth) && (
                   <div className="flex flex-wrap items-center gap-3 pt-1 font-mono text-[10px] text-slate-400">
-                    {playerState.audioLevel && (
-                      <div className="flex items-center gap-1.5" title="Live Voice PCM Signal">
-                        <span>DSP</span>
-                        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/10">
-                          <div
-                            className="h-full bg-indigo-400 transition-[width] duration-100"
-                            style={{
-                              width: `${Math.min(100, Math.round(playerState.audioLevel.rms * 240))}%`,
-                            }}
-                          />
-                        </div>
-                        <span className="tabular-nums text-slate-300">
-                          {Math.round(playerState.audioLevel.peak * 100)}% pk
+                    {activeBackend === "LAVALINK" && playerState?.lavalinkHealth ? (
+                      <>
+                        <span className="tabular-nums text-emerald-400/90" title="Active Lavalink Audio Node">
+                          {playerState.lavalinkHealth.nodeName}
+                          {playerState.lavalinkHealth.pingMs != null
+                            ? ` · ${playerState.lavalinkHealth.pingMs} ms`
+                            : ""}
                         </span>
-                      </div>
-                    )}
-                    {playerState.bufferHealth && activeBackend === "FFMPEG" && (
-                      <span
-                        className={`tabular-nums ${
-                          playerState.bufferHealth.underruns > 0
-                            ? "text-amber-300"
-                            : "text-emerald-400/90"
-                        }`}
-                        title="PCM Ring Buffer Depth & Underrun Count"
-                      >
-                        BUF {(playerState.bufferHealth.bufferFrames * 0.02).toFixed(2)}s ·{" "}
-                        {playerState.bufferHealth.underruns} drops
-                      </span>
+                        <span
+                          className={`tabular-nums ${
+                            playerState.lavalinkHealth.framesDeficit > 0 ||
+                            playerState.lavalinkHealth.framesNulled > 0
+                              ? "text-amber-300"
+                              : "text-slate-300"
+                          }`}
+                          title="Lavalink Audio Frame Deficit / Nulled Frames"
+                        >
+                          {playerState.lavalinkHealth.sourceMode === "http-bridge"
+                            ? "HTTP BRIDGE"
+                            : "NATIVE"}{" "}
+                          · {playerState.lavalinkHealth.framesDeficit}/
+                          {playerState.lavalinkHealth.framesNulled} drops
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        {playerState?.audioLevel && (
+                          <div className="flex items-center gap-1.5" title="Live Voice PCM Signal">
+                            <span>DSP</span>
+                            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-white/10">
+                              <div
+                                className="h-full bg-indigo-400 transition-[width] duration-100"
+                                style={{
+                                  width: `${Math.min(100, Math.round(playerState.audioLevel.rms * 240))}%`,
+                                }}
+                              />
+                            </div>
+                            <span className="tabular-nums text-slate-300">
+                              {Math.round(playerState.audioLevel.peak * 100)}% pk
+                            </span>
+                          </div>
+                        )}
+                        {playerState?.bufferHealth && activeBackend === "FFMPEG" && (
+                          <span
+                            className={`tabular-nums ${
+                              playerState.bufferHealth.underruns > 0
+                                ? "text-amber-300"
+                                : "text-emerald-400/90"
+                            }`}
+                            title="PCM Ring Buffer Depth & Underrun Count"
+                          >
+                            BUF {(playerState.bufferHealth.bufferFrames * 0.02).toFixed(2)}s ·{" "}
+                            {playerState.bufferHealth.underruns} drops
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 )}

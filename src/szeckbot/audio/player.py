@@ -203,6 +203,7 @@ class GuildPlayer:
         self._active_backend: str = "ffmpeg"
         self._voice_generation: int = 0
         self._lavalink_active_encoded: str | None = None
+        self._lavalink_active_provider: str | None = None
         self._lavalink_ended_encoded: str | None = None
         self._lavalink_ended_gen: int | None = None
         self._lavalink_exception_gen: int | None = None
@@ -809,6 +810,7 @@ class GuildPlayer:
         self._track_wall_started = None
         self._pending_filter_reapply = False
         self._lavalink_active_encoded = None
+        self._lavalink_active_provider = None
         self._lavalink_ended_encoded = None
         self._lavalink_ended_gen = None
         self._lavalink_exception_gen = None
@@ -969,7 +971,11 @@ class GuildPlayer:
         )
         cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
         ll_provider_cooled_down = (
-            bool(cooled_down_fn(ready_meta.provider) or cooled_down_fn(effective_ll_provider))
+            bool(
+                cooled_down_fn(effective_ll_provider)
+                if meta_unsupported_on_ll
+                else (cooled_down_fn(ready_meta.provider) or cooled_down_fn(effective_ll_provider))
+            )
             if callable(cooled_down_fn)
             else False
         )
@@ -1081,6 +1087,7 @@ class GuildPlayer:
                 # TrackExceptionEvent / TrackEndEvent cannot race ahead and get dropped.
                 self._active_backend = "lavalink"
                 self._lavalink_active_encoded = encoded
+                self._lavalink_active_provider = effective_ll_provider
                 await ll.play_track(
                     self.guild_id,
                     encoded_track=encoded,
@@ -1105,6 +1112,7 @@ class GuildPlayer:
             except Exception as ll_exc:
                 self._active_backend = "ffmpeg"
                 self._lavalink_active_encoded = None
+                self._lavalink_active_provider = None
                 self._lavalink_used_http_bridge = False
                 self._pin_ffmpeg_session(f"lavalink fallback: {ll_exc}")
                 logger.warning(
@@ -1122,6 +1130,7 @@ class GuildPlayer:
         if not started_via_lavalink:
             self._active_backend = "ffmpeg"
             self._lavalink_active_encoded = None
+            self._lavalink_active_provider = None
             try:
                 if isinstance(vc, LavalinkVoiceClient) and isinstance(
                     vc.channel, (discord.VoiceChannel, discord.StageChannel)
@@ -1456,8 +1465,12 @@ class GuildPlayer:
                     else:
                         record_fail = getattr(ll, "record_provider_failure", None) if ll else None
                         if callable(record_fail):
+                            fail_provider = (
+                                getattr(self, "_lavalink_active_provider", None)
+                                or self.current.metadata.provider
+                            )
                             record_fail(
-                                self.current.metadata.provider,
+                                fail_provider,
                                 "premature track end on lavalink",
                             )
                 can_retry_bridge_fallback = (
@@ -1737,20 +1750,55 @@ class GuildPlayer:
         self._schedule_preresolve_locked()
 
     def audio_health(self) -> dict[str, Any]:
-        """Return non-blocking snapshot of PCM buffer health and live audio levels."""
+        """Return non-blocking snapshot of PCM buffer health, live levels, and Lavalink node stats."""
         src = self._active_source
         if src is None:
-            return {"bufferFrames": 0, "underruns": 0, "pcmFrames": 0, "rms": 0.0, "peak": 0.0}
-        pcm_frames, _ = src.pcm_stats if hasattr(src, "pcm_stats") else (0, 0)
-        buf_frames, underruns = src.pcm_buffer_stats if hasattr(src, "pcm_buffer_stats") else (0, 0)
-        rms, peak = src.audio_level if hasattr(src, "audio_level") else (0.0, 0.0)
-        return {
-            "bufferFrames": int(buf_frames),
-            "underruns": int(underruns),
-            "pcmFrames": int(pcm_frames),
-            "rms": float(rms),
-            "peak": float(peak),
-        }
+            result: dict[str, Any] = {
+                "bufferFrames": 0,
+                "underruns": 0,
+                "pcmFrames": 0,
+                "rms": 0.0,
+                "peak": 0.0,
+            }
+        else:
+            pcm_frames, _ = src.pcm_stats if hasattr(src, "pcm_stats") else (0, 0)
+            buf_frames, underruns = (
+                src.pcm_buffer_stats if hasattr(src, "pcm_buffer_stats") else (0, 0)
+            )
+            rms, peak = src.audio_level if hasattr(src, "audio_level") else (0.0, 0.0)
+            result = {
+                "bufferFrames": int(buf_frames),
+                "underruns": int(underruns),
+                "pcmFrames": int(pcm_frames),
+                "rms": float(rms),
+                "peak": float(peak),
+            }
+        if self._active_backend == "lavalink":
+            ll = self._lavalink_manager()
+            node = (
+                ll.get_guild_node(self.guild_id, assign=False)
+                if ll is not None and callable(getattr(ll, "get_guild_node", None))
+                else None
+            )
+            if node is not None:
+                stats = getattr(node, "stats", None)
+                result["lavalink"] = {
+                    "nodeName": str(getattr(node, "name", "")),
+                    "pingMs": getattr(node, "ping_ms", None),
+                    "framesSent": int(getattr(stats, "frames_sent", 0) or 0) if stats else 0,
+                    "framesDeficit": int(getattr(stats, "frames_deficit", 0) or 0) if stats else 0,
+                    "framesNulled": int(getattr(stats, "frames_nulled", 0) or 0) if stats else 0,
+                    "players": int(getattr(stats, "players", 0) or 0) if stats else 0,
+                    "playingPlayers": int(getattr(stats, "playing_players", 0) or 0)
+                    if stats
+                    else 0,
+                    "cpuLoad": round(float(getattr(stats, "lavalink_load", 0.0) or 0.0), 4)
+                    if stats
+                    else 0.0,
+                    "memoryUsedMb": getattr(stats, "memory_used_mb", None) if stats else None,
+                    "sourceMode": "http-bridge" if self._lavalink_used_http_bridge else "native",
+                }
+        return result
 
     def _schedule_preresolve_locked(self) -> None:
         from szeckbot.providers.metadata_resolver import is_metadata_only_url
