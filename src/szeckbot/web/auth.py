@@ -27,6 +27,7 @@ DISCORD_API_BASE = "https://discord.com/api/v10"
 SESSION_COOKIE_NAME = "szeckbot_session"
 OAUTH_STATE_COOKIE_NAME = "szeckbot_oauth_state"
 MAX_ACTIVE_SESSIONS = 2500
+MAX_OAUTH_STATES = 2000
 SESSION_TTL_SECONDS = 86_400 * 3
 
 
@@ -187,6 +188,9 @@ class SessionManager:
         for k, exp in list(self._oauth_states.items()):
             if exp < now:
                 self._oauth_states.pop(k, None)
+        while len(self._oauth_states) >= MAX_OAUTH_STATES:
+            oldest = next(iter(self._oauth_states))
+            self._oauth_states.pop(oldest, None)
         state = secrets.token_urlsafe(24)
         self._oauth_states[state] = now + 600.0
         return state

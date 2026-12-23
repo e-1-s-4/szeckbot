@@ -47,12 +47,12 @@ export function DeploymentGuide() {
         <div className="rounded-lg border border-white/10 bg-[#10131a] p-4 space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-300">
             <TerminalSquare className="h-3.5 w-3.5" />
-            SQLite v6 Persistence
+            SQLite v1 Clean Schema
           </div>
           <p className="text-xs leading-relaxed text-zinc-400">
             WAL-mode <code className="font-mono text-zinc-200">aiosqlite</code> stores guild
             policies, shared playlists with voting, queue snapshots, playback position &amp; filter
-            sessions, sync offsets, and play analytics (forward migrations v1–v6).
+            sessions, player style, sync offsets, and play analytics in one clean schema.
           </p>
         </div>
       </div>

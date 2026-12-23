@@ -44,7 +44,7 @@ Discord Gateway & Voice (DAVE E2EE: discord.py + davey + PyNaCl)
         │
         ├── Persistence (src/szeckbot/db/)
         │     ├── database.py     (aiosqlite WAL connection + off-loop safety)
-        │     ├── migrations.py   (Versioned idempotent migrations v1 → v5)
+        │     ├── migrations.py   (Unified clean v1 schema)
         │     └── repositories.py (Settings, Playlists, Favorites, History, SkipSignals, QueueSnapshots, Presets)
         │
         └── Embedded Web & Activity Server (src/szeckbot/web/)

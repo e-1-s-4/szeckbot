@@ -151,3 +151,18 @@ test("non-finite numeric values are sanitized cleanly", () => {
   assert.equal(buildDiscordFilterCommand(bad), "/filter preset name:off");
 });
 
+test("wide, echo, and party filtergraphs match Python DSP definitions", () => {
+  assert.equal(BUILTIN_PRESETS.length, 27);
+  const wide = BUILTIN_PRESETS.find((p) => p.key === "wide");
+  const echo = BUILTIN_PRESETS.find((p) => p.key === "echo");
+  const party = BUILTIN_PRESETS.find((p) => p.key === "party");
+  assert.ok(wide && echo && party);
+  assert.equal(buildPreviewFiltergraph(wide), "extrastereo=m=1.75");
+  assert.equal(buildPreviewFiltergraph(echo), "aecho=0.8:0.75:260:0.35");
+  assert.match(buildPreviewFiltergraph(party), /alimiter=limit=0\.95:attack=5:release=50:level=disabled/);
+  assert.equal(buildDiscordFilterCommand(wide), "/filter preset name:wide");
+  assert.equal(buildDiscordFilterCommand(echo), "/filter preset name:echo");
+  assert.equal(buildDiscordFilterCommand(party), "/filter preset name:party");
+});
+
+

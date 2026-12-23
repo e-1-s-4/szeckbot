@@ -52,6 +52,14 @@ jobs:
       - name: Type check (mypy)
         run: mypy src/szeckbot
 
+      - name: Command registry & parity checks
+        run: |
+          python scripts/generate_command_registry.py --check
+          python scripts/check_sync.py
+
+      - name: Local FFmpeg audio verification harness
+        run: python scripts/verify_audio_harness.py
+
       - name: Run offline pytest suite
         run: pytest --cov=szeckbot --cov-report=term-missing
 

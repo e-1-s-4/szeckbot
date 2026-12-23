@@ -1,3 +1,6 @@
+// Generated from src/szeckbot/commands_registry.py by scripts/generate_command_registry.py.
+// Do not edit by hand; run `python3 scripts/generate_command_registry.py --write`.
+
 export type CommandPermission =
   | "Everyone"
   | "Requester / DJ"
@@ -16,8 +19,7 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     command: "/play <query|attachment>",
     category: "Playback",
     permission: "Everyone",
-    description:
-      "Play or queue from YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, Radio, direct URL, uploaded audio, or Spotify/Apple/Deezer/Tidal metadata.",
+    description: "Play or queue from YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, Radio, direct URL, uploaded audio, or Spotify/Apple/Deezer/Tidal metadata.",
   },
   {
     command: "/playnext <query>",
@@ -77,8 +79,7 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     command: "/lavalink status | nodes | drain | migrate | reconnect | clearcooldown",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description:
-      "Inspect audio backend and Lavalink v4.2+ node health, latency, CPU/RAM, and plugins; bot owner can drain, migrate, reconnect nodes, or clear source cooldowns.",
+    description: "Inspect audio backend and Lavalink v4.2+ node health, latency, CPU/RAM, and plugins; bot owner can drain, migrate, reconnect nodes, or clear source cooldowns.",
   },
   {
     command: "/chapters / /sleeptimer",

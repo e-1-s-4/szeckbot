@@ -339,7 +339,7 @@ class WebSocketHub:
                         continue
                     gid = int(gid_str)
                     bidx_raw = payload.get("botIndex", payload.get("bot_index", 0))
-                    if isinstance(bidx_raw, int):
+                    if isinstance(bidx_raw, int) and not isinstance(bidx_raw, bool):
                         bidx = bidx_raw
                     elif isinstance(bidx_raw, str) and bidx_raw.isdigit():
                         bidx = int(bidx_raw)

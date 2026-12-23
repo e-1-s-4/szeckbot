@@ -66,6 +66,8 @@ interface LivePlayerConsoleProps {
   onRequestRefresh: () => void;
   onLogin: () => void;
   onOpenFilterStudio: () => void;
+  onOpenCommands?: () => void;
+  onOpenDeployGuide?: () => void;
 }
 
 type SideTab = "search" | "lyrics" | "library" | "settings";
@@ -86,6 +88,8 @@ export function LivePlayerConsole({
   onRequestRefresh,
   onLogin,
   onOpenFilterStudio,
+  onOpenCommands,
+  onOpenDeployGuide,
 }: LivePlayerConsoleProps) {
   const [sideTab, setSideTab] = useState<SideTab>("search");
   const [targetVcId, setTargetVcId] = useState<string>("");
@@ -617,15 +621,62 @@ export function LivePlayerConsole({
               drag-and-drop reorder queues, adjust 10-band FFmpeg DSP filters, manage server
               playlists, and follow LRCLIB synced lyrics.
             </p>
-            {!auth?.oauthConfigured && (
-              <p className="text-xs text-amber-300 pt-1">
-                OAuth2 is not configured yet on the bot API. Set{" "}
-                <code className="font-mono">SZECKBOT_API_ENABLED=true</code>,{" "}
-                <code className="font-mono">DISCORD_CLIENT_ID</code>, and{" "}
-                <code className="font-mono">DISCORD_CLIENT_SECRET</code> in{" "}
-                <code className="font-mono">.env</code> and start the Python bot.
+            {!auth?.oauthConfigured ? (
+              <div className="pt-2 space-y-2">
+                <p className="text-xs font-medium text-amber-300">
+                  Live bot API not connected yet. Connect in 3 steps (no demo or mock playback):
+                </p>
+                <ol className="space-y-1.5 text-xs text-slate-300 list-decimal list-inside">
+                  <li>
+                    Copy <code className="font-mono text-slate-100">.env.example</code> to{" "}
+                    <code className="font-mono text-slate-100">.env</code> and set{" "}
+                    <code className="font-mono text-slate-100">DISCORD_TOKEN</code>,{" "}
+                    <code className="font-mono text-slate-100">SZECKBOT_API_ENABLED=true</code>,{" "}
+                    <code className="font-mono text-slate-100">DISCORD_CLIENT_ID</code>, and{" "}
+                    <code className="font-mono text-slate-100">DISCORD_CLIENT_SECRET</code>.
+                  </li>
+                  <li>
+                    Run <code className="font-mono text-slate-100">python -m szeckbot --check</code>{" "}
+                    then start the bot process.
+                  </li>
+                  <li>Reload this page and sign in with Discord to control live voice channels.</li>
+                </ol>
+              </div>
+            ) : (
+              <p className="text-xs text-emerald-300 pt-1">
+                Bot API detected and ready. Sign in with Discord to control your active servers.
               </p>
             )}
+            <div className="flex flex-wrap gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onOpenFilterStudio}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <Sliders className="h-3.5 w-3.5 text-indigo-400" />
+                Open Filter Studio
+              </button>
+              {onOpenCommands && (
+                <button
+                  type="button"
+                  onClick={onOpenCommands}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <ListMusic className="h-3.5 w-3.5 text-emerald-400" />
+                  Browse Commands
+                </button>
+              )}
+              {onOpenDeployGuide && (
+                <button
+                  type="button"
+                  onClick={onOpenDeployGuide}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5 text-amber-400" />
+                  Setup Guide
+                </button>
+              )}
+            </div>
           </div>
           <div className="shrink-0">
             <button

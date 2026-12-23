@@ -104,6 +104,10 @@ class BotConfig:
     ytdlp_cookies_file: str = ""
     ytdlp_cookies_from_browser: str = ""
     default_search_source: str = "youtube"
+    disk_cache_dir: Path | None = None
+    disk_cache_max_mb: int = 256
+    lastfm_api_key: str = ""
+    lastfm_api_secret: str = ""
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -212,6 +216,16 @@ class BotConfig:
         default_search_source = (
             default_search_raw if default_search_raw in {"youtube", "soundcloud"} else "youtube"
         )
+        raw_disk_cache = os.getenv("SZECKBOT_DISK_CACHE_DIR", "").strip()
+        disk_cache_dir = Path(raw_disk_cache).expanduser() if raw_disk_cache else None
+        disk_cache_max_mb = _parse_clamped_int(
+            os.getenv("SZECKBOT_DISK_CACHE_MAX_MB"),
+            256,
+            minimum=16,
+            maximum=16384,
+        )
+        lastfm_api_key = os.getenv("SZECKBOT_LASTFM_API_KEY", "").strip()
+        lastfm_api_secret = os.getenv("SZECKBOT_LASTFM_API_SECRET", "").strip()
 
         return cls(
             discord_token=token,
@@ -251,4 +265,8 @@ class BotConfig:
             ytdlp_cookies_file=ytdlp_cookies_file,
             ytdlp_cookies_from_browser=ytdlp_cookies_from_browser,
             default_search_source=default_search_source,
+            disk_cache_dir=disk_cache_dir,
+            disk_cache_max_mb=disk_cache_max_mb,
+            lastfm_api_key=lastfm_api_key,
+            lastfm_api_secret=lastfm_api_secret,
         )

@@ -32,7 +32,7 @@ Szeckbot **never silently drops** a filter or playback feature. When `SZECKBOT_A
 | `compressor` | `acompressor=threshold=-18dB:...` | Not native in stock Lavalink | **Route → FFmpeg** |
 | `slowed_reverb` | `asetrate=0.85,aecho=...` | No native reverb/echo | **Route → FFmpeg** |
 | `echo` | `aecho=0.8:0.75:260:0.35` | No native echo/reverb | **Route → FFmpeg** |
-| `wide` | `extrastereo=m=1.60` | Not equivalent to `channelMix` | **Route → FFmpeg** |
+| `wide` | `extrastereo=m=1.75` | Not equivalent to `channelMix` | **Route → FFmpeg** |
 | Custom `reverb` / `stereo_width` | `aecho=...` / `extrastereo=m=...` | No native equivalent | **Route → FFmpeg** |
 | `mono` | `pan=mono\|c0=0.5*c0+0.5*c1` | Not forced via `channelMix` yet | **Route → FFmpeg** |
 | `vocal_boost` | Mid-range EQ curve | Marked FFmpeg-only to match exact curve | **Route → FFmpeg** |

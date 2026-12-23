@@ -12,6 +12,7 @@ from szeckbot.audio.filters import FILTER_PRESETS, build_ffmpeg_filtergraph
 from szeckbot.db.models import GuildSettings
 from szeckbot.ui.views import HelpView
 from szeckbot.utils.permissions import _is_connected_voice_client, can_control_track
+from szeckbot.web.auth import MAX_OAUTH_STATES, SessionManager
 
 
 def test_build_ffmpeg_options_sets_protocol_whitelist_for_http_only() -> None:
@@ -94,4 +95,19 @@ def test_heavy_boost_presets_disable_alimiter_auto_level() -> None:
     comp_fg = build_ffmpeg_filtergraph(FILTER_PRESETS["compressor"])
     assert comp_fg is not None
     assert "alimiter=" not in comp_fg
+
+
+def test_wide_preset_matches_filter_matrix() -> None:
+    wide_fg = build_ffmpeg_filtergraph(FILTER_PRESETS["wide"])
+    assert wide_fg is not None
+    assert "extrastereo=m=1.75" in wide_fg
+
+
+def test_session_manager_caps_unconsumed_oauth_states() -> None:
+    mgr = SessionManager("test-secret")
+    first = mgr.issue_oauth_state()
+    for _ in range(MAX_OAUTH_STATES):
+        mgr.issue_oauth_state()
+    assert len(mgr._oauth_states) <= MAX_OAUTH_STATES
+    assert first not in mgr._oauth_states
 

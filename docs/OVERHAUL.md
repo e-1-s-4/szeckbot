@@ -13,12 +13,15 @@
 | Check | Status | Result / Reason |
 | --- | --- | --- |
 | `npx tsc --noEmit` | **PASS** | 0 errors |
-| `npm test` | **PASS** | 14/14 unit tests passing (`lib/*.test.ts`, including updated `alimiter` assertions) |
+| `npm test` | **PASS** | 15/15 unit tests passing (`lib/*.test.ts`, including `alimiter:level=disabled`, `wide`, `echo`, and `party` parity) |
 | `npm run lint` | **PASS** | ESLint clean |
 | `NODE_ENV=production npm run build` | **PASS** | Next.js production build succeeded (default container `NODE_ENV` triggered non-standard env warning/404 prerender error without `NODE_ENV=production`) |
 | Python AST parse across all `*.py` files | **PASS** | 0 syntax errors |
 | `python3 scripts/verify_audio_harness.py` | **PASS** | All 27 `FILTER_PRESETS` (`clip=0` on every preset), speed scaling, HTTP 403/429, truncated stream, `-rw_timeout` stall bound, `file://` redirect block via `-protocol_whitelist`, and 15 rapid start/stop cycles passed with 0 orphan FFmpeg processes |
-| `python3 scripts/check_sync.py` | **PASS** | Zero drift across 27 presets (Python / TS / FilterStudio / `FILTER_MATRIX.md`), 46 top-level commands, 91 group subcommands, 1 context menu, and 42 `.env.example` vars |
+| `python3 scripts/check_sync.py` | **PASS** | Zero drift across 27 presets (Python / TS / FilterStudio / `FILTER_MATRIX.md`), 46 top-level commands, 91 group subcommands, 1 context menu, and 46 `.env.example` vars |
+| `python3 scripts/generate_command_registry.py --check` | **PASS** | `lib/commands-catalog.ts` matches `src/szeckbot/commands_registry.py` byte-for-byte |
+| Clean `v1` SQLite schema check (`sqlite3` in-memory) | **PASS** | All 13 tables and former v1–v7 columns execute cleanly in a single `v1` schema |
+| `DiskAudioCache` & `LastFmClient` stdlib unit tests | **PASS** | 4/4 executed directly (LRU eviction, atomic write, TTL expiry, oversize/path safety, MD5 `api_sig`, scrobble rules) |
 | `ruff format --check src tests` | **untested** | `ruff` not installed in container (no `pip`/venv) |
 | `ruff check src tests` | **untested** | `ruff` not installed in container |
 | `mypy src/szeckbot` | **untested** | `mypy` not installed in container |
@@ -66,6 +69,9 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 | **Low (Drift)** | `lib/commands-catalog.ts` categorized `/search` under `"Filters & Lyrics"` and omitted 8 `/settings` subcommands; `HelpView` omitted `/privacy optout` and 3 `/settings` subcommands. | Fixed `/search` category to `"Discovery & Radio"`, listed all missing subcommands in both `COMMAND_CATALOG` and `HelpView`, and added `scripts/check_sync.py` to enforce zero drift. |
 | **Low (Docs)** | `README.md` claimed "18 filter presets" and listed only 20 names; `docs/FILTER_MATRIX.md` omitted 10 presets and combined `echo`/`wide` with custom rows. | Updated `README.md` and `docs/FILTER_MATRIX.md` so all 27 presets have explicit 1:1 entries and document `:level=disabled` + Discord's 25-option `Select` menu cap. |
 | **Low (Docs)** | `docs/MANUAL_TEST_PLAN.md` lacked a timed end-to-end launch script. | Rewrote into a timed 15-minute launch verification checklist covering every source, button, mid-song restart, two voice channels at once, Activity, and optional Lavalink. |
+| **Low (Security/Robustness)** | `SessionManager.issue_oauth_state()` in `src/szeckbot/web/auth.py` pruned expired states without capping active count under login floods. | Added `MAX_OAUTH_STATES = 2000` FIFO eviction cap and regression test in `tests/test_overhaul_launch_fixes.py`. |
+| **Low (Bug)** | WebSocket `subscribe` handler in `src/szeckbot/web/ws.py` accepted JSON booleans (`isinstance(True, int)`) as `botIndex`. | Excluded `bool` from integer check (`not isinstance(bidx_raw, bool)`). |
+| **Low (Drift)** | `docs/FILTER_MATRIX.md` listed `wide` as `extrastereo=m=1.60` (actual: `1.75`); `DeploymentGuide.tsx` listed SQLite `v6` and `docs/ARCHITECTURE.md` listed `v5` (actual: `v7`). | Synced all three docs to match `src/szeckbot/audio/filters.py` and `src/szeckbot/db/migrations.py`. |
 
 ---
 

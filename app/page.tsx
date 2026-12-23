@@ -541,6 +541,8 @@ export default function SzeckbotCompanionPage() {
             onRequestRefresh={() => void fetchPlayerState()}
             onLogin={handleLogin}
             onOpenFilterStudio={() => setActiveTab("filters")}
+            onOpenCommands={() => setActiveTab("commands")}
+            onOpenDeployGuide={() => setActiveTab("deploy")}
           />
         )}
         {activeTab === "filters" && (

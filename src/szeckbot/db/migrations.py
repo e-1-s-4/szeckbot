@@ -1,4 +1,4 @@
-"""Forward-only SQLite schema migrations."""
+"""Unified clean SQLite schema (v1) for Szeckbot."""
 
 from __future__ import annotations
 
@@ -18,12 +18,25 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             max_track_duration INTEGER NOT NULL DEFAULT 14400,
             inactivity_timeout INTEGER NOT NULL DEFAULT 180,
             autoplay_default INTEGER NOT NULL DEFAULT 0,
+            autoplay_mode TEXT NOT NULL DEFAULT 'balanced',
+            crossfade_seconds REAL NOT NULL DEFAULT 0.0,
+            dj_only_queue INTEGER NOT NULL DEFAULT 0,
+            max_user_queue_items INTEGER NOT NULL DEFAULT 0,
             vote_skip_ratio REAL NOT NULL DEFAULT 0.5,
             fair_queue INTEGER NOT NULL DEFAULT 0,
             stay_24_7 INTEGER NOT NULL DEFAULT 0,
             announce_tracks INTEGER NOT NULL DEFAULT 1,
             loudnorm INTEGER NOT NULL DEFAULT 0,
             sponsorblock INTEGER NOT NULL DEFAULT 0,
+            sponsorblock_categories TEXT NOT NULL DEFAULT 'music_offtopic,intro,outro',
+            enabled_sources TEXT NOT NULL DEFAULT '',
+            disabled_sources TEXT NOT NULL DEFAULT '',
+            allowed_text_channel_ids TEXT NOT NULL DEFAULT '',
+            blocked_words_json TEXT NOT NULL DEFAULT '[]',
+            audit_channel_id INTEGER,
+            soundboard_enabled INTEGER NOT NULL DEFAULT 0,
+            locale TEXT NOT NULL DEFAULT 'en',
+            player_style TEXT NOT NULL DEFAULT 'modern',
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -33,6 +46,7 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             owner_id INTEGER NOT NULL,
             name TEXT NOT NULL,
             visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'shared')),
+            share_code TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE (guild_id, owner_id, name)
@@ -40,6 +54,9 @@ MIGRATIONS: list[tuple[int, str, str]] = [
 
         CREATE INDEX IF NOT EXISTS idx_playlists_guild_owner
             ON playlists (guild_id, owner_id, visibility);
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_playlists_share_code
+            ON playlists (share_code) WHERE share_code IS NOT NULL;
 
         CREATE TABLE IF NOT EXISTS playlist_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,6 +74,14 @@ MIGRATIONS: list[tuple[int, str, str]] = [
 
         CREATE INDEX IF NOT EXISTS idx_playlist_items_playlist_pos
             ON playlist_items (playlist_id, position);
+
+        CREATE TABLE IF NOT EXISTS playlist_votes (
+            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL,
+            vote INTEGER NOT NULL DEFAULT 1 CHECK (vote IN (-1, 1)),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (playlist_id, user_id)
+        );
 
         CREATE TABLE IF NOT EXISTS favorites (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,40 +131,13 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             bass REAL NOT NULL DEFAULT 0.0,
             treble REAL NOT NULL DEFAULT 0.0,
             loudnorm INTEGER NOT NULL DEFAULT 0,
+            extra_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE (user_id, name)
         );
 
         CREATE INDEX IF NOT EXISTS idx_filter_presets_user
             ON filter_presets (user_id, name);
-        """,
-    ),
-    (
-        2,
-        "sponsorblock_categories",
-        """
-        ALTER TABLE guild_settings
-            ADD COLUMN sponsorblock_categories TEXT NOT NULL DEFAULT 'music_offtopic,intro,outro';
-        """,
-    ),
-    (
-        3,
-        "queue_snapshots_and_user_prefs",
-        """
-        ALTER TABLE guild_settings
-            ADD COLUMN autoplay_mode TEXT NOT NULL DEFAULT 'balanced';
-
-        ALTER TABLE guild_settings
-            ADD COLUMN crossfade_seconds REAL NOT NULL DEFAULT 0.0;
-
-        ALTER TABLE guild_settings
-            ADD COLUMN dj_only_queue INTEGER NOT NULL DEFAULT 0;
-
-        ALTER TABLE guild_settings
-            ADD COLUMN max_user_queue_items INTEGER NOT NULL DEFAULT 0;
-
-        ALTER TABLE filter_presets
-            ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}';
 
         CREATE TABLE IF NOT EXISTS queue_snapshots (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -161,22 +159,11 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             preferred_lyrics_offset REAL NOT NULL DEFAULT 0.0,
             preferred_source TEXT NOT NULL DEFAULT 'youtube',
             compact_mode INTEGER NOT NULL DEFAULT 0,
+            analytics_opt_out INTEGER NOT NULL DEFAULT 0,
+            locale TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE TABLE IF NOT EXISTS playlist_votes (
-            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-            user_id INTEGER NOT NULL,
-            vote INTEGER NOT NULL DEFAULT 1 CHECK (vote IN (-1, 1)),
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (playlist_id, user_id)
-        );
-        """,
-    ),
-    (
-        4,
-        "guild_sessions_persistence",
-        """
         CREATE TABLE IF NOT EXISTS guild_sessions (
             guild_id INTEGER NOT NULL,
             bot_index INTEGER NOT NULL DEFAULT 0,
@@ -187,47 +174,11 @@ MIGRATIONS: list[tuple[int, str, str]] = [
             loop_mode TEXT NOT NULL DEFAULT 'off',
             volume INTEGER NOT NULL DEFAULT 80,
             autoplay INTEGER NOT NULL DEFAULT 0,
+            position_seconds REAL NOT NULL DEFAULT 0.0,
+            filter_json TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (guild_id, bot_index)
         );
-        """,
-    ),
-    (
-        5,
-        "sources_social_discovery_moderation_i18n",
-        """
-        ALTER TABLE guild_settings
-            ADD COLUMN enabled_sources TEXT NOT NULL DEFAULT '';
-
-        ALTER TABLE guild_settings
-            ADD COLUMN disabled_sources TEXT NOT NULL DEFAULT '';
-
-        ALTER TABLE guild_settings
-            ADD COLUMN allowed_text_channel_ids TEXT NOT NULL DEFAULT '';
-
-        ALTER TABLE guild_settings
-            ADD COLUMN blocked_words_json TEXT NOT NULL DEFAULT '[]';
-
-        ALTER TABLE guild_settings
-            ADD COLUMN audit_channel_id INTEGER;
-
-        ALTER TABLE guild_settings
-            ADD COLUMN soundboard_enabled INTEGER NOT NULL DEFAULT 0;
-
-        ALTER TABLE guild_settings
-            ADD COLUMN locale TEXT NOT NULL DEFAULT 'en';
-
-        ALTER TABLE playlists
-            ADD COLUMN share_code TEXT;
-
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_playlists_share_code
-            ON playlists (share_code) WHERE share_code IS NOT NULL;
-
-        ALTER TABLE user_preferences
-            ADD COLUMN analytics_opt_out INTEGER NOT NULL DEFAULT 0;
-
-        ALTER TABLE user_preferences
-            ADD COLUMN locale TEXT NOT NULL DEFAULT '';
 
         CREATE TABLE IF NOT EXISTS guild_soundboard_clips (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -268,25 +219,6 @@ MIGRATIONS: list[tuple[int, str, str]] = [
 
         CREATE INDEX IF NOT EXISTS idx_skip_signals_guild
             ON skip_signals (guild_id, created_at DESC);
-        """,
-    ),
-    (
-        6,
-        "session_position_and_filter",
-        """
-        ALTER TABLE guild_sessions
-            ADD COLUMN position_seconds REAL NOT NULL DEFAULT 0.0;
-
-        ALTER TABLE guild_sessions
-            ADD COLUMN filter_json TEXT NOT NULL DEFAULT '{}';
-        """,
-    ),
-    (
-        7,
-        "player_style_setting",
-        """
-        ALTER TABLE guild_settings
-            ADD COLUMN player_style TEXT NOT NULL DEFAULT 'modern';
         """,
     ),
 ]
