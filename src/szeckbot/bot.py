@@ -20,6 +20,8 @@ from szeckbot.audio.ffmpeg import ensure_windows_high_res_timer, set_ffmpeg_cap
 from szeckbot.audio.lavalink import LavalinkManager
 from szeckbot.audio.manager import PlayerManager
 from szeckbot.audio.queue import LoopMode, QueuedTrack
+from szeckbot.audio.state import PlayerState
+from szeckbot.audio.voice_status import VoiceStatusController, format_voice_status_text
 from szeckbot.config import BotConfig
 from szeckbot.db import (
     DatabaseManager,
@@ -166,6 +168,7 @@ class Szeckbot(commands.AutoShardedBot):
         self._panel_edit_locks: dict[int, asyncio.Lock] = {}
         self._panel_edit_dirty: set[int] = set()
         self._panel_is_cv2: dict[int, bool] = {}
+        self.voice_status = VoiceStatusController()
 
     @property
     def http_session(self) -> aiohttp.ClientSession:
@@ -607,7 +610,7 @@ class Szeckbot(commands.AutoShardedBot):
                 name="Szeckbot | /play",
             )
         )
-        if not self._emojis_bootstrapped:
+        if not self._emojis_bootstrapped and getattr(self.config, "auto_sync_emojis", True):
             self._emojis_bootstrapped = True
             self.track_task(
                 ensure_ui_application_emojis(self),
@@ -975,6 +978,26 @@ class Szeckbot(commands.AutoShardedBot):
         if hasattr(self, "web_server"):
             with contextlib.suppress(Exception):
                 await self.web_server.ws_hub.broadcast_state(guild_id, bot_index=bot_index)
+
+        # Update live Voice Channel Status when enabled (Stage channels & missing perms skipped safely).
+        if hasattr(self, "voice_status") and hasattr(self, "players"):
+            with contextlib.suppress(Exception):
+                vc_settings = await self.settings_repo.get_settings(guild_id)
+                vc_player = self.players.get(guild_id, bot_index=bot_index)
+                vc = vc_player.get_voice_client()
+                vc_channel = getattr(vc, "channel", None) if vc is not None else None
+                if vc_channel is not None:
+                    if vc_settings.voice_channel_status and vc_player.current is not None:
+                        meta = vc_player.current.metadata
+                        status_txt = format_voice_status_text(
+                            title=meta.title,
+                            artist=meta.artist,
+                            paused=(vc_player.state == PlayerState.PAUSED),
+                            is_live=meta.is_live,
+                        )
+                        await self.voice_status.set_status(vc_channel, status_txt)
+                    elif vc_settings.voice_channel_status:
+                        await self.voice_status.clear(vc_channel)
 
         # Only the primary bot instance owns the guild's single pinned Now-Playing embed.
         if bot_index != 0:

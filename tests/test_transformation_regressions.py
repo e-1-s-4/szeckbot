@@ -84,7 +84,8 @@ async def test_database_health_stats_returns_wal_and_schema(tmp_path) -> None:
     try:
         stats = await db.health_stats()
         assert str(stats["journal_mode"]).lower() == "wal"
-        assert int(stats["schema_version"]) >= 1
+        assert stats["schema_ready"] is True
+        assert int(stats["table_count"]) >= 13
         assert int(stats["page_size"]) > 0
         assert int(stats["size_bytes"]) >= 0
     finally:
@@ -92,7 +93,9 @@ async def test_database_health_stats_returns_wal_and_schema(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_lyrics_client_respects_retry_after_and_strips_placeholder_artist(monkeypatch) -> None:
+async def test_lyrics_client_respects_retry_after_and_strips_placeholder_artist(
+    monkeypatch,
+) -> None:
     calls: list[str] = []
     sleeps: list[float] = []
 

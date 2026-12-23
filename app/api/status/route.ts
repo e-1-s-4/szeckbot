@@ -18,7 +18,8 @@ interface BinaryProbe {
 interface SqliteSummary {
   exists: boolean;
   path: string;
-  schemaVersion: number | null;
+  schemaReady: boolean;
+  tableCount: number;
   guildCount: number;
   playlistCount: number;
   favoritesCount: number;
@@ -54,7 +55,8 @@ async function inspectSqlite(dbPath: string): Promise<SqliteSummary> {
   const empty: SqliteSummary = {
     exists: false,
     path: dbPath,
-    schemaVersion: null,
+    schemaReady: false,
+    tableCount: 0,
     guildCount: 0,
     playlistCount: 0,
     favoritesCount: 0,
@@ -85,8 +87,10 @@ def rows(sql):
         return [dict(r) for r in cur.execute(sql).fetchall()]
     except Exception:
         return []
+table_count = scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
 print(json.dumps({
-    "schemaVersion": scalar("SELECT COALESCE(MAX(version), 0) FROM schema_migrations"),
+    "schemaReady": table_count > 0,
+    "tableCount": table_count,
     "guildCount": scalar("SELECT COUNT(*) FROM guild_settings"),
     "playlistCount": scalar("SELECT COUNT(*) FROM playlists"),
     "favoritesCount": scalar("SELECT COUNT(*) FROM favorites"),
@@ -156,15 +160,8 @@ async function isAuthenticatedSession(req: NextRequest): Promise<boolean> {
 export async function GET(req: NextRequest) {
   const cwd = process.cwd();
   const defaultHealthPath = path.join(os.tmpdir(), "szeckbot.health");
-  const legacyHealthPath = path.resolve(cwd, "data/szeckbot.heartbeat");
   const envHealth = process.env.SZECKBOT_HEALTH_FILE?.trim();
-  const healthPath = envHealth
-    ? path.resolve(cwd, envHealth)
-    : fs.existsSync(defaultHealthPath)
-      ? defaultHealthPath
-      : fs.existsSync(legacyHealthPath)
-        ? legacyHealthPath
-        : defaultHealthPath;
+  const healthPath = envHealth ? path.resolve(cwd, envHealth) : defaultHealthPath;
 
   let heartbeat: {
     present: boolean;

@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.4.0] - 2026-12-23
+
+### Clean-Slate Canonical Schema, Custom Emoji System, Audio & Player UI Upgrades
+- **Removed** legacy SQLite migration runner (`src/szeckbot/db/migrations.py`), `schema_migrations` table, `get_schema_version()`, legacy `data/szeckbot.heartbeat` fallback check in `/api/status`, and legacy column-existence dict fallbacks in `repositories.py`.
+- **Added** single canonical normalized SQLite schema (`src/szeckbot/db/schema.py`) with `WAL` mode, foreign keys with `ON DELETE CASCADE`, `CHECK` constraints (including `play_history.status IN ('played', 'skipped')`), composite `idx_history_guild_id_desc` index, and new `guild_settings` columns (`voice_channel_status`, `voice_ducking`, `duck_volume_pct`, `message_pruning`).
+- **Added** custom **83-emoji** Discord Application Emoji system (`81` PNGs + `2` animated GIFs `sz_eq_live.gif` and `sz_loading.gif`) built via `scripts/build_emojis.py` (`assets/emojis/svg/`, `assets/emojis/png/`, `assets/emojis/manifest.json`, `assets/emojis/preview.png`), synced via `scripts/sync_emojis.py` (`--dry-run`, `--prune`, `--force`), gated by `SZECKBOT_AUTO_SYNC_EMOJIS`, and isolated per `application_id` for Multi-Bot Orchestra safety.
+- **Upgraded** audio reliability: bounded LRU/TTL + circuit-breaker `SponsorBlockClient` across all 8 SponsorBlock categories with finite-bounds validation; private `0600` temp cookie copy in `YtDlpProvider` for safe concurrent/read-only Docker mounts; pure `can_passthrough_opus()` decision helper; rate-limited deduplicated `VoiceStatusController` (`src/szeckbot/audio/voice_status.py`); and hysteresis-protected `VoiceDuckingController` (`src/szeckbot/audio/ducking.py`).
+- **Fixed & Upgraded** Discord Components V2 player UI (`src/szeckbot/ui/player_card.py`): grouped `EffectsPickerView` exposing **all 27** `FILTER_PRESETS` (fixing dropped `compressor` and `mono`), preserved `is_favorited` across Pause/Resume and Lyrics toggles, `@everyone`/`@here` & newline sanitization, same-voice guards before opening modals, quick `-10s`/`+10s` seek buttons (disabled on live streams), `SeekModal`, `SleepTimerModal`, dynamic album-art dominant accent color caching, live rose progress bar support, and `SessionRecapView` on stop/end.
+- **Expanded** Python i18n dictionary (`src/szeckbot/i18n/__init__.py`) from 12 to 54 keys with 100% parity across `en`, `es`, `pt-BR`, `fr`, and `de`, enforced automatically by `scripts/check_sync.py`.
+- **Updated** `/api/status` and `TelemetryPanel` to surface `schemaReady` / `tableCount` cleanly instead of legacy migration versions.
+- **Documented** optional Lavalink v4.2+/v4.3+ `sponsorblock-plugin` and `lavasrc-plugin` entries in `lavalink/application.yml` and `lavalink/application.docker.yml`, and added `docs/EMOJI_SYSTEM.md`.
+
 ## [2.3.0] - 2026-12-19
 
 ### AudioBackend Abstraction, Hardening, Operations & Repo Standardization

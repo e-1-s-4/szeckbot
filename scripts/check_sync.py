@@ -287,6 +287,37 @@ def main() -> int:
     if unused_env:
         print(f"  (Info) .env.example keys used externally (e.g. Docker Compose): {unused_env}")
 
+    # 4. Python i18n locale parity
+    i18n_src = (REPO_ROOT / "src" / "szeckbot" / "i18n" / "__init__.py").read_text(encoding="utf-8")
+    i18n_tree = ast.parse(i18n_src)
+    locale_keys: dict[str, set[str]] = {}
+    for node in i18n_tree.body:
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == "MESSAGES"
+            and isinstance(node.value, ast.Dict)
+        ):
+            for loc_node, dict_node in zip(node.value.keys, node.value.values, strict=True):
+                if isinstance(loc_node, ast.Constant) and isinstance(dict_node, ast.Dict):
+                    locale_keys[str(loc_node.value)] = {
+                        str(k.value)
+                        for k in dict_node.keys
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str)
+                    }
+    if "en" not in locale_keys:
+        issues.append("i18n MESSAGES missing 'en' locale")
+    else:
+        en_keys = locale_keys["en"]
+        print(f"i18n: {len(locale_keys)} locales, {len(en_keys)} keys")
+        for loc, keys in sorted(locale_keys.items()):
+            missing_loc = sorted(en_keys - keys)
+            extra_loc = sorted(keys - en_keys)
+            if missing_loc:
+                issues.append(f"i18n locale '{loc}' missing keys: {missing_loc}")
+            if extra_loc:
+                issues.append(f"i18n locale '{loc}' extra keys: {extra_loc}")
+
     if issues:
         print("\nDRIFT DETECTED:", file=sys.stderr)
         for item in issues:

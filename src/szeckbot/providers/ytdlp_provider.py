@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
 import re
+import shutil
+import tempfile
 import time
 from collections import OrderedDict
 from difflib import SequenceMatcher
@@ -393,9 +397,38 @@ class YtDlpProvider:
             opts["cookiesfrombrowser"] = (self._cookies_from_browser,)
         return opts
 
+    def _prepare_cookie_copy(self, source_path: str) -> str | None:
+        """Copy a cookie jar to a private 0600 temp file so concurrent/RO mounts stay safe."""
+        src = Path(source_path).expanduser()
+        if not src.is_file():
+            return None
+        fd, tmp_name = tempfile.mkstemp(prefix="szeckbot-cookies-", suffix=".txt")
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_name, 0o600)
+        try:
+            shutil.copyfile(src, tmp_name)
+        except Exception:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            return None
+        return tmp_name
+
     def _extract_sync(self, target: str, opts: dict[str, Any]) -> dict[str, Any]:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(target, download=False)
+        run_opts = dict(opts)
+        tmp_cookie: str | None = None
+        raw_cookie = run_opts.get("cookiefile")
+        if isinstance(raw_cookie, str) and raw_cookie.strip():
+            tmp_cookie = self._prepare_cookie_copy(raw_cookie)
+            if tmp_cookie is not None:
+                run_opts["cookiefile"] = tmp_cookie
+        try:
+            with yt_dlp.YoutubeDL(run_opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+        finally:
+            if tmp_cookie is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_cookie)
         if not isinstance(info, dict):
             raise TrackNotFoundError("Extractor returned no metadata.")
         return info

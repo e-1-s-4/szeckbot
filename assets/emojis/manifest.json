@@ -1,0 +1,670 @@
+{
+  "count": 83,
+  "animatedCount": 2,
+  "emojis": {
+    "sz_play": {
+      "file": "png/sz_play.png",
+      "svg": "svg/sz_play.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 3076,
+      "sha256": "14944bf920681e2992229131b872e58169bb4a1da0dcc1adf40d2060b52ff6df"
+    },
+    "sz_pause": {
+      "file": "png/sz_pause.png",
+      "svg": "svg/sz_pause.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 1365,
+      "sha256": "0c48c646d07d036f71adeed6f56884982231f854b0c4d790b01545d99692c0ad"
+    },
+    "sz_stop": {
+      "file": "png/sz_stop.png",
+      "svg": "svg/sz_stop.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 1414,
+      "sha256": "4efe7e4880c7377a72ee59c6670b537a6daea99b1c4448fe3c896fae0b83e5d5"
+    },
+    "sz_next": {
+      "file": "png/sz_next.png",
+      "svg": "svg/sz_next.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 2786,
+      "sha256": "21348e1d8b2b4f708a66568bb6fd60809afc531359c8708f9d7d646df4924c23"
+    },
+    "sz_prev": {
+      "file": "png/sz_prev.png",
+      "svg": "svg/sz_prev.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 2827,
+      "sha256": "6ebd7cf8d3d6252496c0a1997da5fbf44999cea7a1dd9b13ba5272a97c5a223a"
+    },
+    "sz_rewind_10": {
+      "file": "png/sz_rewind_10.png",
+      "svg": "svg/sz_rewind_10.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 7429,
+      "sha256": "3cce67fc57b1164c53338be6f7fe8b84be7e8f6fb0cc14831c178c8d325fa94e"
+    },
+    "sz_forward_10": {
+      "file": "png/sz_forward_10.png",
+      "svg": "svg/sz_forward_10.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 7407,
+      "sha256": "a48f7fe927219bfbe7118ed99fbd03fbc5586a08e206e16c7b3ffbdcd3aa1bab"
+    },
+    "sz_restart": {
+      "file": "png/sz_restart.png",
+      "svg": "svg/sz_restart.svg",
+      "category": "transport",
+      "animated": false,
+      "bytes": 4986,
+      "sha256": "2d755149659f5a1ca8eda894c8d06e950b2031ec4cad1e75b3c80970037f2f42"
+    },
+    "sz_loop_off": {
+      "file": "png/sz_loop_off.png",
+      "svg": "svg/sz_loop_off.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 4452,
+      "sha256": "159774d26f02135b31c5aae4884ec1f1ab738773a83714cb3ec88fd5dfb9af2f"
+    },
+    "sz_loop_track": {
+      "file": "png/sz_loop_track.png",
+      "svg": "svg/sz_loop_track.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 4885,
+      "sha256": "74d1b1bdbd20b1a3db7a61f5764b0b2f476da8455d78b698f9684540ec6ff205"
+    },
+    "sz_loop_queue": {
+      "file": "png/sz_loop_queue.png",
+      "svg": "svg/sz_loop_queue.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 5050,
+      "sha256": "c91ee1ccabc3fca59989dcb85c31b9cbac3782f66311f7dbf23ce3b238fb5d26"
+    },
+    "sz_shuffle": {
+      "file": "png/sz_shuffle.png",
+      "svg": "svg/sz_shuffle.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 4461,
+      "sha256": "2c364bc000fa2984a2359fbfd3223873ebf9db4782f41717224c33dc68670dde"
+    },
+    "sz_smart_shuffle": {
+      "file": "png/sz_smart_shuffle.png",
+      "svg": "svg/sz_smart_shuffle.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 5892,
+      "sha256": "9fad51bb431900eda275a309d1dd42a7ad61ab748315f6f71e3ad0108a06ebaa"
+    },
+    "sz_autoplay": {
+      "file": "png/sz_autoplay.png",
+      "svg": "svg/sz_autoplay.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 6278,
+      "sha256": "f8c09025a9565f565f56a0b3ce3c4be211987e60d60ae589d542ee9e7ce04652"
+    },
+    "sz_mode_247": {
+      "file": "png/sz_mode_247.png",
+      "svg": "svg/sz_mode_247.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 5497,
+      "sha256": "72c41e64fcc6790a0edb60993dc70e90da789c7f283f0630cc215c092036e6ff"
+    },
+    "sz_dj": {
+      "file": "png/sz_dj.png",
+      "svg": "svg/sz_dj.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 8715,
+      "sha256": "de35517406e7c338a9b71198e9a1dfc08ff0b53d6d44a467efca5a0353f913cd"
+    },
+    "sz_lock": {
+      "file": "png/sz_lock.png",
+      "svg": "svg/sz_lock.svg",
+      "category": "modes",
+      "animated": false,
+      "bytes": 3777,
+      "sha256": "297dba75a581f695e44a53362a1fe3698bd8e60986621388979c824dae997a14"
+    },
+    "sz_vol_mute": {
+      "file": "png/sz_vol_mute.png",
+      "svg": "svg/sz_vol_mute.svg",
+      "category": "volume",
+      "animated": false,
+      "bytes": 3992,
+      "sha256": "d1abe75177e4ac3cc857ebad79b8b5d264cf42f6a2ef16edb4d003937c3bd911"
+    },
+    "sz_vol_low": {
+      "file": "png/sz_vol_low.png",
+      "svg": "svg/sz_vol_low.svg",
+      "category": "volume",
+      "animated": false,
+      "bytes": 2178,
+      "sha256": "15fd124e656112a16e2ce2b14d2bec38ed8a3b819f28a75172a77d9a54f0ae58"
+    },
+    "sz_vol_mid": {
+      "file": "png/sz_vol_mid.png",
+      "svg": "svg/sz_vol_mid.svg",
+      "category": "volume",
+      "animated": false,
+      "bytes": 3640,
+      "sha256": "d8519c27e503a69e2e8049cc8d462c6c1c350ee1ac153984c51e7ae3677ae4b1"
+    },
+    "sz_vol_high": {
+      "file": "png/sz_vol_high.png",
+      "svg": "svg/sz_vol_high.svg",
+      "category": "volume",
+      "animated": false,
+      "bytes": 5781,
+      "sha256": "62b4e9b86353d5bd5bb15aa164bd0df098decd6a6e42716949f5ba5481d82660"
+    },
+    "sz_vol_down": {
+      "file": "png/sz_vol_down.png",
+      "svg": "svg/sz_vol_down.svg",
+      "category": "volume",
+      "animated": false,
+      "bytes": 1588,
+      "sha256": "4750f73a34f64c12aaa619d12594ecb37eeca4148e054f465ae20edfeadf39db"
+    },
+    "sz_vol_up": {
+      "file": "png/sz_vol_up.png",
+      "svg": "svg/sz_vol_up.svg",
+      "category": "volume",
+      "animated": false,
+      "bytes": 2053,
+      "sha256": "d8f788f36dedc5854db32e06988bc7da35436fae2c6b48c08c831df9863d9881"
+    },
+    "sz_queue": {
+      "file": "png/sz_queue.png",
+      "svg": "svg/sz_queue.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 2161,
+      "sha256": "9efd12a1a1c3f8c1a7e9e2c089650bd4acab51b086200b73e32050b2d37ca6d8"
+    },
+    "sz_lyrics": {
+      "file": "png/sz_lyrics.png",
+      "svg": "svg/sz_lyrics.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4020,
+      "sha256": "8e63068634be2745d838c0d69a811eb0dc45ce09d786a3ba332a4b78f53768a3"
+    },
+    "sz_heart_empty": {
+      "file": "png/sz_heart_empty.png",
+      "svg": "svg/sz_heart_empty.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4124,
+      "sha256": "723d96699c32ef9aaa02bc1d69e313837dfb0af774d594ffb799e443035392ec"
+    },
+    "sz_heart_filled": {
+      "file": "png/sz_heart_filled.png",
+      "svg": "svg/sz_heart_filled.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 2987,
+      "sha256": "f3683a95111fe38dc912034bdecf9027b34eb72d04d96d660fed1672e28947c0"
+    },
+    "sz_filter": {
+      "file": "png/sz_filter.png",
+      "svg": "svg/sz_filter.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4191,
+      "sha256": "2ff8fe9ed79af59805f478abbcdf76bee08c95f8bd2d2a33a90f0ca2dc678e22"
+    },
+    "sz_eq": {
+      "file": "png/sz_eq.png",
+      "svg": "svg/sz_eq.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4131,
+      "sha256": "66c1625cb5e5c377518757f6d9f41d7ffd925855729b9c62b37d4676433682d0"
+    },
+    "sz_radio": {
+      "file": "png/sz_radio.png",
+      "svg": "svg/sz_radio.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 7248,
+      "sha256": "0a9217cb85de2512332a3626bf250fdc6efe0afe9658d3e5eb8a19af02bb85ee"
+    },
+    "sz_playlist": {
+      "file": "png/sz_playlist.png",
+      "svg": "svg/sz_playlist.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 2403,
+      "sha256": "a2645964916c322a13c8ccc7f90aae39336f6f743a7805a917c9d7b7b2dbaac8"
+    },
+    "sz_history": {
+      "file": "png/sz_history.png",
+      "svg": "svg/sz_history.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 5776,
+      "sha256": "f31dc8b9c264adf07dd29b5a98ce2de57f1f3b57305b9244f706ef03caecf2ea"
+    },
+    "sz_search": {
+      "file": "png/sz_search.png",
+      "svg": "svg/sz_search.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4830,
+      "sha256": "188cc583b6aa18f43274b7e56b157a0bf49ef556ba1adb4cef95b6b608acfd49"
+    },
+    "sz_sparkle_dj": {
+      "file": "png/sz_sparkle_dj.png",
+      "svg": "svg/sz_sparkle_dj.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4994,
+      "sha256": "c7e03952483c769b9c9d2cd1ba912d50c13b1004085ef23702abf7842fe59814"
+    },
+    "sz_sleep_timer": {
+      "file": "png/sz_sleep_timer.png",
+      "svg": "svg/sz_sleep_timer.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 5620,
+      "sha256": "a0801935583eb4e3e00ba4d9a00e37ddd7397c8ef8630809122f8bc077a88de6"
+    },
+    "sz_soundboard": {
+      "file": "png/sz_soundboard.png",
+      "svg": "svg/sz_soundboard.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 2437,
+      "sha256": "e3c63058b7fd0845c2d2c18b58544f6c1447c1d27bb8305ba260b4c56d889ad2"
+    },
+    "sz_quiz": {
+      "file": "png/sz_quiz.png",
+      "svg": "svg/sz_quiz.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4156,
+      "sha256": "f36ff8a65e2c88677b47d0d4b1583b255a2fc398cff132df65011029a05f8fd7"
+    },
+    "sz_wrapped": {
+      "file": "png/sz_wrapped.png",
+      "svg": "svg/sz_wrapped.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 2746,
+      "sha256": "f5dcc90dc5b344fbdcc8ad1712a14fd4d7852bb3fbf775fbd887e1fe2faa42be"
+    },
+    "sz_settings": {
+      "file": "png/sz_settings.png",
+      "svg": "svg/sz_settings.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 7440,
+      "sha256": "596ca3bafbefb5ef078c9c62db70b0922c0f31be6ae473b691a3ad1febd9c768"
+    },
+    "sz_activity": {
+      "file": "png/sz_activity.png",
+      "svg": "svg/sz_activity.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 3818,
+      "sha256": "c45274d7ed559c0595a953f3dce370610dea6cc54b2fb7dc4e2312526ffad08f"
+    },
+    "sz_web": {
+      "file": "png/sz_web.png",
+      "svg": "svg/sz_web.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 8307,
+      "sha256": "802b72fd5969e62bc9999f672e4888501f81238c8520b55fb1ce7bd925ade829"
+    },
+    "sz_bot_orchestra": {
+      "file": "png/sz_bot_orchestra.png",
+      "svg": "svg/sz_bot_orchestra.svg",
+      "category": "features",
+      "animated": false,
+      "bytes": 4773,
+      "sha256": "cb726dff71817635f96b36e76c65d0d4ad13864914aed186044b93a30cb54d05"
+    },
+    "sz_first_page": {
+      "file": "png/sz_first_page.png",
+      "svg": "svg/sz_first_page.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 3124,
+      "sha256": "8f961f8a4f978daec7a3ab770416122c67d7e08dce639326b4926346bf8e65a8"
+    },
+    "sz_prev_page": {
+      "file": "png/sz_prev_page.png",
+      "svg": "svg/sz_prev_page.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 2522,
+      "sha256": "7c2f9e045b25c8f0ad6d0573090e476b64010945db7e9b105901033efde41053"
+    },
+    "sz_next_page": {
+      "file": "png/sz_next_page.png",
+      "svg": "svg/sz_next_page.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 2438,
+      "sha256": "e1d7e070b8bf17fb7a70c3719193ff2de9af036777e4256c9381e5d430f91e45"
+    },
+    "sz_last_page": {
+      "file": "png/sz_last_page.png",
+      "svg": "svg/sz_last_page.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 3047,
+      "sha256": "9aec9ec215421199a1e9785c3d7b870a9bc83b3dc67d801ecf25f9f30471b7e5"
+    },
+    "sz_jump": {
+      "file": "png/sz_jump.png",
+      "svg": "svg/sz_jump.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 1480,
+      "sha256": "e30224b12ee7ea0953c1d0637e020ea8e07a55fd3f9cca99b88fd894f4e9fe30"
+    },
+    "sz_close": {
+      "file": "png/sz_close.png",
+      "svg": "svg/sz_close.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 1364,
+      "sha256": "49217db5d8ec9571eea495b061dbd41fd72ba11164c830ff4fff1e43357f5236"
+    },
+    "sz_trash": {
+      "file": "png/sz_trash.png",
+      "svg": "svg/sz_trash.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 1713,
+      "sha256": "3ed958157f20f7259c18d118ac48f2986d7cd4b27c2748a758dc5ee778cadd09"
+    },
+    "sz_edit": {
+      "file": "png/sz_edit.png",
+      "svg": "svg/sz_edit.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 1554,
+      "sha256": "645929fecb0dfe4d7dd4047b59a060b7b7d897cc4bdeaa8ed919e13c0f35bf9b"
+    },
+    "sz_more": {
+      "file": "png/sz_more.png",
+      "svg": "svg/sz_more.svg",
+      "category": "nav",
+      "animated": false,
+      "bytes": 1938,
+      "sha256": "0c925b74ef2d9515c9be0f253243fe33556722bb01a9c9f05a0d628181957c08"
+    },
+    "sz_src_youtube": {
+      "file": "png/sz_src_youtube.png",
+      "svg": "svg/sz_src_youtube.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 3813,
+      "sha256": "6532cb5db558c24740c731bb8cb525da78fe702ccaed5a77cb48b2b597bc5953"
+    },
+    "sz_src_soundcloud": {
+      "file": "png/sz_src_soundcloud.png",
+      "svg": "svg/sz_src_soundcloud.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 5592,
+      "sha256": "8223ccbb05923f4ce400767b380f9ab802563ff891288234301ae688ae0a9389"
+    },
+    "sz_src_spotify": {
+      "file": "png/sz_src_spotify.png",
+      "svg": "svg/sz_src_spotify.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 5956,
+      "sha256": "31188b8c851b6efdc5adefa88d1daecb8e24735e3173d6ee70f5edef51adf44a"
+    },
+    "sz_src_apple": {
+      "file": "png/sz_src_apple.png",
+      "svg": "svg/sz_src_apple.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 5032,
+      "sha256": "0451a7d5b3715e752c2cd4c13983c96f7422c2e8b6a169fb70fa8305aeca573d"
+    },
+    "sz_src_deezer": {
+      "file": "png/sz_src_deezer.png",
+      "svg": "svg/sz_src_deezer.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 4554,
+      "sha256": "1fb201d7a608623777f2ecbfbf6a74df2570f86787528b077978d101bc0ef7c5"
+    },
+    "sz_src_tidal": {
+      "file": "png/sz_src_tidal.png",
+      "svg": "svg/sz_src_tidal.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 4461,
+      "sha256": "5a2cbc73b53240add5a6160f165b5ec0d33adc3c1c1ed96355d059fc9ceaac0b"
+    },
+    "sz_src_bandcamp": {
+      "file": "png/sz_src_bandcamp.png",
+      "svg": "svg/sz_src_bandcamp.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 5103,
+      "sha256": "f8b2e0c33d37b705b39284145a8239e9f4305d3e1910580696eb59d9f1157aeb"
+    },
+    "sz_src_vimeo": {
+      "file": "png/sz_src_vimeo.png",
+      "svg": "svg/sz_src_vimeo.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 3855,
+      "sha256": "fbf16d64e19168c2ded8e182a5c18c167b264ac4b74d03a35d76ce5e71396c15"
+    },
+    "sz_src_mixcloud": {
+      "file": "png/sz_src_mixcloud.png",
+      "svg": "svg/sz_src_mixcloud.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 5365,
+      "sha256": "c4052ce643075bb61a640a8e65f465a4f8e3e09586fdf3aa9577a6a298b91530"
+    },
+    "sz_src_twitch": {
+      "file": "png/sz_src_twitch.png",
+      "svg": "svg/sz_src_twitch.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 4770,
+      "sha256": "abff386a0ac12722115efb7d1fcc3b3a88efd350314234cf972837ca0e21d9a6"
+    },
+    "sz_src_radio": {
+      "file": "png/sz_src_radio.png",
+      "svg": "svg/sz_src_radio.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 4120,
+      "sha256": "58257948a396c644e21626a75823ae0ab6ddeacd20d179238de4b95572e3ce4f"
+    },
+    "sz_src_direct": {
+      "file": "png/sz_src_direct.png",
+      "svg": "svg/sz_src_direct.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 4831,
+      "sha256": "b9e4dbf63680739ce19490f5ac1e27ec4ec713804ce6d5920f0dfb03b9d75d0e"
+    },
+    "sz_src_file": {
+      "file": "png/sz_src_file.png",
+      "svg": "svg/sz_src_file.svg",
+      "category": "sources",
+      "animated": false,
+      "bytes": 5186,
+      "sha256": "adf2b289a4d86063ca217cfd00699371385f32f8f5236be27a47dd10acd53e41"
+    },
+    "sz_live_dot": {
+      "file": "png/sz_live_dot.png",
+      "svg": "svg/sz_live_dot.svg",
+      "category": "status",
+      "animated": false,
+      "bytes": 4409,
+      "sha256": "0cc092168b836b9a7aafb294bfec55b19df91b092cca2539def298a33db8af12"
+    },
+    "sz_ok": {
+      "file": "png/sz_ok.png",
+      "svg": "svg/sz_ok.svg",
+      "category": "status",
+      "animated": false,
+      "bytes": 6272,
+      "sha256": "1adfa299552ab473c0e3eee0bb0b42e88b3d7359b7f46fccd0d2fd5a982a1d2d"
+    },
+    "sz_warn": {
+      "file": "png/sz_warn.png",
+      "svg": "svg/sz_warn.svg",
+      "category": "status",
+      "animated": false,
+      "bytes": 4472,
+      "sha256": "773466761b02d089fd94de4076316cf027bafcd7c81acecdccabf1dd76bc82a1"
+    },
+    "sz_error": {
+      "file": "png/sz_error.png",
+      "svg": "svg/sz_error.svg",
+      "category": "status",
+      "animated": false,
+      "bytes": 5207,
+      "sha256": "5a38dcfa0c505d19dc1d5960cf01ede8a81b7a688ccaa9af9603658e3b44570f"
+    },
+    "sz_info": {
+      "file": "png/sz_info.png",
+      "svg": "svg/sz_info.svg",
+      "category": "status",
+      "animated": false,
+      "bytes": 4808,
+      "sha256": "debbdfafea7d7e94ea077dbc66a9bf681ad1ee921a62bd69758128f3dc3da502"
+    },
+    "sz_dot_sep": {
+      "file": "png/sz_dot_sep.png",
+      "svg": "svg/sz_dot_sep.svg",
+      "category": "status",
+      "animated": false,
+      "bytes": 1127,
+      "sha256": "60827593ed3d004d56a70c48a71f1d5195a80c2375a1282e5a36eeda1b77423f"
+    },
+    "sz_pb_lf": {
+      "file": "png/sz_pb_lf.png",
+      "svg": "svg/sz_pb_lf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 907,
+      "sha256": "6d91a43b6eb12511486434e552cc5dd2e5c6d854b391fbe49235a66bc6b64a01"
+    },
+    "sz_pb_cf": {
+      "file": "png/sz_pb_cf.png",
+      "svg": "svg/sz_pb_cf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 261,
+      "sha256": "97c5ecf5f70d3512156a9d815acc094a863dcefbd842e44378ffb56861ebb6d3"
+    },
+    "sz_pb_rf": {
+      "file": "png/sz_pb_rf.png",
+      "svg": "svg/sz_pb_rf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 990,
+      "sha256": "fae966358b1a2a3c315c11a923c96ee8a2297251934a803b19dc8030b846bf49"
+    },
+    "sz_pb_hf": {
+      "file": "png/sz_pb_hf.png",
+      "svg": "svg/sz_pb_hf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 1087,
+      "sha256": "053a841dfa7639c51abc8fb85646deb60d0ddbfb2f85db968be38292e8e5b531"
+    },
+    "sz_pb_le": {
+      "file": "png/sz_pb_le.png",
+      "svg": "svg/sz_pb_le.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 902,
+      "sha256": "9d2a6189d2392078d894876b8dd8979d97bc8048e9db0293a2bfd720068f04fa"
+    },
+    "sz_pb_ce": {
+      "file": "png/sz_pb_ce.png",
+      "svg": "svg/sz_pb_ce.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 259,
+      "sha256": "6939792a997dee72b0560a15a4f7798cd331af11c62179f1344dabd760be199e"
+    },
+    "sz_pb_re": {
+      "file": "png/sz_pb_re.png",
+      "svg": "svg/sz_pb_re.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 977,
+      "sha256": "8b921942d477a73acf2fc4d7f7ac73806c9b66fa13ead60f50fc1cfc9b8d5ede"
+    },
+    "sz_pb_head": {
+      "file": "png/sz_pb_head.png",
+      "svg": "svg/sz_pb_head.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 3860,
+      "sha256": "52d55e594366b40c4e2b4ef14e3dbe444b6f5690a78ccf0ab718bf8478f12c2f"
+    },
+    "sz_pb_live_lf": {
+      "file": "png/sz_pb_live_lf.png",
+      "svg": "svg/sz_pb_live_lf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 884,
+      "sha256": "660dfa41a8d356b78f6fe93a235058bc84df2d4676e946e95cea308601c44479"
+    },
+    "sz_pb_live_cf": {
+      "file": "png/sz_pb_live_cf.png",
+      "svg": "svg/sz_pb_live_cf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 261,
+      "sha256": "28995018ce451ee275927fa3a4250fb4e358b8bdc80abdc52d9a795f1489309b"
+    },
+    "sz_pb_live_rf": {
+      "file": "png/sz_pb_live_rf.png",
+      "svg": "svg/sz_pb_live_rf.svg",
+      "category": "progress",
+      "animated": false,
+      "bytes": 1001,
+      "sha256": "1792f714b8e97f07ffafd02ad6d5f3ba23955368f2964627da2502e65d7ec28e"
+    },
+    "sz_eq_live": {
+      "file": "png/sz_eq_live.gif",
+      "svg": "svg/sz_eq_live.svg",
+      "category": "status",
+      "animated": true,
+      "bytes": 22195,
+      "sha256": "8dae69c23ba7e5f4e8184772505ed513d746e988e2a96e2e8be7834211a20c93"
+    },
+    "sz_loading": {
+      "file": "png/sz_loading.gif",
+      "svg": "svg/sz_loading.svg",
+      "category": "status",
+      "animated": true,
+      "bytes": 20702,
+      "sha256": "042b145261842a3a0e9a06aabfd98ba480f1e196ac21825acd5135a2749a075f"
+    }
+  }
+}

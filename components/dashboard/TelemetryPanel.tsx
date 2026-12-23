@@ -90,7 +90,8 @@ export interface StatusPayload {
   database: {
     exists: boolean;
     path: string;
-    schemaVersion: number | null;
+    schemaReady: boolean;
+    tableCount: number;
     guildCount: number;
     playlistCount: number;
     favoritesCount: number;
@@ -665,7 +666,9 @@ export function TelemetryPanel({
               </div>
               {status?.database?.exists && (
                 <span className="font-mono text-xs text-emerald-400 tabular-nums">
-                  Schema v{status.database.schemaVersion ?? "?"}
+                  {status.database.schemaReady
+                    ? `Canonical · ${status.database.tableCount} tables`
+                    : "Initializing"}
                 </span>
               )}
             </div>

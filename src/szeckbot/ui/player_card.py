@@ -1,9 +1,11 @@
-"""Sleek Discord Components V2 Now-Playing card, More menu, and Effects/Volume modals."""
+"""Sleek Discord Components V2 Now-Playing card, More menu, Effects picker/modals & Session recap."""
 
 from __future__ import annotations
 
 import contextlib
+import io
 import time
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -22,7 +24,11 @@ from szeckbot.ui.embeds import (
     success_embed,
 )
 from szeckbot.ui.views import QueuePaginationView
-from szeckbot.utils.formatting import format_compact_duration, format_sleek_progress_bar
+from szeckbot.utils.formatting import (
+    format_compact_duration,
+    format_sleek_progress_bar,
+    parse_seek_timestamp,
+)
 from szeckbot.utils.permissions import (
     can_control_track,
     compute_vote_skip_threshold,
@@ -34,34 +40,78 @@ if TYPE_CHECKING:
     from szeckbot.audio.player import GuildPlayer
     from szeckbot.bot import Szeckbot
 
-# Ordered curated presets shown in the sleek Effects modal (max 25 options per Discord Select).
-EFFECT_MODAL_OPTIONS: tuple[tuple[str, str, str], ...] = (
-    ("off", "Off (Clean)", "Disable all audio effects"),
-    ("bassboost", "Bass boost", "Punchy warm low-end boost"),
-    ("bassboost_high", "Heavy bass", "Sub-heavy club bass boost"),
-    ("slowed_reverb", "Slowed + reverb", "Dreamy slowed tempo with hall reverb"),
-    ("nightcore", "Nightcore", "Faster tempo with higher pitch"),
-    ("daycore", "Daycore", "Relaxed slower tempo and lower pitch"),
-    ("vaporwave", "Vaporwave", "Lo-fi slowed stereo aesthetic"),
-    ("8d", "8D audio", "Rotating spatial surround pan"),
-    ("vocal_boost", "Vocal boost", "Crisp forward lead vocals"),
-    ("karaoke", "Karaoke", "Reduce center-panned vocals"),
-    ("lofi", "Lo-fi radio", "Warm vintage filtered texture"),
-    ("echo", "Concert echo", "Spacious stereo hall echo"),
-    ("wide", "Stereo wide", "Expanded soundstage width"),
-    ("party", "Party mode", "Energetic punch + wide stereo"),
-    ("electronic", "Electronic punch", "Tight highs and deep lows"),
-    ("soft", "Soft / warm", "Gentle smooth easy listening"),
-    ("treble", "Treble boost", "Bright sparkling high frequencies"),
-    ("chipmunk", "Chipmunk", "Playful high-pitched vocals"),
-    ("tremolo", "Tremolo", "Rhythmic volume pulsing"),
-    ("vibrato", "Vibrato", "Subtle pitch modulation"),
-    ("loudnorm", "Loudness norm", "EBU R128 balanced volume"),
-    ("pop", "Pop EQ", "Crisp modern pop curve"),
-    ("rock", "Rock EQ", "Punchy guitars and drums"),
-    ("jazz", "Jazz EQ", "Warm acoustic midrange"),
-    ("classical", "Classical EQ", "Natural orchestral clarity"),
+# Complete 27-preset catalog grouped into 4 sleek categories (matches FILTER_PRESETS 100%).
+EFFECT_CATALOG: tuple[tuple[str, str, str, str], ...] = (
+    # Core & Bass
+    ("off", "Off (Clean)", "Disable all audio effects", "core"),
+    ("bassboost", "Bass boost", "Punchy warm low-end boost", "core"),
+    ("bassboost_high", "Heavy bass", "Sub-heavy club bass boost", "core"),
+    ("treble", "Treble boost", "Bright sparkling high frequencies", "core"),
+    ("loudnorm", "Loudness norm", "EBU R128 balanced volume", "core"),
+    ("compressor", "Compressor", "Smooth even dynamic range", "core"),
+    ("soft", "Soft / warm", "Gentle smooth easy listening", "core"),
+    # Tempo & Mood
+    ("slowed_reverb", "Slowed + reverb", "Dreamy slowed tempo with hall reverb", "tempo"),
+    ("nightcore", "Nightcore", "Faster tempo with higher pitch", "tempo"),
+    ("daycore", "Daycore", "Relaxed slower tempo and lower pitch", "tempo"),
+    ("vaporwave", "Vaporwave", "Lo-fi slowed stereo aesthetic", "tempo"),
+    ("chipmunk", "Chipmunk", "Playful high-pitched vocals", "tempo"),
+    ("lofi", "Lo-fi radio", "Warm vintage filtered texture", "tempo"),
+    ("party", "Party mode", "Energetic punch + wide stereo", "tempo"),
+    # Space & Voice
+    ("8d", "8D audio", "Rotating spatial surround pan", "space"),
+    ("vocal_boost", "Vocal boost", "Crisp forward lead vocals", "space"),
+    ("karaoke", "Karaoke", "Reduce center-panned vocals", "space"),
+    ("echo", "Concert echo", "Spacious stereo hall echo", "space"),
+    ("wide", "Stereo wide", "Expanded soundstage width", "space"),
+    ("mono", "Mono mode", "Centered dual-mono mixdown", "space"),
+    ("tremolo", "Tremolo", "Rhythmic volume pulsing", "space"),
+    ("vibrato", "Vibrato", "Subtle pitch modulation", "space"),
+    # Genre EQ
+    ("electronic", "Electronic punch", "Tight highs and deep lows", "eq"),
+    ("pop", "Pop EQ", "Crisp modern pop curve", "eq"),
+    ("rock", "Rock EQ", "Punchy guitars and drums", "eq"),
+    ("jazz", "Jazz EQ", "Warm acoustic midrange", "eq"),
+    ("classical", "Classical EQ", "Natural orchestral clarity", "eq"),
 )
+
+EFFECT_CATEGORY_LABELS: dict[str, str] = {
+    "core": "Core & Bass",
+    "tempo": "Tempo & Mood",
+    "space": "Space & Voice",
+    "eq": "Genre EQ",
+}
+
+# Discord Select allows at most 25 options per single Select menu.
+# The full 27-preset catalog is exposed with zero omissions via EffectsPickerView.
+EFFECT_MODAL_OPTIONS: tuple[tuple[str, str, str], ...] = tuple(
+    (key, label, desc) for key, label, desc, _ in EFFECT_CATALOG[:25]
+)
+
+ALL_EFFECT_OPTIONS: tuple[tuple[str, str, str], ...] = tuple(
+    (key, label, desc) for key, label, desc, _ in EFFECT_CATALOG
+)
+
+DEFAULT_ACCENT_COLOR = 0x6366F1
+LIVE_ACCENT_COLOR = 0xF43F5E
+_ACCENT_CACHE_MAX = 128
+_ACCENT_CACHE: OrderedDict[str, int] = OrderedDict()
+
+SLEEP_PRESET_OPTIONS: tuple[tuple[str, str, str], ...] = (
+    ("off", "Off", "Cancel any active sleep timer"),
+    ("track", "After current track", "Stop playback when this track ends"),
+    ("15", "15 minutes", "Pause and stop in 15 minutes"),
+    ("30", "30 minutes", "Pause and stop in 30 minutes"),
+    ("45", "45 minutes", "Pause and stop in 45 minutes"),
+    ("60", "60 minutes", "Pause and stop in 1 hour"),
+    ("90", "90 minutes", "Pause and stop in 1 hour 30 minutes"),
+    ("120", "120 minutes", "Pause and stop in 2 hours"),
+)
+
+
+def get_effect_presets_by_category(category: str) -> list[tuple[str, str, str]]:
+    """Return (key, label, description) tuples for a preset category."""
+    return [(k, lbl, desc) for k, lbl, desc, cat in EFFECT_CATALOG if cat == category]
 
 
 def supports_components_v2() -> bool:
@@ -77,12 +127,22 @@ def supports_modal_select() -> bool:
     return hasattr(discord.ui, "Label") and hasattr(discord.ui, "Select")
 
 
-def _escape_md_link(text: str) -> str:
-    return text.replace("[", "\\[").replace("]", "\\]")
+def _sanitize_text(text: str, *, max_len: int = 96) -> str:
+    """Strip newlines, neutralize mass-mention pings, and clamp safely."""
+    cleaned = " ".join((text or "").replace("\r", " ").replace("\n", " ").split())
+    cleaned = cleaned.replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 1].rstrip() + "…"
+    return cleaned
+
+
+def _escape_md_link(text: str, *, max_len: int = 96) -> str:
+    sanitized = _sanitize_text(text, max_len=max_len)
+    return sanitized.replace("[", "\\[").replace("]", "\\]")
 
 
 def _format_title_link(title: str, url: str) -> str:
-    safe_title = _escape_md_link(title.strip() or "Untitled Track")
+    safe_title = _escape_md_link(title.strip() or "Untitled Track", max_len=92)
     if url.startswith(("http://", "https://")):
         return f"[{safe_title}]({url})"
     return safe_title
@@ -91,7 +151,69 @@ def _format_title_link(title: str, url: str) -> str:
 def _format_requester(requester_id: int, requester_name: str) -> str:
     if requester_id > 0:
         return f"<@{requester_id}>"
-    return requester_name or "Auto-DJ"
+    return _sanitize_text(requester_name or "Auto-DJ", max_len=40)
+
+
+def dominant_accent_from_image_bytes(raw: bytes) -> int | None:
+    """Extract a readable vibrant accent RGB int from album-art bytes using 32x32 sampling."""
+    if not raw or len(raw) > 8_000_000:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            rgb = img.convert("RGB").resize((32, 32))
+            flatten = getattr(rgb, "get_flattened_data", None)
+            raw_data: Any = flatten() if callable(flatten) else rgb.getdata()
+            pixels: list[tuple[int, int, int]] = list(raw_data)
+    except Exception:
+        return None
+
+    best_score = -1.0
+    best_rgb: tuple[int, int, int] | None = None
+    total_r = total_g = total_b = count = 0
+    for r, g, b in pixels:
+        mx = max(r, g, b)
+        mn = min(r, g, b)
+        sat = 0.0 if mx == 0 else (mx - mn) / mx
+        lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+        if 0.18 <= lum <= 0.88:
+            total_r += r
+            total_g += g
+            total_b += b
+            count += 1
+            score = sat * (1.0 - abs(lum - 0.52))
+            if score > best_score and sat >= 0.22:
+                best_score = score
+                best_rgb = (r, g, b)
+
+    if best_rgb is None:
+        if count == 0:
+            return DEFAULT_ACCENT_COLOR
+        best_rgb = (total_r // count, total_g // count, total_b // count)
+
+    r, g, b = best_rgb
+    return (max(0, min(255, r)) << 16) | (max(0, min(255, g)) << 8) | max(0, min(255, b))
+
+
+def cache_accent_color(url: str, color_value: int) -> None:
+    """Store an extracted dominant accent color in a bounded LRU cache."""
+    if not url:
+        return
+    if url in _ACCENT_CACHE:
+        _ACCENT_CACHE.move_to_end(url)
+    _ACCENT_CACHE[url] = color_value
+    while len(_ACCENT_CACHE) > _ACCENT_CACHE_MAX:
+        _ACCENT_CACHE.popitem(last=False)
+
+
+def get_cached_accent_color(url: str | None, *, is_live: bool = False) -> int:
+    if is_live:
+        return LIVE_ACCENT_COLOR
+    if url and url in _ACCENT_CACHE:
+        _ACCENT_CACHE.move_to_end(url)
+        return _ACCENT_CACHE[url]
+    return DEFAULT_ACCENT_COLOR
 
 
 def format_inline_lyrics_snippet(
@@ -124,7 +246,7 @@ def format_inline_lyrics_snippet(
         rendered: list[str] = []
         for offset, line in enumerate(window):
             abs_idx = start + offset
-            text = line.text.strip()[:92]
+            text = _sanitize_text(line.text, max_len=92)
             if not is_paused and abs_idx == active_idx:
                 rendered.append(f"**{text}**")
             else:
@@ -132,26 +254,40 @@ def format_inline_lyrics_snippet(
         return "\n".join(rendered)
 
     if result.plain_lyrics:
-        plain = [ln.strip()[:92] for ln in result.plain_lyrics.splitlines() if ln.strip()]
+        plain = [
+            _sanitize_text(ln, max_len=92) for ln in result.plain_lyrics.splitlines() if ln.strip()
+        ]
         if not plain:
             return None
         return "\n".join(f"-# {ln}" for ln in plain[:max_lines])
     return None
 
 
-def _build_status_line(player: GuildPlayer, settings: GuildSettings | None = None) -> str:
-    """Keep status ultra-minimal: only state + active non-default tweaks."""
+def _build_status_line(
+    player: GuildPlayer,
+    settings: GuildSettings | None = None,
+    *,
+    app_id: int | None = None,
+) -> str:
+    """Keep status ultra-minimal: state + optional source badge + active non-default tweaks."""
     del settings
+    emojis = get_ui_emojis(app_id)
     parts: list[str] = []
     if player.state == PlayerState.PAUSED:
         parts.append("Paused")
     elif player.state == PlayerState.PLAYING:
         if player.current and player.current.metadata.is_live:
-            parts.append("Live")
+            parts.append(f"{emojis.live_dot} Live")
         else:
-            parts.append("Playing")
+            prefix = f"{emojis.eq_live} " if emojis._loaded else ""
+            parts.append(f"{prefix}Playing")
     else:
         parts.append("Idle")
+
+    if player.current is not None:
+        badge = emojis.source_badge(player.current.metadata.provider)
+        if badge:
+            parts.append(badge)
 
     if player.filter_profile.is_active:
         parts.append(player.filter_profile.label)
@@ -159,6 +295,8 @@ def _build_status_line(player: GuildPlayer, settings: GuildSettings | None = Non
         parts.append("Repeat: Track")
     elif player.loop_mode == LoopMode.QUEUE:
         parts.append("Repeat: Queue")
+    if player.autoplay:
+        parts.append("Auto-DJ")
     if player.sleep_after_current:
         parts.append("Sleep after track")
     elif player.sleep_deadline is not None:
@@ -178,6 +316,59 @@ def _resolve_player(bot: Szeckbot, interaction: discord.Interaction, guild_id: i
     if interaction.guild is not None:
         return bot.players.for_interaction(interaction)
     return bot.players.get(guild_id)
+
+
+def _create_action_button(
+    *,
+    label: str | None = None,
+    emoji: str | None = None,
+    style: discord.ButtonStyle = discord.ButtonStyle.secondary,
+    custom_id: str | None = None,
+    disabled: bool = False,
+    handler: Any,
+) -> discord.ui.Button[Any]:
+    class _BoundButton(discord.ui.Button[Any]):
+        async def callback(self, interaction: discord.Interaction) -> None:
+            await handler(interaction)
+
+    return _BoundButton(
+        label=label,
+        emoji=emoji,
+        style=style,
+        custom_id=custom_id,
+        disabled=disabled,
+    )
+
+
+def _create_action_select(
+    *,
+    placeholder: str,
+    options: list[discord.SelectOption],
+    custom_id: str | None = None,
+    disabled: bool = False,
+    handler: Any,
+) -> discord.ui.Select[Any]:
+    class _BoundSelect(discord.ui.Select[Any]):
+        async def callback(self, interaction: discord.Interaction) -> None:
+            await handler(interaction, self.values)
+
+    kwargs: dict[str, Any] = {
+        "placeholder": placeholder,
+        "options": options,
+        "min_values": 1,
+        "max_values": 1,
+        "disabled": disabled,
+    }
+    if custom_id is not None:
+        kwargs["custom_id"] = custom_id
+    return _BoundSelect(**kwargs)
+
+
+def _container_with_accent(items: list[Any], accent_int: int | None = None) -> Any:
+    if accent_int is not None:
+        with contextlib.suppress(TypeError):
+            return discord.ui.Container(*items, accent_colour=discord.Colour(accent_int))
+    return discord.ui.Container(*items)
 
 
 class EffectsModal(discord.ui.Modal):
@@ -217,11 +408,11 @@ class EffectsModal(discord.ui.Modal):
             )
             self._select = select
             label_cls = discord.ui.Label
-            self.add_item(label_cls(text="Effects", component=select))
+            self.add_item(label_cls(text="Effects (25 quick presets)", component=select))
         else:
             txt: discord.ui.TextInput[Any] = discord.ui.TextInput(
-                label="Effect preset name",
-                placeholder="e.g. slowed_reverb, bassboost, nightcore, off",
+                label="Effect preset name (all 27 supported)",
+                placeholder="e.g. slowed_reverb, compressor, mono, off",
                 default=active_key,
                 max_length=40,
             )
@@ -319,29 +510,301 @@ class VolumeModal(discord.ui.Modal):
         )
 
 
-def _create_action_button(
-    *,
-    label: str | None = None,
-    emoji: str | None = None,
-    style: discord.ButtonStyle = discord.ButtonStyle.secondary,
-    custom_id: str | None = None,
-    disabled: bool = False,
-    handler: Any,
-) -> discord.ui.Button[Any]:
-    class _BoundButton(discord.ui.Button[Any]):
-        async def callback(self, interaction: discord.Interaction) -> None:
-            await handler(interaction)
+class SeekModal(discord.ui.Modal):
+    """Modal for precise seeking (`mm:ss`, `hh:mm:ss`, seconds, or `+15` / `-15`)."""
 
-    return _BoundButton(
-        label=label,
-        emoji=emoji,
-        style=style,
-        custom_id=custom_id,
-        disabled=disabled,
-    )
+    def __init__(self, bot: Szeckbot, guild_id: int, *, bot_index: int = 0) -> None:
+        super().__init__(title="Seek", timeout=90)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.bot_index = bot_index
+        player = bot.players.get(guild_id, bot_index=bot_index)
+        cur_pos = format_compact_duration(player.playback_position())
+        self.timestamp_input: discord.ui.TextInput[Any] = discord.ui.TextInput(
+            label="Timestamp or offset",
+            placeholder="e.g. 1:30, 90, +15, -15",
+            default=cur_pos,
+            min_length=1,
+            max_length=16,
+        )
+        self.add_item(self.timestamp_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guarded = await _guard_same_voice(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "Only a DJ or track requester can seek."),
+                ephemeral=True,
+            )
+            return
+        if player.current is None or player.current.metadata.is_live:
+            await interaction.response.send_message(
+                embed=error_embed("Cannot Seek", "Seeking is unavailable for live streams."),
+                ephemeral=True,
+            )
+            return
+        try:
+            target = parse_seek_timestamp(
+                self.timestamp_input.value,
+                player.playback_position(),
+                player.current.metadata.duration,
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Invalid Timestamp", str(exc)),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        await player.seek(target)
+        await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
+        await interaction.followup.send(
+            embed=success_embed("Seeked", f"Jumped to **{format_compact_duration(target)}**."),
+            ephemeral=True,
+        )
+
+
+class SleepTimerModal(discord.ui.Modal):
+    """Modal for configuring a sleep timer via native Label + Select or text fallback."""
+
+    def __init__(self, bot: Szeckbot, guild_id: int, *, bot_index: int = 0) -> None:
+        super().__init__(title="Sleep Timer", timeout=90)
+        self.bot = bot
+        self.guild_id = guild_id
+        self.bot_index = bot_index
+        self._use_label_select = supports_modal_select()
+        self._select: Any = None
+        self._fallback_input: discord.ui.TextInput[Any] | None = None
+
+        if self._use_label_select:
+            options = [
+                discord.SelectOption(label=lbl, value=val, description=desc)
+                for val, lbl, desc in SLEEP_PRESET_OPTIONS
+            ]
+            select: discord.ui.Select[Any] = discord.ui.Select(
+                custom_id="szeckbot:sleep:select",
+                placeholder="Stop playback automatically...",
+                min_values=1,
+                max_values=1,
+                options=options,
+            )
+            self._select = select
+            self.add_item(discord.ui.Label(text="Sleep Timer", component=select))
+        else:
+            txt: discord.ui.TextInput[Any] = discord.ui.TextInput(
+                label="Minutes (0 = off, 'track' = end of track)",
+                placeholder="30",
+                default="30",
+                max_length=8,
+            )
+            self._fallback_input = txt
+            self.add_item(txt)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guarded = await _guard_same_voice(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or track requester can set a sleep timer."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if self._use_label_select and self._select is not None:
+            choice = str((getattr(self._select, "values", []) or ["off"])[0]).strip().lower()
+        else:
+            choice = (
+                (self._fallback_input.value if self._fallback_input is not None else "off")
+                .strip()
+                .lower()
+            )
+
+        if choice in {"off", "0", ""}:
+            await player.set_sleep_timer(minutes=None, end_of_track=False)
+            msg = "Sleep timer disabled."
+        elif choice == "track":
+            await player.set_sleep_timer(end_of_track=True)
+            msg = "Playback will stop after the current track finishes."
+        elif choice.isdigit():
+            minutes = max(1, min(720, int(choice)))
+            await player.set_sleep_timer(minutes=minutes)
+            msg = f"Sleep timer set for **{minutes} minutes**."
+        else:
+            await interaction.response.send_message(
+                embed=error_embed("Invalid Timer", "Choose a preset or enter minutes (1-720)."),
+                ephemeral=True,
+            )
+            return
+
+        await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
+        await interaction.response.send_message(
+            embed=success_embed("Sleep Timer Updated", msg),
+            ephemeral=True,
+        )
 
 
 if supports_components_v2():
+
+    class EffectsPickerView(discord.ui.LayoutView):
+        """Grouped Components V2 Effects browser exposing all 27 presets (zero omissions)."""
+
+        def __init__(
+            self,
+            bot: Szeckbot,
+            guild_id: int,
+            *,
+            category: str = "core",
+            bot_index: int = 0,
+        ) -> None:
+            super().__init__(timeout=120)
+            self.bot = bot
+            self.guild_id = guild_id
+            self.bot_index = bot_index
+            self.category = category if category in EFFECT_CATEGORY_LABELS else "core"
+            self._build()
+
+        def _build(self) -> None:
+            self.clear_items()
+            player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
+            active_key = player.filter_profile.key
+            active_label = player.filter_profile.label
+            cat_label = EFFECT_CATEGORY_LABELS[self.category]
+
+            tab_buttons = [
+                _create_action_button(
+                    label=label,
+                    style=(
+                        discord.ButtonStyle.primary
+                        if key == self.category
+                        else discord.ButtonStyle.secondary
+                    ),
+                    handler=self._make_tab_handler(key),
+                )
+                for key, label in EFFECT_CATEGORY_LABELS.items()
+            ]
+            tab_buttons.append(
+                _create_action_button(
+                    label="Reset",
+                    style=discord.ButtonStyle.danger,
+                    disabled=not player.filter_profile.is_active,
+                    handler=self._on_reset,
+                )
+            )
+
+            presets = get_effect_presets_by_category(self.category)
+            options = [
+                discord.SelectOption(
+                    label=label,
+                    value=key,
+                    description=desc,
+                    default=(key == active_key),
+                )
+                for key, label, desc in presets
+            ]
+            select = _create_action_select(
+                placeholder=f"Select from {cat_label}...",
+                options=options,
+                custom_id=f"szeckbot:fxcat:{self.category}",
+                handler=self._on_select_preset,
+            )
+
+            header = (
+                f"### Audio Effects  ·  {cat_label}\n"
+                f"-# Active: **{active_label}**  ·  All {len(EFFECT_CATALOG)} presets available across 4 tabs."
+            )
+            children: list[Any] = [
+                discord.ui.TextDisplay(header),
+                discord.ui.ActionRow(*tab_buttons),
+                discord.ui.ActionRow(select),
+            ]
+            self.add_item(_container_with_accent(children, DEFAULT_ACCENT_COLOR))
+
+        def _make_tab_handler(self, cat_key: str) -> Any:
+            async def _switch(interaction: discord.Interaction) -> None:
+                self.category = cat_key
+                self._build()
+                await interaction.response.edit_message(view=self)
+
+            return _switch
+
+        async def _on_reset(self, interaction: discord.Interaction) -> None:
+            await self._apply_key(interaction, "off")
+
+        async def _on_select_preset(
+            self, interaction: discord.Interaction, values: list[str]
+        ) -> None:
+            if not values:
+                return
+            await self._apply_key(interaction, values[0])
+
+        async def _apply_key(self, interaction: discord.Interaction, chosen_key: str) -> None:
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            member, guild_id = guarded
+            player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+            settings = await self.bot.settings_repo.get_settings(guild_id)
+            if not can_control_track(member, player, settings):
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Permission Required", "Only a DJ or track requester can change effects."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            profile = FILTER_PRESETS.get(chosen_key)
+            if profile is None:
+                await interaction.response.send_message(
+                    embed=error_embed("Unknown Effect", f"No audio effect named `{chosen_key}`."),
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.defer(ephemeral=True)
+            await player.apply_filter(profile)
+            await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
+            self._build()
+            with contextlib.suppress(Exception):
+                await interaction.edit_original_response(view=self)
+
+    class SessionRecapView(discord.ui.LayoutView):
+        """Clean non-dead-button card displayed when a playback session ends or stops."""
+
+        def __init__(
+            self,
+            bot: Szeckbot,
+            *,
+            tracks_played: int = 0,
+            last_title: str | None = None,
+            reason: str = "Session ended",
+        ) -> None:
+            super().__init__(timeout=None)
+            self.bot = bot
+            app_id = getattr(bot, "application_id", None)
+            emojis = get_ui_emojis(app_id)
+            safe_last = _sanitize_text(last_title, max_len=80) if last_title else None
+            lines = [
+                f"### {emojis.info} {reason}",
+                f"-# Tracks played: **{tracks_played}**"
+                + (f"  ·  Last track: **{safe_last}**" if safe_last else ""),
+                "-# Use `/play` anytime to start a new session.",
+            ]
+            self.add_item(
+                _container_with_accent(
+                    [discord.ui.TextDisplay("\n".join(lines))],
+                    0x475569,
+                )
+            )
 
     class NowPlayingCardView(discord.ui.LayoutView):
         """Ultra-clean Discord Components V2 Now-Playing player card."""
@@ -356,6 +819,7 @@ if supports_components_v2():
         ) -> None:
             super().__init__(timeout=None)
             self.bot = bot
+            self.is_favorited = is_favorited
             self._build_layout(player, settings, is_favorited=is_favorited)
 
         def _build_layout(
@@ -366,20 +830,24 @@ if supports_components_v2():
             is_favorited: bool = False,
         ) -> None:
             self.clear_items()
-            emojis = get_ui_emojis()
+            app_id = getattr(self.bot, "application_id", None)
+            emojis = get_ui_emojis(app_id)
             container_items: list[Any] = []
 
             has_track = player is not None and player.current is not None
             is_paused = player is not None and player.state == PlayerState.PAUSED
             is_playing = player is not None and player.state == PlayerState.PLAYING
+            accent_int = DEFAULT_ACCENT_COLOR
 
             if player is not None and player.current is not None:
                 cur = player.current
                 meta = cur.metadata
-                fav_mark = "  ♥" if is_favorited else ""
+                accent_int = get_cached_accent_color(meta.thumbnail_url, is_live=meta.is_live)
+                fav_mark = f"  {emojis.favorite_filled}" if is_favorited else ""
+                safe_artist = _sanitize_text(meta.artist or "Unknown Artist", max_len=72)
                 header_md = (
                     f"### {_format_title_link(meta.title, meta.webpage_url)}{fav_mark}\n"
-                    f"**{meta.artist or 'Unknown Artist'}**\n"
+                    f"**{safe_artist}**\n"
                     f"-# Added by {_format_requester(cur.requester_id, cur.requester_name)}"
                 )
 
@@ -408,10 +876,12 @@ if supports_components_v2():
                     player.playback_position(),
                     None if meta.is_live else meta.duration,
                     width=13,
-                    custom_emojis=emojis.as_progress_map(),
+                    custom_emojis=emojis.as_progress_map(live=meta.is_live),
                 )
                 container_items.append(discord.ui.TextDisplay(progress_md))
-                container_items.append(discord.ui.TextDisplay(_build_status_line(player, settings)))
+                container_items.append(
+                    discord.ui.TextDisplay(_build_status_line(player, settings, app_id=app_id))
+                )
             else:
                 container_items.append(
                     discord.ui.TextDisplay(
@@ -470,7 +940,7 @@ if supports_components_v2():
                 ),
             )
             container_items.append(action_row)
-            self.add_item(discord.ui.Container(*container_items))
+            self.add_item(_container_with_accent(container_items, accent_int))
 
         async def _on_shuffle(self, interaction: discord.Interaction) -> None:
             guarded = await _guard_same_voice(interaction)
@@ -564,7 +1034,13 @@ if supports_components_v2():
                 )
                 return
 
-            updated_view = NowPlayingCardView(self.bot, player, settings)
+            is_fav = self.is_favorited
+            if player.current is not None and getattr(self.bot, "favorites_repo", None) is not None:
+                with contextlib.suppress(Exception):
+                    is_fav = await self.bot.favorites_repo.is_favorite(
+                        interaction.user.id, player.current.metadata.webpage_url
+                    )
+            updated_view = NowPlayingCardView(self.bot, player, settings, is_favorited=is_fav)
             await interaction.response.edit_message(view=updated_view)
 
         async def _on_skip(self, interaction: discord.Interaction) -> None:
@@ -596,7 +1072,7 @@ if supports_components_v2():
                 await interaction.response.send_message(
                     embed=info_embed(
                         "Vote Skip Recorded",
-                        f"{votes}/{threshold} votes to skip **{player.current.metadata.title}**.",
+                        f"{votes}/{threshold} votes to skip **{_sanitize_text(player.current.metadata.title, max_len=80)}**.",
                     ),
                     ephemeral=True,
                 )
@@ -642,11 +1118,15 @@ if supports_components_v2():
 
         def _build_menu(self, settings: GuildSettings) -> None:
             self.clear_items()
+            app_id = getattr(self.bot, "application_id", None)
+            emojis = get_ui_emojis(app_id)
             player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
             has_track = player.current is not None
+            is_live = bool(player.current and player.current.metadata.is_live)
+            can_seek = has_track and not is_live
             upcoming = player.queue.peek_next()
             next_sub = (
-                f"Next: {upcoming.metadata.title[:52]}"
+                f"Next: {_sanitize_text(upcoming.metadata.title, max_len=52)}"
                 if upcoming is not None
                 else (f"{len(player.queue)} queued" if len(player.queue) else "Queue is empty")
             )
@@ -666,6 +1146,39 @@ if supports_components_v2():
                         label="Open",
                         style=discord.ButtonStyle.secondary,
                         handler=self._on_queue,
+                    ),
+                ),
+                discord.ui.ActionRow(
+                    _create_action_button(
+                        label="-10s",
+                        emoji=emojis.rewind_10,
+                        style=discord.ButtonStyle.secondary,
+                        disabled=not can_seek,
+                        handler=self._on_rewind_10,
+                    ),
+                    _create_action_button(
+                        label="Seek…",
+                        style=discord.ButtonStyle.secondary,
+                        disabled=not can_seek,
+                        handler=self._on_seek,
+                    ),
+                    _create_action_button(
+                        label="+10s",
+                        emoji=emojis.forward_10,
+                        style=discord.ButtonStyle.secondary,
+                        disabled=not can_seek,
+                        handler=self._on_forward_10,
+                    ),
+                    _create_action_button(
+                        label="Sleep",
+                        emoji=emojis.sleep_timer,
+                        style=(
+                            discord.ButtonStyle.primary
+                            if (player.sleep_after_current or player.sleep_deadline is not None)
+                            else discord.ButtonStyle.secondary
+                        ),
+                        disabled=not has_track,
+                        handler=self._on_sleep,
                     ),
                 ),
                 discord.ui.Section(
@@ -741,7 +1254,7 @@ if supports_components_v2():
                 discord.ui.Section(
                     discord.ui.TextDisplay(
                         "**Effects**\n"
-                        f"-# {player.filter_profile.label if player.filter_profile.is_active else 'Bass boost, nightcore and more'}"
+                        f"-# {player.filter_profile.label if player.filter_profile.is_active else f'All {len(EFFECT_CATALOG)} presets (bass, nightcore, mono, compressor…)'}"
                     ),
                     accessory=_create_action_button(
                         label="Effects",
@@ -789,12 +1302,67 @@ if supports_components_v2():
             if sep is not None:
                 children.append(sep)
             children.extend(bottom_items)
-            self.add_item(discord.ui.Container(*children))
+            self.add_item(_container_with_accent(children, DEFAULT_ACCENT_COLOR))
 
         async def _rerender(self, interaction: discord.Interaction) -> None:
             settings = await self.bot.settings_repo.get_settings(self.guild_id)
             self._build_menu(settings)
             await interaction.response.edit_message(view=self)
+
+        async def _quick_seek(self, interaction: discord.Interaction, delta: float) -> None:
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            member, guild_id = guarded
+            player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+            settings = await self.bot.settings_repo.get_settings(guild_id)
+            if not can_control_track(member, player, settings):
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Permission Required", "Only a DJ or track requester can seek."
+                    ),
+                    ephemeral=True,
+                )
+                return
+            if player.current is None or player.current.metadata.is_live:
+                await interaction.response.send_message(
+                    embed=error_embed("Cannot Seek", "Seeking is unavailable for live streams."),
+                    ephemeral=True,
+                )
+                return
+            target = max(0.0, player.playback_position() + delta)
+            dur = player.current.metadata.duration
+            if dur and target >= dur:
+                target = max(0.0, float(dur - 1))
+            await interaction.response.defer(ephemeral=True)
+            await player.seek(target)
+            await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
+            await interaction.followup.send(
+                embed=success_embed("Seeked", f"Jumped to **{format_compact_duration(target)}**."),
+                ephemeral=True,
+            )
+
+        async def _on_rewind_10(self, interaction: discord.Interaction) -> None:
+            await self._quick_seek(interaction, -10.0)
+
+        async def _on_forward_10(self, interaction: discord.Interaction) -> None:
+            await self._quick_seek(interaction, 10.0)
+
+        async def _on_seek(self, interaction: discord.Interaction) -> None:
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            await interaction.response.send_modal(
+                SeekModal(self.bot, self.guild_id, bot_index=self.bot_index)
+            )
+
+        async def _on_sleep(self, interaction: discord.Interaction) -> None:
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            await interaction.response.send_modal(
+                SleepTimerModal(self.bot, self.guild_id, bot_index=self.bot_index)
+            )
 
         async def _on_queue(self, interaction: discord.Interaction) -> None:
             player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
@@ -813,6 +1381,11 @@ if supports_components_v2():
             player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
             next_state = not bool(getattr(player, "inline_lyrics_enabled", False))
             player.inline_lyrics_enabled = next_state
+            if player.current is not None and getattr(self.bot, "favorites_repo", None) is not None:
+                with contextlib.suppress(Exception):
+                    self.is_favorited = await self.bot.favorites_repo.is_favorite(
+                        interaction.user.id, player.current.metadata.webpage_url
+                    )
             if next_state and player.current is not None:
                 cached = getattr(player, "inline_lyrics_result", None)
                 cached_tid = getattr(player, "inline_lyrics_track_id", None)
@@ -917,11 +1490,18 @@ if supports_components_v2():
             await self._rerender(interaction)
 
         async def _on_effects(self, interaction: discord.Interaction) -> None:
-            await interaction.response.send_modal(
-                EffectsModal(self.bot, self.guild_id, bot_index=self.bot_index)
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            picker = EffectsPickerView(
+                self.bot, self.guild_id, category="core", bot_index=self.bot_index
             )
+            await interaction.response.send_message(view=picker, ephemeral=True)
 
         async def _on_volume(self, interaction: discord.Interaction) -> None:
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
             await interaction.response.send_modal(
                 VolumeModal(self.bot, self.guild_id, bot_index=self.bot_index)
             )
@@ -967,14 +1547,30 @@ if supports_components_v2():
                     ephemeral=True,
                 )
                 return
+            last_title = player.current.metadata.title if player.current else None
+            played_count = len(player.queue.history) + (1 if player.current else 0)
             await interaction.response.defer(ephemeral=True)
             await player.stop(disconnect=True)
-            await interaction.followup.send(
-                embed=info_embed("Stopped", "Ended playback and left the voice channel."),
-                ephemeral=True,
+            recap = SessionRecapView(
+                self.bot,
+                tracks_played=played_count,
+                last_title=last_title,
+                reason="Playback ended",
             )
+            await interaction.followup.send(view=recap, ephemeral=True)
 
 else:  # pragma: no cover - fallback when running older discord.py without Components V2
+
+    class EffectsPickerView(discord.ui.View):  # type: ignore[no-redef]
+        def __init__(self, bot: Szeckbot, guild_id: int, *args: Any, **kwargs: Any) -> None:
+            super().__init__(timeout=120)
+            self.bot = bot
+            self.guild_id = guild_id
+
+    class SessionRecapView(discord.ui.View):  # type: ignore[no-redef]
+        def __init__(self, bot: Szeckbot, *args: Any, **kwargs: Any) -> None:
+            super().__init__(timeout=None)
+            self.bot = bot
 
     class NowPlayingCardView(discord.ui.View):  # type: ignore[no-redef]
         def __init__(self, bot: Szeckbot, *args: Any, **kwargs: Any) -> None:

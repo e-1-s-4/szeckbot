@@ -1,4 +1,4 @@
-"""Async SQLite connection and forward migration runner."""
+"""Async SQLite connection manager with WAL mode, foreign keys, and canonical schema init."""
 
 from __future__ import annotations
 
@@ -9,13 +9,13 @@ from pathlib import Path
 
 import aiosqlite
 
-from szeckbot.db.migrations import MIGRATIONS
+from szeckbot.db.schema import CANONICAL_SCHEMA_SQL
 
 logger = logging.getLogger(__name__)
 
 
 class DatabaseManager:
-    """Manages an aiosqlite connection with WAL mode, foreign keys, and schema migrations."""
+    """Manages an aiosqlite connection with WAL mode, foreign keys, and canonical schema."""
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
@@ -37,7 +37,7 @@ class DatabaseManager:
         return self._conn
 
     async def connect(self) -> None:
-        """Open SQLite connection, configure pragmas, and apply pending migrations."""
+        """Open SQLite connection, configure pragmas, and ensure canonical schema exists."""
         if str(self._db_path) != ":memory:":
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = await aiosqlite.connect(str(self._db_path))
@@ -52,7 +52,7 @@ class DatabaseManager:
         await conn.execute("PRAGMA busy_timeout=5000;")
         await conn.commit()
         self._conn = conn
-        await self.migrate()
+        await self.initialize()
 
     async def close(self) -> None:
         """Close the SQLite connection cleanly after flushing WAL checkpoints."""
@@ -65,13 +65,15 @@ class DatabaseManager:
             await self._conn.close()
             self._conn = None
 
-    async def get_schema_version(self) -> int:
+    async def initialize(self) -> None:
+        """Idempotently create all canonical SQLite tables and indexes atomically."""
         async with self._lock:
-            cursor = await self.conn.execute(
-                "SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations"
-            )
-            row = await cursor.fetchone()
-            return int(row["version"]) if row else 0
+            try:
+                await self.conn.executescript(CANONICAL_SCHEMA_SQL)
+                await self.conn.commit()
+            except Exception:
+                await self.conn.rollback()
+                raise
 
     async def measure_latency_ms(self) -> float:
         """Measure round-trip SQLite query latency in milliseconds."""
@@ -81,7 +83,7 @@ class DatabaseManager:
             await cur.fetchone()
         return round((time.perf_counter() - started) * 1000.0, 2)
 
-    async def health_stats(self) -> dict[str, int | str]:
+    async def health_stats(self) -> dict[str, int | str | bool]:
         """Return lightweight SQLite storage and journal health metrics."""
         async with self._lock:
             mode_cur = await self.conn.execute("PRAGMA journal_mode;")
@@ -92,65 +94,20 @@ class DatabaseManager:
             size_row = await size_cur.fetchone()
             free_cur = await self.conn.execute("PRAGMA freelist_count;")
             free_row = await free_cur.fetchone()
-            ver_cur = await self.conn.execute(
-                "SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations"
+            tbl_cur = await self.conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
             )
-            ver_row = await ver_cur.fetchone()
+            tbl_row = await tbl_cur.fetchone()
         page_count = int(pages_row[0]) if pages_row else 0
         page_size = int(size_row[0]) if size_row else 0
         freelist = int(free_row[0]) if free_row else 0
+        table_count = int(tbl_row[0]) if tbl_row else 0
         return {
             "journal_mode": str(mode_row[0]) if mode_row else "unknown",
-            "schema_version": int(ver_row["version"]) if ver_row else 0,
+            "schema_ready": table_count > 0,
+            "table_count": table_count,
             "page_count": page_count,
             "page_size": page_size,
             "freelist_count": freelist,
             "size_bytes": page_count * page_size,
         }
-
-    async def migrate(self) -> list[int]:
-        """Apply all pending migrations atomically and return applied versions."""
-        applied_now: list[int] = []
-        async with self._lock:
-            await self.conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS schema_migrations (
-                    version INTEGER PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )
-                """
-            )
-            await self.conn.commit()
-
-            cursor = await self.conn.execute("SELECT version FROM schema_migrations")
-            existing_rows = await cursor.fetchall()
-            applied_versions = {int(row["version"]) for row in existing_rows}
-
-            for version, name, sql in MIGRATIONS:
-                if version in applied_versions:
-                    continue
-                logger.info("Applying SQLite migration v%d (%s)", version, name)
-                try:
-                    await self.conn.execute("BEGIN")
-                    for statement in _split_sql_statements(sql):
-                        await self.conn.execute(statement)
-                    await self.conn.execute(
-                        "INSERT INTO schema_migrations (version, name) VALUES (?, ?)",
-                        (version, name),
-                    )
-                    await self.conn.commit()
-                    applied_now.append(version)
-                except Exception:
-                    await self.conn.rollback()
-                    raise
-        return applied_now
-
-
-def _split_sql_statements(sql: str) -> list[str]:
-    statements: list[str] = []
-    for raw in sql.split(";"):
-        stmt = raw.strip()
-        if stmt:
-            statements.append(stmt)
-    return statements

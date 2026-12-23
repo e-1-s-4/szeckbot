@@ -36,6 +36,10 @@ class GuildSettings:
     soundboard_enabled: bool = False
     locale: str = "en"
     player_style: str = "modern"
+    voice_channel_status: bool = True
+    voice_ducking: bool = False
+    duck_volume_pct: int = 20
+    message_pruning: bool = False
 
 
 @dataclass(frozen=True, slots=True)

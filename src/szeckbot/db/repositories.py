@@ -64,6 +64,10 @@ _SETTINGS_COLUMNS = frozenset(
         "soundboard_enabled",
         "locale",
         "player_style",
+        "voice_channel_status",
+        "voice_ducking",
+        "duck_volume_pct",
+        "message_pruning",
     }
 )
 
@@ -77,6 +81,9 @@ _BOOL_SETTINGS = frozenset(
         "sponsorblock",
         "dj_only_queue",
         "soundboard_enabled",
+        "voice_channel_status",
+        "voice_ducking",
+        "message_pruning",
     }
 )
 
@@ -132,7 +139,6 @@ class SettingsRepository:
                 await self._db.conn.commit()
                 return self._cache_put(guild_id, GuildSettings(guild_id=guild_id))
 
-            keys = set(row.keys())
             settings = GuildSettings(
                 guild_id=int(row["guild_id"]),
                 dj_role_id=int(row["dj_role_id"]) if row["dj_role_id"] is not None else None,
@@ -163,38 +169,28 @@ class SettingsRepository:
                 loudnorm=bool(row["loudnorm"]),
                 sponsorblock=bool(row["sponsorblock"]),
                 sponsorblock_categories=str(row["sponsorblock_categories"]),
-                autoplay_mode=str(row["autoplay_mode"]) if "autoplay_mode" in keys else "balanced",
-                crossfade_seconds=float(row["crossfade_seconds"])
-                if "crossfade_seconds" in keys
-                else 0.0,
-                dj_only_queue=bool(row["dj_only_queue"]) if "dj_only_queue" in keys else False,
-                max_user_queue_items=int(row["max_user_queue_items"])
-                if "max_user_queue_items" in keys
-                else 0,
-                enabled_sources=str(row["enabled_sources"]) if "enabled_sources" in keys else "",
-                disabled_sources=str(row["disabled_sources"]) if "disabled_sources" in keys else "",
-                allowed_text_channel_ids=(
-                    str(row["allowed_text_channel_ids"])
-                    if "allowed_text_channel_ids" in keys
-                    else ""
-                ),
-                blocked_words_json=(
-                    str(row["blocked_words_json"]) if "blocked_words_json" in keys else "[]"
-                ),
+                autoplay_mode=str(row["autoplay_mode"]),
+                crossfade_seconds=float(row["crossfade_seconds"]),
+                dj_only_queue=bool(row["dj_only_queue"]),
+                max_user_queue_items=int(row["max_user_queue_items"]),
+                enabled_sources=str(row["enabled_sources"]),
+                disabled_sources=str(row["disabled_sources"]),
+                allowed_text_channel_ids=str(row["allowed_text_channel_ids"]),
+                blocked_words_json=str(row["blocked_words_json"]),
                 audit_channel_id=(
-                    int(row["audit_channel_id"])
-                    if "audit_channel_id" in keys and row["audit_channel_id"] is not None
-                    else None
+                    int(row["audit_channel_id"]) if row["audit_channel_id"] is not None else None
                 ),
-                soundboard_enabled=(
-                    bool(row["soundboard_enabled"]) if "soundboard_enabled" in keys else False
-                ),
-                locale=str(row["locale"]) if "locale" in keys else "en",
+                soundboard_enabled=bool(row["soundboard_enabled"]),
+                locale=str(row["locale"]),
                 player_style=(
                     str(row["player_style"])
-                    if "player_style" in keys and row["player_style"] in {"modern", "classic"}
+                    if row["player_style"] in {"modern", "classic"}
                     else "modern"
                 ),
+                voice_channel_status=bool(row["voice_channel_status"]),
+                voice_ducking=bool(row["voice_ducking"]),
+                duck_volume_pct=int(row["duck_volume_pct"]),
+                message_pruning=bool(row["message_pruning"]),
             )
             return self._cache_put(guild_id, settings)
 
@@ -1338,16 +1334,13 @@ class UserPreferencesRepository:
             row = await cur.fetchone()
             if row is None:
                 return UserPreferences(user_id=user_id)
-            keys = set(row.keys())
             return UserPreferences(
                 user_id=int(row["user_id"]),
                 preferred_lyrics_offset=float(row["preferred_lyrics_offset"]),
                 preferred_source=str(row["preferred_source"]),
                 compact_mode=bool(row["compact_mode"]),
-                analytics_opt_out=(
-                    bool(row["analytics_opt_out"]) if "analytics_opt_out" in keys else False
-                ),
-                locale=str(row["locale"]) if "locale" in keys else "",
+                analytics_opt_out=bool(row["analytics_opt_out"]),
+                locale=str(row["locale"]),
             )
 
     async def update_preferences(
@@ -1533,9 +1526,8 @@ class SessionRepository:
             rows = await cur.fetchall()
             out: list[GuildSessionRecord] = []
             for r in rows:
-                keys = r.keys()
-                raw_pos = r["position_seconds"] if "position_seconds" in keys else 0.0
-                raw_filter = r["filter_json"] if "filter_json" in keys else "{}"
+                raw_pos = r["position_seconds"]
+                raw_filter = r["filter_json"]
                 out.append(
                     GuildSessionRecord(
                         guild_id=int(r["guild_id"]),
@@ -1807,7 +1799,6 @@ def _row_to_history(row: Any) -> HistoryRecord:
 
 
 def _row_to_filter_preset(row: Any) -> FilterPresetRecord:
-    keys = set(row.keys())
     return FilterPresetRecord(
         id=int(row["id"]),
         user_id=int(row["user_id"]),
@@ -1819,7 +1810,7 @@ def _row_to_filter_preset(row: Any) -> FilterPresetRecord:
         treble=float(row["treble"]),
         loudnorm=bool(row["loudnorm"]),
         created_at=str(row["created_at"]),
-        extra_json=str(row["extra_json"]) if "extra_json" in keys else "{}",
+        extra_json=str(row["extra_json"]),
     )
 
 

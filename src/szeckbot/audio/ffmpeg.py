@@ -233,6 +233,29 @@ def _release_ffmpeg_slot() -> None:
             _ACTIVE_FFMPEG -= 1
 
 
+def can_passthrough_opus(
+    *,
+    codec: str | None,
+    volume: int = 100,
+    filter_profile: FilterProfile | None = None,
+    fade_in_seconds: float = 0.0,
+    ducking_active: bool = False,
+    start_seconds: float = 0.0,
+) -> bool:
+    """Return True when a stream can bypass PCM re-encoding via direct Opus passthrough."""
+    if not codec or not codec.strip().lower().startswith(("opus", "libopus")):
+        return False
+    if volume != 100:
+        return False
+    if ducking_active:
+        return False
+    if filter_profile is not None and filter_profile.is_active:
+        return False
+    if math.isfinite(fade_in_seconds) and fade_in_seconds > 0.05:
+        return False
+    return not (math.isfinite(start_seconds) and start_seconds > 0.1)
+
+
 def build_ffmpeg_options(
     stream_url: str,
     *,

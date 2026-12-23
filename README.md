@@ -14,7 +14,7 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 - **Multi-Guild & Multi-Bot Orchestra:** Independent per-guild players, async locks, **proactive stream-URL refresh** (90 seconds before expiry) with expiry recovery, loop states (`off`, `track`, `queue`), PCM volume (`0–200%`), **equal-power dual-deck FFmpeg crossfades**, opt-in **Lavalink v4.2+ / v4.3+** backend (`ffmpeg`, `lavalink`, or hybrid `auto`) with node draining and automatic session recovery, and Multi-Bot Orchestra support (`SZECKBOT_WORKER_TOKENS`) so Primary + Worker bots can play in separate voice channels simultaneously (`/instances`).
 - **Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`, `/session`, `/activity`, plus `Message → Apps → Add to Queue` context menu.
 - **Advanced Queue Management (`/queue`):** `view`, `remove` (single or range `2-5`), `removeuser`, `move`, `swap`, `jump`, `search`, `shuffle`, `smartshuffle` (artist-spaced), `reverse`, `clear`, `dedupe`, `leavecleanup`, `snapshot-save`, `snapshot-load`, `export`, `import` (JSON), **Fair-Play Queue** interleaving, and per-user quotas.
-- **Persistent Interactive Now-Playing Panel & Request Channel:** Rich embed or Components V2 card with progress bar, artwork, requester, filter/loop badges, and persistent buttons (`Pause/Resume`, `Previous`, `Skip`, `Stop`, `Loop`, `Shuffle`, `Vol -/+`, `Queue`, `Favorite ♥`, `Lyrics 📄`, quick-select with 25 filter presets; all 27 available via `/filter preset`) registered on boot and coordinated across Orchestra bots, plus optional auto-queue `/settings request-channel`.
+- **Persistent Interactive Now-Playing Panel & Request Channel:** Rich embed or Components V2 card with dynamic album-art accent tint, custom **83-emoji** Application Emoji pack (81 PNGs + 2 animated GIFs — see [`docs/EMOJI_SYSTEM.md`](docs/EMOJI_SYSTEM.md)), progress bar (including live rose variant), artwork, requester, source badges, quick `-10s`/`+10s` seek, Sleep Timer, inline synced lyrics, `SessionRecapView` on stop/end, and grouped Effects picker exposing **all 27** filter presets across 4 tabs (with zero dropped presets).
 
 ### Broad Provider & Discovery Support
 - **Playable Sources & Radio:** YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch streams, curated SomaFM & custom live internet radio (`/radio <station>`), SSRF-safe direct HTTP/HTTPS audio URLs, and Discord audio attachments.
@@ -107,6 +107,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `LAVALINK_SERVER_PASSWORD` | For Docker Lavalink | `youshallnotpass` | Server password shared by the Compose `lavalink` container |
 | `YT_CIPHER_PASSWORD` | For Docker Lavalink | — | Shared token between Compose `lavalink` (`remoteCipher`) and `yt-cipher` (`API_TOKEN`) |
 | `SZECKBOT_ALERT_WEBHOOK_URL` | No | — | Optional Discord webhook URL for circuit-breaker and node-failover alerts |
+| `SZECKBOT_AUTO_SYNC_EMOJIS` | No | `true` | Auto-upload missing custom Application Emojis on bot startup (or use `scripts/sync_emojis.py`) |
 
 ---
 

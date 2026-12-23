@@ -20,15 +20,33 @@ from szeckbot.db import (
 from szeckbot.db.repositories import TrackInput
 
 
-async def test_migrations_idempotent_and_wal_enabled(db_manager: DatabaseManager) -> None:
-    version = await db_manager.get_schema_version()
-    assert version == 1
-    second_run = await db_manager.migrate()
-    assert second_run == []
+async def test_canonical_schema_idempotent_wal_and_constraints(db_manager: DatabaseManager) -> None:
+    await db_manager.initialize()
+    stats = await db_manager.health_stats()
+    assert stats["schema_ready"] is True
+    assert stats["journal_mode"] == "wal"
+    assert int(stats["table_count"]) >= 13
 
-    cur = await db_manager.conn.execute("PRAGMA journal_mode;")
-    row = await cur.fetchone()
-    assert row is not None and str(row[0]).lower() == "wal"
+    cur = await db_manager.conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+    )
+    assert await cur.fetchone() is None
+
+    # Verify CHECK constraints reject invalid values
+    import aiosqlite
+
+    with pytest.raises(aiosqlite.IntegrityError):
+        await db_manager.conn.execute(
+            "INSERT INTO guild_settings (guild_id, default_volume) VALUES (99999, 500)"
+        )
+    with pytest.raises(aiosqlite.IntegrityError):
+        await db_manager.conn.execute(
+            "INSERT INTO guild_settings (guild_id, locale) VALUES (99998, 'zz')"
+        )
+    with pytest.raises(aiosqlite.IntegrityError):
+        await db_manager.conn.execute(
+            "INSERT INTO guild_settings (guild_id, duck_volume_pct) VALUES (99997, 150)"
+        )
 
     latency = await db_manager.measure_latency_ms()
     assert latency >= 0.0

@@ -1,53 +1,95 @@
-"""Pillow-generated minimal vector icons and smooth progress-bar Application Emojis."""
+"""Per-application-isolated Discord Application Emoji registry & asset loader."""
 
 from __future__ import annotations
 
 import io
+import json
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from szeckbot.utils.formatting import parse_progress_emojis
 
 logger = logging.getLogger(__name__)
 
-# Supersampled canvas size for crisp anti-aliased Discord emojis (downscaled to 128x128).
 _ICON_SRC_SIZE = 512
 _ICON_OUT_SIZE = 128
 _BAR_SRC_W = 512
 _BAR_SRC_H = 512
 _BAR_OUT_SIZE = 128
 
+_EMOJI_ASSETS_DIR = Path(__file__).resolve().parents[3] / "assets" / "emojis"
+_MANIFEST_PATH = _EMOJI_ASSETS_DIR / "manifest.json"
+
 
 @dataclass(slots=True)
 class UiEmojiRegistry:
-    """Resolved runtime emojis for the sleek Components V2 player card."""
+    """Resolved runtime emojis with clean Unicode fallbacks & per-app Orchestra isolation."""
 
     shuffle: str = "🔀"
     prev: str = "⏮"
     play: str = "▶"
     pause: str = "⏸"
+    stop: str = "⏹"
     next: str = "⏭"
+    rewind_10: str = "⏪"
+    forward_10: str = "⏩"
     more: str = "⋯"
+    loop_off: str = "🔁"
+    loop_track: str = "🔂"
+    loop_queue: str = "🔁"
+    favorite_empty: str = "🤍"
+    favorite_filled: str = "❤️"
+    queue: str = "📜"
+    lyrics: str = "🎤"
+    filter: str = "🎛️"
+    live_dot: str = "🔴"
+    eq_live: str = "🎶"
+    loading: str = "⏳"
+    ok: str = "✅"
+    warn: str = "⚠️"
+    error: str = "❌"
+    info: str = "ℹ️"  # noqa: RUF001
+    sleep_timer: str = "🌙"
+    sources: dict[str, str] = field(default_factory=dict)
     progress_bar: dict[str, str] | None = None
+    progress_bar_live: dict[str, str] | None = None
+    _all: dict[str, str] = field(default_factory=dict, repr=False)
     _loaded: bool = field(default=False, repr=False)
 
-    def as_progress_map(self) -> dict[str, str] | None:
-        return parse_progress_emojis() or self.progress_bar
+    def as_progress_map(self, *, live: bool = False) -> dict[str, str] | None:
+        env_override = parse_progress_emojis()
+        if env_override is not None:
+            return env_override
+        if live and self.progress_bar_live is not None:
+            return self.progress_bar_live
+        return self.progress_bar
+
+    def source_badge(self, provider: str | None) -> str:
+        key = (provider or "direct").strip().lower()
+        return self.sources.get(key, "")
+
+    def get(self, name: str, fallback: str = "") -> str:
+        return self._all.get(name, fallback)
 
 
 _GLOBAL_EMOJI_REGISTRY = UiEmojiRegistry()
+_REGISTRIES_BY_APP_ID: dict[int, UiEmojiRegistry] = {}
 
 
-def get_ui_emojis() -> UiEmojiRegistry:
-    """Return the active runtime UI emoji registry."""
+def get_ui_emojis(app_id: int | None = None) -> UiEmojiRegistry:
+    """Return the active runtime UI emoji registry (isolated per bot app_id for Orchestra)."""
+    if app_id is not None and app_id in _REGISTRIES_BY_APP_ID:
+        return _REGISTRIES_BY_APP_ID[app_id]
     return _GLOBAL_EMOJI_REGISTRY
 
 
 def reset_ui_emojis() -> None:
-    """Reset runtime emoji registry back to clean Unicode defaults (used in tests)."""
+    """Reset runtime emoji registries back to clean Unicode defaults (used in tests)."""
     global _GLOBAL_EMOJI_REGISTRY
     _GLOBAL_EMOJI_REGISTRY = UiEmojiRegistry()
+    _REGISTRIES_BY_APP_ID.clear()
 
 
 def _new_canvas(size: int = _ICON_SRC_SIZE) -> tuple[Any, Any]:
@@ -83,31 +125,30 @@ def render_icon_png(name: str, *, color: tuple[int, int, int, int] = (242, 243, 
     s = _ICON_SRC_SIZE
     stroke = int(s * 0.075)
 
-    if name == "sz_ic_play":
+    if name in {"sz_ic_play", "sz_play"}:
         pts = [(s * 0.28, s * 0.18), (s * 0.28, s * 0.82), (s * 0.80, s * 0.50)]
         draw.polygon(pts, fill=color)
         for p in pts:
             r = s * 0.042
             draw.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), fill=color)
-    elif name == "sz_ic_pause":
+    elif name in {"sz_ic_pause", "sz_pause"}:
         r = int(s * 0.045)
         draw.rounded_rectangle((s * 0.25, s * 0.20, s * 0.42, s * 0.80), radius=r, fill=color)
         draw.rounded_rectangle((s * 0.58, s * 0.20, s * 0.75, s * 0.80), radius=r, fill=color)
-    elif name == "sz_ic_next":
+    elif name in {"sz_ic_next", "sz_next"}:
         r = int(s * 0.035)
         draw.polygon([(s * 0.20, s * 0.22), (s * 0.20, s * 0.78), (s * 0.62, s * 0.50)], fill=color)
         draw.rounded_rectangle((s * 0.68, s * 0.22, s * 0.79, s * 0.78), radius=r, fill=color)
-    elif name == "sz_ic_prev":
+    elif name in {"sz_ic_prev", "sz_prev"}:
         r = int(s * 0.035)
         draw.rounded_rectangle((s * 0.21, s * 0.22, s * 0.32, s * 0.78), radius=r, fill=color)
         draw.polygon([(s * 0.80, s * 0.22), (s * 0.80, s * 0.78), (s * 0.38, s * 0.50)], fill=color)
-    elif name == "sz_ic_more":
+    elif name in {"sz_ic_more", "sz_more"}:
         r = s * 0.072
         cy = s * 0.50
         for cx in (s * 0.22, s * 0.50, s * 0.78):
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=color)
-    elif name == "sz_ic_shuffle":
-        # Two smooth crossing paths with arrowheads
+    elif name in {"sz_ic_shuffle", "sz_shuffle"}:
         p1 = [
             (s * 0.14, s * 0.32),
             (s * 0.36, s * 0.32),
@@ -133,17 +174,15 @@ def render_icon_png(name: str, *, color: tuple[int, int, int, int] = (242, 243, 
 def render_progress_segment_png(
     name: str,
     *,
-    fill_left: tuple[int, int, int, int] = (88, 101, 242, 255),
-    fill_right: tuple[int, int, int, int] = (140, 152, 255, 255),
-    empty_color: tuple[int, int, int, int] = (63, 66, 74, 255),
+    fill_left: tuple[int, int, int, int] = (99, 102, 241, 255),
+    fill_right: tuple[int, int, int, int] = (167, 139, 250, 255),
+    empty_color: tuple[int, int, int, int] = (71, 85, 105, 255),
 ) -> bytes:
     """Render a seamless rounded horizontal pill progress-bar segment emoji (128x128 PNG)."""
     from PIL import Image, ImageDraw
 
     img = Image.new("RGBA", (_BAR_SRC_W, _BAR_SRC_H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-
-    # Centered sleek pill track height matching Discord UI proportion
     top = int(_BAR_SRC_H * 0.36)
     bottom = int(_BAR_SRC_H * 0.64)
     radius = (bottom - top) // 2
@@ -171,7 +210,6 @@ def render_progress_segment_png(
     elif name == "sz_pb_re":
         draw.rounded_rectangle((-radius, top, _BAR_SRC_W, bottom), radius=radius, fill=empty_color)
     elif name == "sz_pb_hf":
-        # Half-filled transition segment for smooth sub-slot progress precision
         draw.rectangle((0, top, _BAR_SRC_W, bottom), fill=empty_color)
         draw.rounded_rectangle(
             (-radius, top, int(_BAR_SRC_W * 0.65), bottom), radius=radius, fill=fill_right
@@ -201,33 +239,128 @@ PROGRESS_ASSET_MAP: dict[str, str] = {
     "right_empty": "sz_pb_re",
 }
 
+LIVE_PROGRESS_ASSET_MAP: dict[str, str] = {
+    "left_filled": "sz_pb_live_lf",
+    "center_filled": "sz_pb_live_cf",
+    "right_filled": "sz_pb_live_rf",
+}
+
+_SOURCE_NAMES: dict[str, str] = {
+    "youtube": "sz_src_youtube",
+    "soundcloud": "sz_src_soundcloud",
+    "spotify": "sz_src_spotify",
+    "apple": "sz_src_apple",
+    "applemusic": "sz_src_apple",
+    "deezer": "sz_src_deezer",
+    "tidal": "sz_src_tidal",
+    "bandcamp": "sz_src_bandcamp",
+    "vimeo": "sz_src_vimeo",
+    "mixcloud": "sz_src_mixcloud",
+    "twitch": "sz_src_twitch",
+    "radio": "sz_src_radio",
+    "direct": "sz_src_direct",
+    "attachment": "sz_src_file",
+}
+
 
 def build_asset_payloads() -> dict[str, bytes]:
-    """Build all PNG payloads for Szeckbot's minimal monochrome icons and progress segments."""
+    """Load prebuilt PNG/GIF payloads from assets/emojis/manifest.json, falling back to inline Pillow."""
     payloads: dict[str, bytes] = {}
-    for name in ICON_ASSET_NAMES:
-        payloads[name] = render_icon_png(name)
+    if _MANIFEST_PATH.is_file():
+        try:
+            manifest = json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
+            entries = manifest.get("emojis", {})
+            if isinstance(entries, dict):
+                for name, meta in entries.items():
+                    file_rel = meta.get("file") if isinstance(meta, dict) else None
+                    if isinstance(file_rel, str):
+                        path = _EMOJI_ASSETS_DIR / file_rel
+                        if path.is_file():
+                            payloads[str(name)] = path.read_bytes()
+        except Exception as exc:
+            logger.debug("Could not read emoji manifest; falling back to inline Pillow: %s", exc)
+
+    if not payloads:
+        for name in ICON_ASSET_NAMES:
+            payloads[name] = render_icon_png(name)
     for asset_name in PROGRESS_ASSET_MAP.values():
-        payloads[asset_name] = render_progress_segment_png(asset_name)
+        if asset_name not in payloads:
+            payloads[asset_name] = render_progress_segment_png(asset_name)
     return payloads
 
 
-async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
-    """Ensure crisp vector icons & smooth progress bar emojis exist as Discord Application Emojis.
+def _populate_registry(registry: UiEmojiRegistry, by_name: dict[str, Any]) -> None:
+    str_map = {k: str(v) for k, v in by_name.items()}
+    registry._all = str_map
 
-    Gracefully falls back to clean Unicode glyphs if Pillow is missing, the bot client does not
-    support Application Emojis, or Discord returns an API error.
-    """
-    registry = get_ui_emojis()
+    def _pick(*names: str, default: str) -> str:
+        for n in names:
+            if n in str_map:
+                return str_map[n]
+        return default
+
+    registry.shuffle = _pick("sz_shuffle", "sz_ic_shuffle", default=registry.shuffle)
+    registry.prev = _pick("sz_prev", "sz_ic_prev", default=registry.prev)
+    registry.play = _pick("sz_play", "sz_ic_play", default=registry.play)
+    registry.pause = _pick("sz_pause", "sz_ic_pause", default=registry.pause)
+    registry.stop = _pick("sz_stop", default=registry.stop)
+    registry.next = _pick("sz_next", "sz_ic_next", default=registry.next)
+    registry.rewind_10 = _pick("sz_rewind_10", default=registry.rewind_10)
+    registry.forward_10 = _pick("sz_forward_10", default=registry.forward_10)
+    registry.more = _pick("sz_more", "sz_ic_more", default=registry.more)
+    registry.loop_off = _pick("sz_loop_off", default=registry.loop_off)
+    registry.loop_track = _pick("sz_loop_track", default=registry.loop_track)
+    registry.loop_queue = _pick("sz_loop_queue", default=registry.loop_queue)
+    registry.favorite_empty = _pick("sz_heart_empty", default=registry.favorite_empty)
+    registry.favorite_filled = _pick("sz_heart_filled", default=registry.favorite_filled)
+    registry.queue = _pick("sz_queue", default=registry.queue)
+    registry.lyrics = _pick("sz_lyrics", default=registry.lyrics)
+    registry.filter = _pick("sz_filter", default=registry.filter)
+    registry.live_dot = _pick("sz_live_dot", default=registry.live_dot)
+    registry.eq_live = _pick("sz_eq_live", default=registry.eq_live)
+    registry.loading = _pick("sz_loading", default=registry.loading)
+    registry.ok = _pick("sz_ok", default=registry.ok)
+    registry.warn = _pick("sz_warn", default=registry.warn)
+    registry.error = _pick("sz_error", default=registry.error)
+    registry.info = _pick("sz_info", default=registry.info)
+    registry.sleep_timer = _pick("sz_sleep_timer", default=registry.sleep_timer)
+
+    registry.sources = {
+        prov: str_map[ename] for prov, ename in _SOURCE_NAMES.items() if ename in str_map
+    }
+
+    progress_tokens = {
+        key: str_map[asset_name]
+        for key, asset_name in PROGRESS_ASSET_MAP.items()
+        if asset_name in str_map
+    }
+    if {"left_filled", "center_filled", "empty", "right_empty"}.issubset(progress_tokens):
+        registry.progress_bar = progress_tokens
+
+    live_tokens = {
+        key: str_map[asset_name]
+        for key, asset_name in LIVE_PROGRESS_ASSET_MAP.items()
+        if asset_name in str_map
+    }
+    if {"left_filled", "center_filled", "right_filled"}.issubset(live_tokens):
+        registry.progress_bar_live = live_tokens
+
+    registry._loaded = True
+
+
+async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
+    """Sync Szeckbot Application Emojis idempotently, isolated per bot application_id."""
+    raw_app_id = getattr(bot, "application_id", None)
+    app_id = int(raw_app_id) if isinstance(raw_app_id, int) and raw_app_id > 0 else None
+    registry = (
+        _REGISTRIES_BY_APP_ID.setdefault(app_id, UiEmojiRegistry())
+        if app_id is not None
+        else _GLOBAL_EMOJI_REGISTRY
+    )
+
     fetch_fn = getattr(bot, "fetch_application_emojis", None)
     create_fn = getattr(bot, "create_application_emoji", None)
     if not callable(fetch_fn) or not callable(create_fn):
-        return registry
-
-    try:
-        import PIL  # noqa: F401
-    except Exception:
-        logger.debug("Pillow unavailable; skipping Application Emoji generation")
         return registry
 
     try:
@@ -238,35 +371,17 @@ async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
         return registry
 
     desired = build_asset_payloads()
-    for name, png_bytes in desired.items():
+    for name, img_bytes in desired.items():
         if name in by_name:
             continue
         try:
-            created = await create_fn(name=name, image=png_bytes)
+            created = await create_fn(name=name, image=img_bytes)
             by_name[name] = created
             logger.info("Created Application Emoji %s", name)
         except Exception as exc:
             logger.debug("Could not create application emoji %s: %s", name, exc)
 
-    if "sz_ic_shuffle" in by_name:
-        registry.shuffle = str(by_name["sz_ic_shuffle"])
-    if "sz_ic_prev" in by_name:
-        registry.prev = str(by_name["sz_ic_prev"])
-    if "sz_ic_play" in by_name:
-        registry.play = str(by_name["sz_ic_play"])
-    if "sz_ic_pause" in by_name:
-        registry.pause = str(by_name["sz_ic_pause"])
-    if "sz_ic_next" in by_name:
-        registry.next = str(by_name["sz_ic_next"])
-    if "sz_ic_more" in by_name:
-        registry.more = str(by_name["sz_ic_more"])
-
-    progress_tokens: dict[str, str] = {}
-    for key, asset_name in PROGRESS_ASSET_MAP.items():
-        if asset_name in by_name:
-            progress_tokens[key] = str(by_name[asset_name])
-    if {"left_filled", "center_filled", "empty", "right_empty"}.issubset(progress_tokens):
-        registry.progress_bar = progress_tokens
-
-    registry._loaded = True
+    _populate_registry(registry, by_name)
+    if app_id is not None:
+        _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
     return registry
