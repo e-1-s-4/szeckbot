@@ -216,6 +216,8 @@ class GuildPlayer:
         self._lavalink_watchdog_task: asyncio.Task[None] | None = None
         self._last_panel_update: float = 0.0
         self._preresolve_retry_after: dict[str, float] = {}
+        self._preresolved_bridge_encoded: dict[str, tuple[str, str]] = {}
+        self._sticky_ffmpeg_until: float = 0.0
         self._panel_tick_count: int = 0
 
     @property
@@ -253,6 +255,36 @@ class GuildPlayer:
             lavalink_available=ll_ready,
             fade_in_seconds=fade_in_seconds,
         )
+
+    def _is_ffmpeg_sticky(self) -> bool:
+        until = float(getattr(self, "_sticky_ffmpeg_until", 0.0) or 0.0)
+        return until > time.monotonic()
+
+    def _pin_ffmpeg_session(self, reason: str, *, duration_seconds: float = 600.0) -> None:
+        now = time.monotonic()
+        existing = float(getattr(self, "_sticky_ffmpeg_until", 0.0) or 0.0)
+        new_until = now + max(60.0, duration_seconds)
+        if new_until > existing:
+            self._sticky_ffmpeg_until = new_until
+        if existing <= now:
+            logger.info(
+                "Keeping guild on FFmpeg voice backend for %.0fs (%s) to avoid voice reconnects.",
+                max(60.0, duration_seconds),
+                reason,
+                extra={"guild_id": self.guild_id},
+            )
+
+    def _clear_ffmpeg_sticky(self) -> None:
+        self._sticky_ffmpeg_until = 0.0
+
+    @staticmethod
+    def _is_stream_url_fresh(meta: TrackMetadata) -> bool:
+        if not meta.stream_url or meta.needs_stream_refresh:
+            return False
+        exp = getattr(meta, "stream_expires_at", None)
+        if exp is None:
+            return True
+        return float(exp) > time.monotonic() + 90.0
 
     def _touch_activity(self) -> None:
         self.last_activity_at = time.monotonic()
@@ -322,7 +354,9 @@ class GuildPlayer:
         if use_lavalink is None:
             decision = self._resolve_backend_decision()
             want_lavalink = (
-                decision.target_backend == "lavalink" and self._lavalink_manager() is not None
+                decision.target_backend == "lavalink"
+                and self._lavalink_manager() is not None
+                and not self._is_ffmpeg_sticky()
             )
         else:
             want_lavalink = bool(use_lavalink and self._lavalink_manager() is not None)
@@ -705,6 +739,8 @@ class GuildPlayer:
             self._cancel_sleep_task()
             if disconnect:
                 self.intentional_disconnect = True
+                self._clear_ffmpeg_sticky()
+                self._preresolved_bridge_encoded.clear()
                 self.session_started_at = None
                 self.session_tracks_played = 0
                 self.session_listeners.clear()
@@ -793,26 +829,35 @@ class GuildPlayer:
         ytdlp = getattr(self.bot, "ytdlp_provider", None)
         if ytdlp is None or track.metadata.provider in {"direct", "attachment", "radio"}:
             return None, track.metadata
-        is_meta_only = bool(getattr(track.metadata, "search_query", None)) or bool(
-            is_metadata_only_url(track.metadata.webpage_url)
-        )
-        media_resolver = getattr(self.bot, "media_resolver", None)
-        if (
-            is_meta_only
-            and media_resolver is not None
-            and hasattr(media_resolver, "ensure_stream_ready")
-        ):
-            resolved = await _call_ensure_stream_ready(
-                media_resolver,
-                track.metadata,
-                guild_id=self.guild_id,
-                force_ffmpeg=True,
-            )
+        key = track.metadata.track_id or track.metadata.webpage_url
+        if self._is_stream_url_fresh(track.metadata):
+            resolved = track.metadata
         else:
-            resolved = await ytdlp.resolve_stream(track.metadata)
-        track.metadata = resolved
+            is_meta_only = bool(getattr(track.metadata, "search_query", None)) or bool(
+                is_metadata_only_url(track.metadata.webpage_url)
+            )
+            media_resolver = getattr(self.bot, "media_resolver", None)
+            if (
+                is_meta_only
+                and media_resolver is not None
+                and hasattr(media_resolver, "ensure_stream_ready")
+            ):
+                resolved = await _call_ensure_stream_ready(
+                    media_resolver,
+                    track.metadata,
+                    guild_id=self.guild_id,
+                    force_ffmpeg=True,
+                )
+            else:
+                resolved = await ytdlp.resolve_stream(track.metadata)
+            track.metadata = resolved
         if not resolved.stream_url:
             return None, resolved
+        bridge_cache = getattr(self, "_preresolved_bridge_encoded", None)
+        if isinstance(bridge_cache, dict):
+            cached = bridge_cache.get(key)
+            if cached is not None and cached[0] == resolved.stream_url and cached[1]:
+                return cached[1], resolved
         load_fn = getattr(ll, "load_tracks", None)
         if not callable(load_fn):
             return None, resolved
@@ -820,12 +865,18 @@ class GuildPlayer:
         if bridge_res.tracks:
             encoded = bridge_res.tracks[0].encoded_track
             if encoded:
+                if isinstance(bridge_cache, dict):
+                    bridge_cache[key] = (resolved.stream_url, encoded)
                 return encoded, resolved
-        if getattr(bridge_res, "error_message", None):
+        err_msg = getattr(bridge_res, "error_message", None)
+        if err_msg:
+            record_bridge_fail = getattr(ll, "record_http_bridge_failure", None)
+            if callable(record_bridge_fail):
+                record_bridge_fail(str(err_msg))
             logger.warning(
                 "Lavalink HTTP bridge failed to load '%s': %s",
                 resolved.title,
-                bridge_res.error_message,
+                err_msg,
                 extra={"guild_id": self.guild_id},
             )
         return None, resolved
@@ -922,18 +973,32 @@ class GuildPlayer:
             if callable(cooled_down_fn)
             else False
         )
-        can_bridge_http = getattr(
-            self.bot, "ytdlp_provider", None
-        ) is not None and ready_meta.provider not in {"direct", "attachment", "radio"}
+        bridge_cooled_fn = (
+            getattr(ll, "is_http_bridge_cooled_down", None) if ll is not None else None
+        )
+        ll_bridge_cooled_down = bool(bridge_cooled_fn()) if callable(bridge_cooled_fn) else False
+        ffmpeg_sticky = self._is_ffmpeg_sticky()
+        can_bridge_http = (
+            getattr(self.bot, "ytdlp_provider", None) is not None
+            and ready_meta.provider not in {"direct", "attachment", "radio"}
+            and not ll_bridge_cooled_down
+        )
         use_http_bridge = (force_lavalink_bridge or ll_provider_cooled_down) and can_bridge_http
-        if ll_provider_cooled_down and not use_http_bridge:
+        if (
+            ll_provider_cooled_down
+            and not use_http_bridge
+            and not ffmpeg_sticky
+            and not force_ffmpeg
+        ):
             logger.info(
-                "Skipping Lavalink for '%s' (provider=%s in cooldown, no HTTP bridge available); using FFmpeg directly.",
+                "Skipping Lavalink for '%s' (provider=%s in cooldown, HTTP bridge unavailable); using FFmpeg directly.",
                 ready_meta.title,
                 effective_ll_provider,
                 extra={"guild_id": self.guild_id},
             )
-        elif use_http_bridge and ll is not None and not force_ffmpeg:
+            if ll_bridge_cooled_down:
+                self._pin_ffmpeg_session("lavalink native source and HTTP bridge cooled down")
+        elif use_http_bridge and ll is not None and not force_ffmpeg and not ffmpeg_sticky:
             logger.info(
                 "Routing '%s' (provider=%s) through yt-dlp -> Lavalink HTTP source bridge.",
                 ready_meta.title,
@@ -942,6 +1007,7 @@ class GuildPlayer:
             )
         want_lavalink = (
             (not force_ffmpeg)
+            and (not ffmpeg_sticky)
             and (not ll_provider_cooled_down or use_http_bridge)
             and decision.target_backend == "lavalink"
             and ll is not None
@@ -1040,6 +1106,7 @@ class GuildPlayer:
                 self._active_backend = "ffmpeg"
                 self._lavalink_active_encoded = None
                 self._lavalink_used_http_bridge = False
+                self._pin_ffmpeg_session(f"lavalink fallback: {ll_exc}")
                 logger.warning(
                     "Lavalink playback failed for %s (%s); falling back to FFmpeg.",
                     track.metadata.title,
@@ -1059,6 +1126,7 @@ class GuildPlayer:
                 if isinstance(vc, LavalinkVoiceClient) and isinstance(
                     vc.channel, (discord.VoiceChannel, discord.StageChannel)
                 ):
+                    self._pin_ffmpeg_session("lavalink fallback to ffmpeg")
                     vc = await self.ensure_voice_connected(vc.channel, use_lavalink=False)
                 try:
                     ready_meta = await _call_ensure_stream_ready(
@@ -1375,17 +1443,23 @@ class GuildPlayer:
                 )
                 if (
                     self._active_backend == "lavalink"
-                    and not self._lavalink_used_http_bridge
                     and self.current is not None
                     and getattr(self, "_lavalink_exception_gen", None) != generation
                 ):
                     ll = self._lavalink_manager()
-                    record_fail = getattr(ll, "record_provider_failure", None) if ll else None
-                    if callable(record_fail):
-                        record_fail(
-                            self.current.metadata.provider,
-                            "premature track end on lavalink",
+                    if self._lavalink_used_http_bridge:
+                        record_bridge_fail = (
+                            getattr(ll, "record_http_bridge_failure", None) if ll else None
                         )
+                        if callable(record_bridge_fail):
+                            record_bridge_fail("premature track end on lavalink HTTP bridge")
+                    else:
+                        record_fail = getattr(ll, "record_provider_failure", None) if ll else None
+                        if callable(record_fail):
+                            record_fail(
+                                self.current.metadata.provider,
+                                "premature track end on lavalink",
+                            )
                 can_retry_bridge_fallback = (
                     self._active_backend == "lavalink"
                     and self._lavalink_used_http_bridge
@@ -1400,8 +1474,18 @@ class GuildPlayer:
                     failed_backend = self._active_backend
                     was_bridge = self._lavalink_used_http_bridge
                     self.current.retry_count += 1
-                    self.current.metadata.needs_stream_refresh = True
-                    self.current.metadata.stream_url = None
+                    track_key = self.current.metadata.track_id or self.current.metadata.webpage_url
+                    if was_bridge:
+                        self._preresolved_bridge_encoded.pop(track_key, None)
+                    reuse_bridge_url = (
+                        failed_backend == "lavalink"
+                        and was_bridge
+                        and self._is_stream_url_fresh(self.current.metadata)
+                        and bool(self.current.metadata.http_headers)
+                    )
+                    if not reuse_bridge_url:
+                        self.current.metadata.needs_stream_refresh = True
+                        self.current.metadata.stream_url = None
                     self.current.metadata.encoded_track = None
                     duration = self.current.metadata.duration
                     if duration and duration > 2:
@@ -1413,9 +1497,16 @@ class GuildPlayer:
                     ):
                         resume_pos = 0.0
                     ll = self._lavalink_manager()
+                    bridge_cooled_fn = (
+                        getattr(ll, "is_http_bridge_cooled_down", None) if ll is not None else None
+                    )
+                    ll_bridge_cooled = (
+                        bool(bridge_cooled_fn()) if callable(bridge_cooled_fn) else False
+                    )
                     can_retry_bridge = (
                         failed_backend == "lavalink"
                         and not was_bridge
+                        and not ll_bridge_cooled
                         and ll is not None
                         and getattr(self.bot, "ytdlp_provider", None) is not None
                         and self.current.metadata.provider not in {"direct", "attachment", "radio"}
@@ -1427,10 +1518,14 @@ class GuildPlayer:
                             extra={"guild_id": self.guild_id},
                         )
                     elif failed_backend == "lavalink":
+                        self._pin_ffmpeg_session(
+                            "lavalink HTTP bridge error" if was_bridge else "lavalink stream error"
+                        )
                         logger.info(
-                            "Retrying '%s' via FFmpeg fallback after Lavalink %s error.",
+                            "Retrying '%s' via FFmpeg fallback after Lavalink %s error%s.",
                             self.current.metadata.title,
                             "HTTP bridge" if was_bridge else "stream",
+                            " (reusing extracted URL)" if reuse_bridge_url else "",
                             extra={"guild_id": self.guild_id},
                         )
                     if metrics is not None:
@@ -1450,17 +1545,25 @@ class GuildPlayer:
             if (
                 not ffmpeg_failed
                 and self._active_backend == "lavalink"
-                and not self._lavalink_used_http_bridge
                 and self.current is not None
                 and wall_played >= 10.0
             ):
                 ll = self._lavalink_manager()
-                record_ok = getattr(ll, "record_provider_success", None) if ll else None
-                if callable(record_ok):
-                    record_ok(self.current.metadata.provider)
+                if self._lavalink_used_http_bridge:
+                    record_bridge_ok = (
+                        getattr(ll, "record_http_bridge_success", None) if ll else None
+                    )
+                    if callable(record_bridge_ok):
+                        record_bridge_ok()
+                else:
+                    record_ok = getattr(ll, "record_provider_success", None) if ll else None
+                    if callable(record_ok):
+                        record_ok(self.current.metadata.provider)
 
             if self.sleep_after_current:
                 self.sleep_after_current = False
+                self._clear_ffmpeg_sticky()
+                self._preresolved_bridge_encoded.clear()
                 self._stop_playback_locked()
                 self.current = None
                 vc = self._get_voice_client()
@@ -1650,39 +1753,76 @@ class GuildPlayer:
         }
 
     def _schedule_preresolve_locked(self) -> None:
+        from szeckbot.providers.metadata_resolver import is_metadata_only_url
+
         now = time.monotonic()
         ll = self._lavalink_manager()
         cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
-        is_lavalink_active = self._active_backend == "lavalink"
+        supports_source_fn = getattr(ll, "supports_source", None) if ll is not None else None
+        bridge_cooled_fn = (
+            getattr(ll, "is_http_bridge_cooled_down", None) if ll is not None else None
+        )
+        ll_bridge_cooled = bool(bridge_cooled_fn()) if callable(bridge_cooled_fn) else False
+        is_lavalink_active = self._active_backend == "lavalink" and not self._is_ffmpeg_sticky()
+        default_search_src = str(
+            getattr(getattr(self.bot, "config", None), "default_search_source", "youtube")
+            or "youtube"
+        ).lower()
+        bridge_cache: dict[str, tuple[str, str]] | None = getattr(
+            self, "_preresolved_bridge_encoded", None
+        )
 
-        candidates: list[QueuedTrack] = []
+        candidates: list[tuple[QueuedTrack, bool]] = []
         for track in self.queue.items[:3]:
             key = track.metadata.track_id or track.metadata.webpage_url
             retry_at = self._preresolve_retry_after.get(key, 0.0)
             if retry_at > now:
                 continue
+            is_meta_only = bool(getattr(track.metadata, "search_query", None)) or bool(
+                is_metadata_only_url(track.metadata.webpage_url)
+            )
+            ll_supports_provider = (
+                supports_source_fn(track.metadata.provider)
+                if callable(supports_source_fn)
+                else None
+            )
+            meta_unsupported_on_ll = is_meta_only and ll_supports_provider is False
+            effective_provider = (
+                default_search_src if meta_unsupported_on_ll else track.metadata.provider
+            )
+            provider_cooled_down = callable(cooled_down_fn) and bool(
+                cooled_down_fn(track.metadata.provider) or cooled_down_fn(effective_provider)
+            )
             needs_url = not track.metadata.stream_url or track.metadata.needs_stream_refresh
             is_expiring = (
                 track.metadata.stream_expires_at is not None
                 and track.metadata.stream_expires_at <= now + 90.0
             )
-            if is_lavalink_active and not (
-                callable(cooled_down_fn) and bool(cooled_down_fn(track.metadata.provider))
-            ):
+            if is_lavalink_active and not provider_cooled_down:
                 # Lavalink resolves its own native stream URLs; avoid spawning yt-dlp/Deno CPU spikes.
                 continue
-            if needs_url or is_expiring:
-                candidates.append(track)
+            need_bridge_preload = (
+                is_lavalink_active
+                and provider_cooled_down
+                and not ll_bridge_cooled
+                and track.metadata.provider not in {"direct", "attachment", "radio"}
+                and (
+                    bridge_cache is None
+                    or key not in bridge_cache
+                    or bridge_cache[key][0] != track.metadata.stream_url
+                )
+            )
+            if needs_url or is_expiring or need_bridge_preload:
+                candidates.append((track, provider_cooled_down))
         if not candidates:
             return
         if self._pre_resolve_task and not self._pre_resolve_task.done():
             return
 
         async def _worker() -> None:
-            from szeckbot.providers.metadata_resolver import is_metadata_only_url
-
             ytdlp = getattr(self.bot, "ytdlp_provider", None)
-            for track in candidates:
+            load_fn = getattr(ll, "load_tracks", None) if ll is not None else None
+            for track, provider_cooled_down in candidates:
                 key = track.metadata.track_id or track.metadata.webpage_url
                 try:
                     check_now = time.monotonic()
@@ -1699,11 +1839,7 @@ class GuildPlayer:
                             is_metadata_only_url(track.metadata.webpage_url)
                         )
                         force_direct = not is_deferred_meta and (
-                            self._active_backend == "ffmpeg"
-                            or (
-                                callable(cooled_down_fn)
-                                and bool(cooled_down_fn(track.metadata.provider))
-                            )
+                            not is_lavalink_active or provider_cooled_down
                         )
                         if (
                             force_direct
@@ -1716,7 +1852,7 @@ class GuildPlayer:
                                 self.bot.media_resolver,
                                 track.metadata,
                                 guild_id=self.guild_id,
-                                force_ffmpeg=self._active_backend == "ffmpeg",
+                                force_ffmpeg=not is_lavalink_active,
                             )
                         track.metadata = resolved
                         # If the refreshed URL still expires immediately, cool down to prevent loops.
@@ -1725,17 +1861,54 @@ class GuildPlayer:
                             self._preresolve_retry_after[key] = time.monotonic() + 60.0
                         else:
                             self._preresolve_retry_after.pop(key, None)
+
+                    resolved_key = track.metadata.track_id or track.metadata.webpage_url
+                    bridge_cooled_now = (
+                        bool(bridge_cooled_fn()) if callable(bridge_cooled_fn) else False
+                    )
+                    if (
+                        is_lavalink_active
+                        and provider_cooled_down
+                        and not bridge_cooled_now
+                        and callable(load_fn)
+                        and track.metadata.stream_url
+                        and track.metadata.provider not in {"direct", "attachment", "radio"}
+                        and isinstance(bridge_cache, dict)
+                        and (
+                            resolved_key not in bridge_cache
+                            or bridge_cache[resolved_key][0] != track.metadata.stream_url
+                        )
+                    ):
+                        bridge_res = await load_fn(track.metadata.stream_url)
+                        tracks_loaded = getattr(bridge_res, "tracks", None) or []
+                        if tracks_loaded:
+                            enc = getattr(tracks_loaded[0], "encoded_track", None)
+                            if enc:
+                                bridge_cache[resolved_key] = (track.metadata.stream_url, enc)
+                        else:
+                            err_msg = getattr(bridge_res, "error_message", None)
+                            if err_msg:
+                                record_bridge_fail = getattr(ll, "record_http_bridge_failure", None)
+                                if callable(record_bridge_fail):
+                                    record_bridge_fail(str(err_msg))
                 except asyncio.CancelledError:
                     return
                 except Exception as exc:
                     self._preresolve_retry_after[key] = time.monotonic() + 60.0
                     logger.debug("Background pre-resolve skipped: %s", exc)
-            # Prune expired backoff entries.
+            # Prune expired backoff entries and bound bridge cache size.
             cutoff = time.monotonic()
             if len(self._preresolve_retry_after) > 64:
                 self._preresolve_retry_after = {
                     k: v for k, v in self._preresolve_retry_after.items() if v > cutoff
                 }
+            if isinstance(bridge_cache, dict) and len(bridge_cache) > 64:
+                active_keys = {
+                    t.metadata.track_id or t.metadata.webpage_url for t in self.queue.items[:16]
+                }
+                for stale_k in list(bridge_cache.keys()):
+                    if stale_k not in active_keys:
+                        bridge_cache.pop(stale_k, None)
 
         self._pre_resolve_task = self.bot.track_task(_worker(), name=f"preresolve:{self.guild_id}")
 
@@ -1986,6 +2159,8 @@ class GuildPlayer:
                     )
                     if not listeners or self.state == PlayerState.IDLE:
                         self.intentional_disconnect = True
+                        self._clear_ffmpeg_sticky()
+                        self._preresolved_bridge_encoded.clear()
                         self._stop_playback_locked()
                         self.queue.clear()
                         self.current = None
@@ -2271,6 +2446,8 @@ class GuildPlayer:
                 return
             was_intentional = self.intentional_disconnect
             self.intentional_disconnect = False
+            self._clear_ffmpeg_sticky()
+            self._preresolved_bridge_encoded.clear()
             self._stop_playback_locked()
             self.queue.clear()
             self.current = None

@@ -243,8 +243,11 @@ class Szeckbot(commands.AutoShardedBot):
         )
         used_bridge = bool(getattr(player, "_lavalink_used_http_bridge", False))
         tripped = False
-        if not used_bridge:
-            lavalink_mgr = getattr(self, "lavalink", None)
+        lavalink_mgr = getattr(self, "lavalink", None)
+        if used_bridge:
+            record_bridge_fail = getattr(lavalink_mgr, "record_http_bridge_failure", None)
+            tripped = bool(record_bridge_fail(exc_msg)) if callable(record_bridge_fail) else False
+        else:
             record_fail = getattr(lavalink_mgr, "record_provider_failure", None)
             tripped = bool(record_fail(provider, exc_msg)) if callable(record_fail) else False
         hint = ""

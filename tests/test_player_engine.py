@@ -1118,3 +1118,329 @@ async def test_spotify_metadata_track_routes_via_bridge_or_search_without_lavasr
     assert len(sources) == 0
     await bot2.players.shutdown_all()
     await bot2.drain_tasks()
+
+
+async def test_lavalink_http_bridge_403_cooldown_and_sticky_ffmpeg_prevents_reconnect_flap(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    import dataclasses
+    from types import SimpleNamespace
+
+    from szeckbot.audio.lavalink import LavalinkManager
+    from szeckbot.bot import Szeckbot
+
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    # 1. HTTP 403 immediately trips http_bridge cooldown without clearing/touching native keys.
+    mgr = LavalinkManager(raw_nodes=("http://127.0.0.1:2333:pw",))
+    assert mgr.is_http_bridge_cooled_down() is False
+    tripped = mgr.record_http_bridge_failure("Something went wrong (Status code 403)")
+    assert tripped is True
+    assert mgr.is_http_bridge_cooled_down() is True
+    assert "http_bridge" in mgr.provider_cooldowns()
+    assert mgr.clear_provider_cooldown("http_bridge") == ["http_bridge"]
+    assert mgr.is_http_bridge_cooled_down() is False
+
+    # 2. Bot exception handler routes bridge TrackExceptionEvent to record_http_bridge_failure.
+    bridge_fails: list[str] = []
+    native_fails: list[tuple[str, str]] = []
+    stub_player = SimpleNamespace(
+        _lavalink_used_http_bridge=True,
+        _lavalink_exception_gen=None,
+        current=_make_queued(30, duration=180),
+    )
+    stub_bot = SimpleNamespace(
+        lavalink=SimpleNamespace(
+            record_http_bridge_failure=lambda msg: bridge_fails.append(msg) or True,
+            record_provider_failure=lambda p, m="": native_fails.append((p, m)) or True,
+        ),
+        config=SimpleNamespace(alert_webhook_url=""),
+    )
+    Szeckbot._record_lavalink_exception(
+        stub_bot,
+        77,
+        stub_player,
+        1,
+        {"exception": {"message": "Status code 403"}},
+    )
+    assert bridge_fails == ["Status code 403"]
+    assert native_fails == []
+
+    # 3. After Lavalink HTTP-bridge fallback pins FFmpeg, next track & skip stay on FFmpeg (no flap).
+    class FailingBridgeLavalink:
+        available = True
+
+        def __init__(self) -> None:
+            self.load_calls = 0
+            self.play_calls = 0
+            self.bridge_cooled = False
+
+        def is_provider_cooled_down(self, provider: str) -> bool:
+            return provider == "youtube"
+
+        def is_http_bridge_cooled_down(self) -> bool:
+            return self.bridge_cooled
+
+        def record_http_bridge_failure(self, msg: str = "") -> bool:
+            if "403" in msg:
+                self.bridge_cooled = True
+                return True
+            return False
+
+        async def load_tracks(self, query: str, **kwargs: Any) -> Any:
+            del query, kwargs
+            self.load_calls += 1
+            return SimpleNamespace(tracks=[], error_message="Status code 403")
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id, kwargs
+            self.play_calls += 1
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 0.0
+
+    class HeaderYtDlp:
+        async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
+            return TrackMetadata(
+                track_id=track.track_id,
+                title=track.title,
+                artist=track.artist,
+                webpage_url=track.webpage_url,
+                provider=track.provider,
+                duration=track.duration,
+                stream_url="https://rr1.googlevideo.com/videoplayback?itag=251",
+                stream_expires_at=time.monotonic() + 3600.0,
+                needs_stream_refresh=False,
+                http_headers={"User-Agent": "SzeckbotTest/1.0"},
+            )
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    bot = FakeBot(ll_config, db_manager, FakeResolver())
+    ll = FailingBridgeLavalink()
+    bot.lavalink = ll  # type: ignore[attr-defined]
+    bot.ytdlp_provider = HeaderYtDlp()  # type: ignore[attr-defined]
+
+    guild = FakeGuild(77)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[77] = guild
+
+    player = bot.players.get(77)
+    t1 = _make_queued(31, duration=180)
+    t2 = _make_queued(32, duration=180)
+    started, _ = await player.enqueue_and_play([t1, t2], vc_chan)  # type: ignore[arg-type]
+    assert started is True
+    assert player.active_backend == "ffmpeg"
+    assert player._is_ffmpeg_sticky() is True
+    assert ll.bridge_cooled is True
+    assert ll.load_calls == 1
+
+    # Advancing to t2 stays sticky on FFmpeg and NEVER calls Lavalink load_tracks again.
+    await player.skip()
+    assert player.active_backend == "ffmpeg"
+    assert ll.load_calls == 1
+    assert ll.play_calls == 0
+
+    # Disconnect clears sticky pin cleanly so the next session can use Lavalink again.
+    await player.stop(disconnect=True)
+    assert player._is_ffmpeg_sticky() is False
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
+async def test_preresolve_warms_spotify_and_caches_http_bridge_encoded_track(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    import dataclasses
+    from types import SimpleNamespace
+
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    class MetaResolver:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def ensure_stream_ready(self, track: TrackMetadata, **kwargs: Any) -> TrackMetadata:
+            del kwargs
+            self.calls += 1
+            return TrackMetadata(
+                track_id="youtube:fwu123",
+                title=track.title,
+                artist=track.artist,
+                webpage_url="https://www.youtube.com/watch?v=fwu123",
+                provider="youtube",
+                duration=track.duration,
+                stream_url="https://rr2.googlevideo.com/videoplayback?id=fwu123",
+                stream_expires_at=time.monotonic() + 3600.0,
+                needs_stream_refresh=False,
+                http_headers={"User-Agent": "SzeckbotTest/1.0"},
+            )
+
+    class FailIfYtDlpCalled:
+        async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
+            raise AssertionError(f"Unexpected yt-dlp re-extraction for {track.track_id}")
+
+    class BridgeLavalink:
+        available = True
+
+        def __init__(self) -> None:
+            self.loaded_queries: list[str] = []
+            self.play_calls: list[str] = []
+
+        def supports_source(self, source_name: str) -> bool | None:
+            return source_name in {"youtube", "soundcloud", "http"}
+
+        def is_provider_cooled_down(self, provider: str) -> bool:
+            return provider == "youtube"
+
+        def is_http_bridge_cooled_down(self) -> bool:
+            return False
+
+        async def load_tracks(self, query: str, **kwargs: Any) -> Any:
+            del kwargs
+            self.loaded_queries.append(query)
+            return SimpleNamespace(
+                tracks=[SimpleNamespace(encoded_track="PRELOADED_BRIDGE_ENC")],
+                error_message=None,
+            )
+
+        async def play_track(self, guild_id: int, **kwargs: Any) -> dict[str, Any]:
+            del guild_id
+            self.play_calls.append(str(kwargs.get("encoded_track") or ""))
+            return {}
+
+        async def stop_player(self, guild_id: int) -> None:
+            del guild_id
+
+        def position_seconds(self, guild_id: int) -> float:
+            del guild_id
+            return 0.0
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    resolver = MetaResolver()
+    bot = FakeBot(ll_config, db_manager, resolver)
+    ll = BridgeLavalink()
+    bot.lavalink = ll  # type: ignore[attr-defined]
+    bot.ytdlp_provider = FailIfYtDlpCalled()  # type: ignore[attr-defined]
+
+    guild = FakeGuild(88)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[88] = guild
+
+    player = bot.players.get(88)
+    player._active_backend = "lavalink"
+
+    spotify_next = QueuedTrack(
+        metadata=TrackMetadata(
+            track_id="spotify:fwu",
+            title="FWU",
+            artist="Don Toliver",
+            webpage_url="https://open.spotify.com/track/fwu",
+            provider="spotify",
+            duration=180,
+            search_query="Don Toliver - FWU",
+        ),
+        requester_id=1,
+        requester_name="Tester",
+        request_channel_id=10,
+    )
+    player.queue.add(spotify_next)
+    player.schedule_preresolve()
+    assert player._pre_resolve_task is not None
+    await player._pre_resolve_task
+
+    assert resolver.calls == 1
+    assert ll.loaded_queries == ["https://rr2.googlevideo.com/videoplayback?id=fwu123"]
+    assert spotify_next.metadata.track_id == "youtube:fwu123"
+    assert player._preresolved_bridge_encoded["youtube:fwu123"] == (
+        "https://rr2.googlevideo.com/videoplayback?id=fwu123",
+        "PRELOADED_BRIDGE_ENC",
+    )
+
+    # Playing the pre-resolved Spotify track hits BOTH the fresh URL and cached bridge encoded track.
+    encoded, resolved = await player._load_lavalink_http_bridge(ll, spotify_next)
+    assert encoded == "PRELOADED_BRIDGE_ENC"
+    assert resolved.track_id == "youtube:fwu123"
+    assert resolver.calls == 1
+    assert len(ll.loaded_queries) == 1
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()
+
+
+async def test_http_bridge_error_fallback_reuses_fresh_url_with_headers(
+    monkeypatch: pytest.MonkeyPatch,
+    bot_config: BotConfig,
+    db_manager: DatabaseManager,
+) -> None:
+    import dataclasses
+
+    sources: list[FakeSource] = []
+    _patch_audio_layer(monkeypatch, sources)
+
+    seen_inputs: list[tuple[str | None, bool, dict[str, str]]] = []
+
+    class PreservingResolver:
+        async def ensure_stream_ready(self, track: TrackMetadata, **kwargs: Any) -> TrackMetadata:
+            del kwargs
+            seen_inputs.append(
+                (track.stream_url, track.needs_stream_refresh, dict(track.http_headers))
+            )
+            return track
+
+    ll_config = dataclasses.replace(bot_config, audio_backend="lavalink")
+    bot = FakeBot(ll_config, db_manager, PreservingResolver())
+    guild = FakeGuild(91)
+    vc_chan = FakeVoiceChannel(guild)
+    guild.voice_client = FakeVoiceClient(vc_chan)
+    bot.guilds[91] = guild
+
+    player = bot.players.get(91)
+    q_track = _make_queued(91, duration=180)
+    q_track.metadata.stream_url = "https://rr3.googlevideo.com/videoplayback?id=keepme"
+    q_track.metadata.stream_expires_at = time.monotonic() + 3600.0
+    q_track.metadata.needs_stream_refresh = False
+    q_track.metadata.http_headers = {"User-Agent": "SzeckbotTest/1.0"}
+
+    player.current = q_track
+    player._active_backend = "lavalink"
+    player._lavalink_used_http_bridge = True
+    player._preresolved_bridge_encoded[q_track.metadata.track_id] = (
+        q_track.metadata.stream_url,
+        "BAD_BRIDGE_ENC",
+    )
+    player._track_wall_started = time.monotonic()
+    player.transition(PlayerState.LOADING)
+    player.transition(PlayerState.PLAYING)
+
+    await player.handle_track_end(player._generation, had_error=True)
+
+    assert player.active_backend == "ffmpeg"
+    assert player._is_ffmpeg_sticky() is True
+    assert q_track.metadata.track_id not in player._preresolved_bridge_encoded
+    assert seen_inputs == [
+        (
+            "https://rr3.googlevideo.com/videoplayback?id=keepme",
+            False,
+            {"User-Agent": "SzeckbotTest/1.0"},
+        )
+    ]
+    assert q_track.metadata.stream_url == "https://rr3.googlevideo.com/videoplayback?id=keepme"
+    assert q_track.metadata.needs_stream_refresh is False
+    assert len(sources) == 1
+
+    await bot.players.shutdown_all()
+    await bot.drain_tasks()

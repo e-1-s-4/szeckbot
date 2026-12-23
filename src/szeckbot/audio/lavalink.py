@@ -845,6 +845,39 @@ class LavalinkManager:
             return False
         return True
 
+    def record_http_bridge_failure(
+        self,
+        error_message: str = "",
+        *,
+        threshold: int = 2,
+        cooldown_seconds: float = 300.0,
+    ) -> bool:
+        """Record a Lavalink HTTP-source bridge failure and trip cooldown on 403 or repeated errors."""
+        key = "http_bridge"
+        msg_low = (error_message or "").lower()
+        is_forbidden = any(
+            tok in msg_low for tok in ("status code 403", "http 403", "403 forbidden", "forbidden")
+        )
+        count = self._provider_failures.get(key, 0) + 1
+        self._provider_failures[key] = count
+        if is_forbidden or count >= max(1, threshold):
+            effective_cooldown = max(30.0, cooldown_seconds)
+            self._provider_cooldown_until[key] = time.monotonic() + effective_cooldown
+            log.warning(
+                "Cooling down Lavalink HTTP bridge for %.0fs (%s); routing directly to FFmpeg with stream headers.",
+                effective_cooldown,
+                "upstream HTTP 403" if is_forbidden else f"{count} consecutive errors",
+            )
+            return True
+        return False
+
+    def record_http_bridge_success(self) -> None:
+        self._provider_failures.pop("http_bridge", None)
+        self._provider_cooldown_until.pop("http_bridge", None)
+
+    def is_http_bridge_cooled_down(self) -> bool:
+        return self.is_provider_cooled_down("http_bridge")
+
     def provider_cooldowns(self) -> dict[str, int]:
         now = time.monotonic()
         active: dict[str, int] = {}
