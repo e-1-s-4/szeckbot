@@ -489,6 +489,12 @@ class YtDlpProvider:
         while len(self._stream_cache) > self._cache_size:
             self._stream_cache.popitem(last=False)
 
+    def invalidate_cached_stream(self, webpage_url: str) -> None:
+        """Evict a rejected or expired stream URL from the local extraction cache."""
+        key = (webpage_url or "").strip()
+        if key:
+            self._stream_cache.pop(key, None)
+
     async def search(
         self, query: str, *, limit: int = 5, source: str = "youtube"
     ) -> list[TrackMetadata]:

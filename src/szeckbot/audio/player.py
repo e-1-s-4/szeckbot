@@ -832,11 +832,24 @@ class GuildPlayer:
         if ytdlp is None or track.metadata.provider in {"direct", "attachment", "radio"}:
             return None, track.metadata
         key = track.metadata.track_id or track.metadata.webpage_url
-        if self._is_stream_url_fresh(track.metadata):
-            resolved = track.metadata
-        else:
-            is_meta_only = bool(getattr(track.metadata, "search_query", None)) or bool(
-                is_metadata_only_url(track.metadata.webpage_url)
+        reused_cached_url = self._is_stream_url_fresh(track.metadata)
+        bridge_cache = getattr(self, "_preresolved_bridge_encoded", None)
+        load_fn = getattr(ll, "load_tracks", None)
+        if not callable(load_fn):
+            return None, track.metadata
+
+        async def _extract_fresh(meta: TrackMetadata, *, evict: bool) -> TrackMetadata:
+            if evict:
+                invalidate_fn = getattr(ytdlp, "invalidate_cached_stream", None)
+                if callable(invalidate_fn):
+                    invalidate_fn(meta.webpage_url)
+                meta.stream_url = None
+                meta.stream_expires_at = None
+                meta.needs_stream_refresh = True
+                if isinstance(bridge_cache, dict):
+                    bridge_cache.pop(key, None)
+            is_meta_only = bool(getattr(meta, "search_query", None)) or bool(
+                is_metadata_only_url(meta.webpage_url)
             )
             media_resolver = getattr(self.bot, "media_resolver", None)
             if (
@@ -844,25 +857,27 @@ class GuildPlayer:
                 and media_resolver is not None
                 and hasattr(media_resolver, "ensure_stream_ready")
             ):
-                resolved = await _call_ensure_stream_ready(
+                return await _call_ensure_stream_ready(
                     media_resolver,
-                    track.metadata,
+                    meta,
                     guild_id=self.guild_id,
                     force_ffmpeg=True,
                 )
-            else:
-                resolved = await ytdlp.resolve_stream(track.metadata)
+            return await ytdlp.resolve_stream(meta)
+
+        if reused_cached_url:
+            resolved = track.metadata
+        else:
+            resolved = await _extract_fresh(track.metadata, evict=False)
             track.metadata = resolved
         if not resolved.stream_url:
             return None, resolved
-        bridge_cache = getattr(self, "_preresolved_bridge_encoded", None)
+
         if isinstance(bridge_cache, dict):
             cached = bridge_cache.get(key)
             if cached is not None and cached[0] == resolved.stream_url and cached[1]:
                 return cached[1], resolved
-        load_fn = getattr(ll, "load_tracks", None)
-        if not callable(load_fn):
-            return None, resolved
+
         bridge_res = await load_fn(resolved.stream_url)
         if bridge_res.tracks:
             encoded = bridge_res.tracks[0].encoded_track
@@ -870,7 +885,43 @@ class GuildPlayer:
                 if isinstance(bridge_cache, dict):
                     bridge_cache[key] = (resolved.stream_url, encoded)
                 return encoded, resolved
+
+        # If we reused a pre-resolved/cached URL and Lavalink rejected it, evict the
+        # stale URL and retry once with a freshly extracted stream before tripping
+        # cooldown or handing the same bad URL to FFmpeg.
+        if reused_cached_url:
+            first_err = getattr(bridge_res, "error_message", None) or "empty result"
+            logger.info(
+                "Cached HTTP bridge URL rejected for '%s' (%s); refreshing via yt-dlp once.",
+                resolved.title,
+                first_err,
+                extra={"guild_id": self.guild_id},
+            )
+            refreshed = await _extract_fresh(resolved, evict=True)
+            track.metadata = refreshed
+            resolved = refreshed
+            if resolved.stream_url:
+                bridge_res = await load_fn(resolved.stream_url)
+                if bridge_res.tracks:
+                    encoded = bridge_res.tracks[0].encoded_track
+                    if encoded:
+                        if isinstance(bridge_cache, dict):
+                            bridge_cache[key] = (resolved.stream_url, encoded)
+                        return encoded, resolved
+
         err_msg = getattr(bridge_res, "error_message", None)
+        # Clear rejected stream URL so any immediate FFmpeg fallback extracts cleanly
+        # instead of hitting the same HTTP 403 URL.
+        invalidate_fn = getattr(ytdlp, "invalidate_cached_stream", None)
+        if callable(invalidate_fn):
+            invalidate_fn(resolved.webpage_url)
+        if isinstance(bridge_cache, dict):
+            bridge_cache.pop(key, None)
+        resolved.stream_url = None
+        resolved.stream_expires_at = None
+        resolved.needs_stream_refresh = True
+        track.metadata = resolved
+
         if err_msg:
             record_bridge_fail = getattr(ll, "record_http_bridge_failure", None)
             if callable(record_bridge_fail):
@@ -1497,8 +1548,13 @@ class GuildPlayer:
                         and bool(self.current.metadata.http_headers)
                     )
                     if not reuse_bridge_url:
+                        ytdlp_mod = getattr(self.bot, "ytdlp_provider", None)
+                        invalidate_fn = getattr(ytdlp_mod, "invalidate_cached_stream", None)
+                        if callable(invalidate_fn):
+                            invalidate_fn(self.current.metadata.webpage_url)
                         self.current.metadata.needs_stream_refresh = True
                         self.current.metadata.stream_url = None
+                        self.current.metadata.stream_expires_at = None
                     self.current.metadata.encoded_track = None
                     duration = self.current.metadata.duration
                     if duration and duration > 2:
@@ -1571,7 +1627,11 @@ class GuildPlayer:
                 else:
                     record_ok = getattr(ll, "record_provider_success", None) if ll else None
                     if callable(record_ok):
-                        record_ok(self.current.metadata.provider)
+                        ok_provider = (
+                            getattr(self, "_lavalink_active_provider", None)
+                            or self.current.metadata.provider
+                        )
+                        record_ok(ok_provider)
 
             if self.sleep_after_current:
                 self.sleep_after_current = False
@@ -1839,7 +1899,9 @@ class GuildPlayer:
                 default_search_src if meta_unsupported_on_ll else track.metadata.provider
             )
             provider_cooled_down = callable(cooled_down_fn) and bool(
-                cooled_down_fn(track.metadata.provider) or cooled_down_fn(effective_provider)
+                cooled_down_fn(effective_provider)
+                if meta_unsupported_on_ll
+                else (cooled_down_fn(track.metadata.provider) or cooled_down_fn(effective_provider))
             )
             needs_url = not track.metadata.stream_url or track.metadata.needs_stream_refresh
             is_expiring = (
@@ -1934,11 +1996,26 @@ class GuildPlayer:
                             if enc:
                                 bridge_cache[resolved_key] = (track.metadata.stream_url, enc)
                         else:
+                            # Do NOT trip the global Lavalink HTTP bridge cooldown from a
+                            # speculative background queue pre-load while live playback may be
+                            # streaming cleanly. Instead, evict the rejected URL and back off
+                            # this track so playback refreshes cleanly when its turn arrives.
+                            invalidate_fn = getattr(ytdlp, "invalidate_cached_stream", None)
+                            if callable(invalidate_fn):
+                                invalidate_fn(track.metadata.webpage_url)
+                            bridge_cache.pop(resolved_key, None)
+                            track.metadata.stream_url = None
+                            track.metadata.stream_expires_at = None
+                            track.metadata.needs_stream_refresh = True
+                            self._preresolve_retry_after[key] = time.monotonic() + 60.0
                             err_msg = getattr(bridge_res, "error_message", None)
                             if err_msg:
-                                record_bridge_fail = getattr(ll, "record_http_bridge_failure", None)
-                                if callable(record_bridge_fail):
-                                    record_bridge_fail(str(err_msg))
+                                logger.debug(
+                                    "Background HTTP bridge pre-load failed for '%s' (not tripping global cooldown): %s",
+                                    track.metadata.title,
+                                    err_msg,
+                                    extra={"guild_id": self.guild_id},
+                                )
                 except asyncio.CancelledError:
                     return
                 except Exception as exc:
