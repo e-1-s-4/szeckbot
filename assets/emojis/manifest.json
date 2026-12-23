@@ -7,16 +7,16 @@
       "svg": "svg/sz_play.svg",
       "category": "transport",
       "animated": false,
-      "bytes": 3076,
-      "sha256": "14944bf920681e2992229131b872e58169bb4a1da0dcc1adf40d2060b52ff6df"
+      "bytes": 5783,
+      "sha256": "3d2b04c917a601764d48c116f80cc20c5e2f72fd5b711bd25091830fbbe4354e"
     },
     "sz_pause": {
       "file": "png/sz_pause.png",
       "svg": "svg/sz_pause.svg",
       "category": "transport",
       "animated": false,
-      "bytes": 1365,
-      "sha256": "0c48c646d07d036f71adeed6f56884982231f854b0c4d790b01545d99692c0ad"
+      "bytes": 2781,
+      "sha256": "c1e4f203550e5f87d67567e319a59a3497d9036dca69c17b56b27a61aec174a5"
     },
     "sz_stop": {
       "file": "png/sz_stop.png",
@@ -31,32 +31,32 @@
       "svg": "svg/sz_next.svg",
       "category": "transport",
       "animated": false,
-      "bytes": 2786,
-      "sha256": "21348e1d8b2b4f708a66568bb6fd60809afc531359c8708f9d7d646df4924c23"
+      "bytes": 6086,
+      "sha256": "bae870fca87e6e1a98d9e7a44ae417e565b29d6a4760c5e7950e99349ad6fcbb"
     },
     "sz_prev": {
       "file": "png/sz_prev.png",
       "svg": "svg/sz_prev.svg",
       "category": "transport",
       "animated": false,
-      "bytes": 2827,
-      "sha256": "6ebd7cf8d3d6252496c0a1997da5fbf44999cea7a1dd9b13ba5272a97c5a223a"
+      "bytes": 6061,
+      "sha256": "f6490a920bb13b460dfc66c8fae353d876eb9b406e4abdf5f2864d2515fc1e27"
     },
     "sz_rewind_10": {
       "file": "png/sz_rewind_10.png",
       "svg": "svg/sz_rewind_10.svg",
       "category": "transport",
       "animated": false,
-      "bytes": 7429,
-      "sha256": "3cce67fc57b1164c53338be6f7fe8b84be7e8f6fb0cc14831c178c8d325fa94e"
+      "bytes": 14871,
+      "sha256": "7ed1da63e1d048348ea97c8de4c6c8909f31811ac5896fc1593e3da72bcf2a91"
     },
     "sz_forward_10": {
       "file": "png/sz_forward_10.png",
       "svg": "svg/sz_forward_10.svg",
       "category": "transport",
       "animated": false,
-      "bytes": 7407,
-      "sha256": "a48f7fe927219bfbe7118ed99fbd03fbc5586a08e206e16c7b3ffbdcd3aa1bab"
+      "bytes": 14693,
+      "sha256": "7edf33d76d468aa7bd72e6d580a509411e425f3478872d61f3dfb6f3e9d5e930"
     },
     "sz_restart": {
       "file": "png/sz_restart.png",
@@ -95,8 +95,8 @@
       "svg": "svg/sz_shuffle.svg",
       "category": "modes",
       "animated": false,
-      "bytes": 4461,
-      "sha256": "2c364bc000fa2984a2359fbfd3223873ebf9db4782f41717224c33dc68670dde"
+      "bytes": 9464,
+      "sha256": "f9c5ad8dbfad37e6d7b567b9e4f19a501c87b17f05ebc105986a0d1337b9b682"
     },
     "sz_smart_shuffle": {
       "file": "png/sz_smart_shuffle.png",
@@ -111,24 +111,24 @@
       "svg": "svg/sz_autoplay.svg",
       "category": "modes",
       "animated": false,
-      "bytes": 6278,
-      "sha256": "f8c09025a9565f565f56a0b3ce3c4be211987e60d60ae589d542ee9e7ce04652"
+      "bytes": 6152,
+      "sha256": "54f71c0d0cc8ab9eb82425d170f8ad7bcba1b4a1bae1a305c86cac88850c7659"
     },
     "sz_mode_247": {
       "file": "png/sz_mode_247.png",
       "svg": "svg/sz_mode_247.svg",
       "category": "modes",
       "animated": false,
-      "bytes": 5497,
-      "sha256": "72c41e64fcc6790a0edb60993dc70e90da789c7f283f0630cc215c092036e6ff"
+      "bytes": 5455,
+      "sha256": "d1b729de5f869427ae919d7bc1df7aac9083772571f8c41a728942cbca824b44"
     },
     "sz_dj": {
       "file": "png/sz_dj.png",
       "svg": "svg/sz_dj.svg",
       "category": "modes",
       "animated": false,
-      "bytes": 8715,
-      "sha256": "de35517406e7c338a9b71198e9a1dfc08ff0b53d6d44a467efca5a0353f913cd"
+      "bytes": 8684,
+      "sha256": "019f3f9ddcbcd52f28e616ed6baca428f352c71700a676f654a17befb72ca201"
     },
     "sz_lock": {
       "file": "png/sz_lock.png",
@@ -143,72 +143,72 @@
       "svg": "svg/sz_vol_mute.svg",
       "category": "volume",
       "animated": false,
-      "bytes": 3992,
-      "sha256": "d1abe75177e4ac3cc857ebad79b8b5d264cf42f6a2ef16edb4d003937c3bd911"
+      "bytes": 7400,
+      "sha256": "e4d13e2d03b74506a8af747c158731e5ae8510c4b03280e53f02d3844c9b2308"
     },
     "sz_vol_low": {
       "file": "png/sz_vol_low.png",
       "svg": "svg/sz_vol_low.svg",
       "category": "volume",
       "animated": false,
-      "bytes": 2178,
-      "sha256": "15fd124e656112a16e2ce2b14d2bec38ed8a3b819f28a75172a77d9a54f0ae58"
+      "bytes": 4938,
+      "sha256": "05b42530a719b5f3aec3d1057c9b142e39349e633b91255574e7b4e07a275a2e"
     },
     "sz_vol_mid": {
       "file": "png/sz_vol_mid.png",
       "svg": "svg/sz_vol_mid.svg",
       "category": "volume",
       "animated": false,
-      "bytes": 3640,
-      "sha256": "d8519c27e503a69e2e8049cc8d462c6c1c350ee1ac153984c51e7ae3677ae4b1"
+      "bytes": 7416,
+      "sha256": "0bf22875c6416636954f0deb05adaab190636f1d7e5202ed8c50f98054be3d19"
     },
     "sz_vol_high": {
       "file": "png/sz_vol_high.png",
       "svg": "svg/sz_vol_high.svg",
       "category": "volume",
       "animated": false,
-      "bytes": 5781,
-      "sha256": "62b4e9b86353d5bd5bb15aa164bd0df098decd6a6e42716949f5ba5481d82660"
+      "bytes": 9745,
+      "sha256": "bc52f20d8ecff6c299888c3218221f0af1b012a31627c20f8730de3e5d597a20"
     },
     "sz_vol_down": {
       "file": "png/sz_vol_down.png",
       "svg": "svg/sz_vol_down.svg",
       "category": "volume",
       "animated": false,
-      "bytes": 1588,
-      "sha256": "4750f73a34f64c12aaa619d12594ecb37eeca4148e054f465ae20edfeadf39db"
+      "bytes": 3605,
+      "sha256": "17e508589b652f40e037301eeca1f0e1364840116d5d7e09c21ee6a378669457"
     },
     "sz_vol_up": {
       "file": "png/sz_vol_up.png",
       "svg": "svg/sz_vol_up.svg",
       "category": "volume",
       "animated": false,
-      "bytes": 2053,
-      "sha256": "d8f788f36dedc5854db32e06988bc7da35436fae2c6b48c08c831df9863d9881"
+      "bytes": 4661,
+      "sha256": "100e4f83fe09b25bbed4f3621c843fbf276f640dc64b5e42f9b1457f0aa24e41"
     },
     "sz_queue": {
       "file": "png/sz_queue.png",
       "svg": "svg/sz_queue.svg",
       "category": "features",
       "animated": false,
-      "bytes": 2161,
-      "sha256": "9efd12a1a1c3f8c1a7e9e2c089650bd4acab51b086200b73e32050b2d37ca6d8"
+      "bytes": 4471,
+      "sha256": "9e046decbd5e9bfb3d0c296004f2da5d96e3c5af8f96a914e07185707a39bd91"
     },
     "sz_lyrics": {
       "file": "png/sz_lyrics.png",
       "svg": "svg/sz_lyrics.svg",
       "category": "features",
       "animated": false,
-      "bytes": 4020,
-      "sha256": "8e63068634be2745d838c0d69a811eb0dc45ce09d786a3ba332a4b78f53768a3"
+      "bytes": 7266,
+      "sha256": "9e56e1e9583e3fc49a0907912ca9557d7364c947138b7875cfc3ecc12a622e00"
     },
     "sz_heart_empty": {
       "file": "png/sz_heart_empty.png",
       "svg": "svg/sz_heart_empty.svg",
       "category": "features",
       "animated": false,
-      "bytes": 4124,
-      "sha256": "723d96699c32ef9aaa02bc1d69e313837dfb0af774d594ffb799e443035392ec"
+      "bytes": 8317,
+      "sha256": "998471002a4b128e5fa3d73de20ee8ddebb7d97d6ca3d856f0fce993bee1b986"
     },
     "sz_heart_filled": {
       "file": "png/sz_heart_filled.png",
@@ -223,16 +223,16 @@
       "svg": "svg/sz_filter.svg",
       "category": "features",
       "animated": false,
-      "bytes": 4191,
-      "sha256": "2ff8fe9ed79af59805f478abbcdf76bee08c95f8bd2d2a33a90f0ca2dc678e22"
+      "bytes": 4157,
+      "sha256": "5dacf3566403b9d8777c891011bc2cb38a17cc3f6a13bf0c692f9504ef9c815e"
     },
     "sz_eq": {
       "file": "png/sz_eq.png",
       "svg": "svg/sz_eq.svg",
       "category": "features",
       "animated": false,
-      "bytes": 4131,
-      "sha256": "66c1625cb5e5c377518757f6d9f41d7ffd925855729b9c62b37d4676433682d0"
+      "bytes": 4096,
+      "sha256": "51d12150e1b8b225db114b50efb151cf4fcc352b3716d7f8d713cb94eadd2ec6"
     },
     "sz_radio": {
       "file": "png/sz_radio.png",
@@ -247,24 +247,24 @@
       "svg": "svg/sz_playlist.svg",
       "category": "features",
       "animated": false,
-      "bytes": 2403,
-      "sha256": "a2645964916c322a13c8ccc7f90aae39336f6f743a7805a917c9d7b7b2dbaac8"
+      "bytes": 2396,
+      "sha256": "745cb2a93361a798f7c5a5c1a4798c2f0e345b14c30359bc9c6ab580494d2c39"
     },
     "sz_history": {
       "file": "png/sz_history.png",
       "svg": "svg/sz_history.svg",
       "category": "features",
       "animated": false,
-      "bytes": 5776,
-      "sha256": "f31dc8b9c264adf07dd29b5a98ce2de57f1f3b57305b9244f706ef03caecf2ea"
+      "bytes": 11725,
+      "sha256": "64c5ec5b2a8dfdc15721f0f3693133e790c10dd258fda592d8c7350531288e75"
     },
     "sz_search": {
       "file": "png/sz_search.png",
       "svg": "svg/sz_search.svg",
       "category": "features",
       "animated": false,
-      "bytes": 4830,
-      "sha256": "188cc583b6aa18f43274b7e56b157a0bf49ef556ba1adb4cef95b6b608acfd49"
+      "bytes": 9559,
+      "sha256": "b3124a205f24ee9daf8ba3dee4364d301c73f98959529acc38e3e2e3021b4e6d"
     },
     "sz_sparkle_dj": {
       "file": "png/sz_sparkle_dj.png",
@@ -303,16 +303,16 @@
       "svg": "svg/sz_wrapped.svg",
       "category": "features",
       "animated": false,
-      "bytes": 2746,
-      "sha256": "f5dcc90dc5b344fbdcc8ad1712a14fd4d7852bb3fbf775fbd887e1fe2faa42be"
+      "bytes": 2770,
+      "sha256": "c6f0baa79ae726662e6a5afa9494b37d1026cbb0e93a90f2a890248ce142a6c5"
     },
     "sz_settings": {
       "file": "png/sz_settings.png",
       "svg": "svg/sz_settings.svg",
       "category": "features",
       "animated": false,
-      "bytes": 7440,
-      "sha256": "596ca3bafbefb5ef078c9c62db70b0922c0f31be6ae473b691a3ad1febd9c768"
+      "bytes": 13772,
+      "sha256": "9f95df567eb8ea8b2d221d0441ac04c6e24893760b83518503b3e0e00ddf36d7"
     },
     "sz_activity": {
       "file": "png/sz_activity.png",
@@ -343,32 +343,32 @@
       "svg": "svg/sz_first_page.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 3124,
-      "sha256": "8f961f8a4f978daec7a3ab770416122c67d7e08dce639326b4926346bf8e65a8"
+      "bytes": 6606,
+      "sha256": "e99cd94435e3fa4a6bdab423df14f9c317d68903684e771b86a785e067b11086"
     },
     "sz_prev_page": {
       "file": "png/sz_prev_page.png",
       "svg": "svg/sz_prev_page.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 2522,
-      "sha256": "7c2f9e045b25c8f0ad6d0573090e476b64010945db7e9b105901033efde41053"
+      "bytes": 5866,
+      "sha256": "dac0c1e098abd8a3484df0c8995d01179b6c51c7212aeed03a4f7e3353618d30"
     },
     "sz_next_page": {
       "file": "png/sz_next_page.png",
       "svg": "svg/sz_next_page.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 2438,
-      "sha256": "e1d7e070b8bf17fb7a70c3719193ff2de9af036777e4256c9381e5d430f91e45"
+      "bytes": 5593,
+      "sha256": "940c1a0a4498f389164f6028a95b089322aef6108bdd986f1032cad820108687"
     },
     "sz_last_page": {
       "file": "png/sz_last_page.png",
       "svg": "svg/sz_last_page.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 3047,
-      "sha256": "9aec9ec215421199a1e9785c3d7b870a9bc83b3dc67d801ecf25f9f30471b7e5"
+      "bytes": 6759,
+      "sha256": "914cd4aad742406197708064ca360fefaf85dcc7af14d47580ce328835e31615"
     },
     "sz_jump": {
       "file": "png/sz_jump.png",
@@ -383,8 +383,8 @@
       "svg": "svg/sz_close.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 1364,
-      "sha256": "49217db5d8ec9571eea495b061dbd41fd72ba11164c830ff4fff1e43357f5236"
+      "bytes": 3515,
+      "sha256": "923545aac28b7f27d3907913aac2fdc67d93175a5f1cbffbdf29af7f4b62cc9b"
     },
     "sz_trash": {
       "file": "png/sz_trash.png",
@@ -399,32 +399,32 @@
       "svg": "svg/sz_edit.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 1554,
-      "sha256": "645929fecb0dfe4d7dd4047b59a060b7b7d897cc4bdeaa8ed919e13c0f35bf9b"
+      "bytes": 1519,
+      "sha256": "2d5288c92a0be20bb0a7defb977fef169f880252242928b1120ebe6a85d5005c"
     },
     "sz_more": {
       "file": "png/sz_more.png",
       "svg": "svg/sz_more.svg",
       "category": "nav",
       "animated": false,
-      "bytes": 1938,
-      "sha256": "0c925b74ef2d9515c9be0f253243fe33556722bb01a9c9f05a0d628181957c08"
+      "bytes": 4284,
+      "sha256": "74879086bf23e48e0899aa4e93ba9d592f6ac49ad5bd02d4f8b21dd90136c7c6"
     },
     "sz_src_youtube": {
       "file": "png/sz_src_youtube.png",
       "svg": "svg/sz_src_youtube.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 3813,
-      "sha256": "6532cb5db558c24740c731bb8cb525da78fe702ccaed5a77cb48b2b597bc5953"
+      "bytes": 3858,
+      "sha256": "c4077a1edd998fc8fa4d834c9a53ea960ad5eac13395b0c6d3dbf2a59828b23f"
     },
     "sz_src_soundcloud": {
       "file": "png/sz_src_soundcloud.png",
       "svg": "svg/sz_src_soundcloud.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 5592,
-      "sha256": "8223ccbb05923f4ce400767b380f9ab802563ff891288234301ae688ae0a9389"
+      "bytes": 5319,
+      "sha256": "41e75c5f28bba3ce26070064a70fff62fc4e0a690437dfb9cbf3cd0a6ba0b061"
     },
     "sz_src_spotify": {
       "file": "png/sz_src_spotify.png",
@@ -439,80 +439,80 @@
       "svg": "svg/sz_src_apple.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 5032,
-      "sha256": "0451a7d5b3715e752c2cd4c13983c96f7422c2e8b6a169fb70fa8305aeca573d"
+      "bytes": 5001,
+      "sha256": "2c9705eec3adc059f2ae596197a50d8f1abdaa439137475aec18e4540cab3ec0"
     },
     "sz_src_deezer": {
       "file": "png/sz_src_deezer.png",
       "svg": "svg/sz_src_deezer.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 4554,
-      "sha256": "1fb201d7a608623777f2ecbfbf6a74df2570f86787528b077978d101bc0ef7c5"
+      "bytes": 4603,
+      "sha256": "2fb08a40aebf983579d4d87237e4c0ef05ba5853ccf91934911e680350c0892a"
     },
     "sz_src_tidal": {
       "file": "png/sz_src_tidal.png",
       "svg": "svg/sz_src_tidal.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 4461,
-      "sha256": "5a2cbc73b53240add5a6160f165b5ec0d33adc3c1c1ed96355d059fc9ceaac0b"
+      "bytes": 4512,
+      "sha256": "89469d512d188e95d668578de52e489ad754ab9e259741f82e364f3126bcfc29"
     },
     "sz_src_bandcamp": {
       "file": "png/sz_src_bandcamp.png",
       "svg": "svg/sz_src_bandcamp.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 5103,
-      "sha256": "f8b2e0c33d37b705b39284145a8239e9f4305d3e1910580696eb59d9f1157aeb"
+      "bytes": 5137,
+      "sha256": "b2d97aa983735385daf6e13e21a2d5844b87d33a07bc9b611e9efd4e5aec887f"
     },
     "sz_src_vimeo": {
       "file": "png/sz_src_vimeo.png",
       "svg": "svg/sz_src_vimeo.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 3855,
-      "sha256": "fbf16d64e19168c2ded8e182a5c18c167b264ac4b74d03a35d76ce5e71396c15"
+      "bytes": 3959,
+      "sha256": "192ce3f3e7262aa4476568f19de5d781423a67ebbcdd2ee4b3f23ece96830efd"
     },
     "sz_src_mixcloud": {
       "file": "png/sz_src_mixcloud.png",
       "svg": "svg/sz_src_mixcloud.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 5365,
-      "sha256": "c4052ce643075bb61a640a8e65f465a4f8e3e09586fdf3aa9577a6a298b91530"
+      "bytes": 5316,
+      "sha256": "ee98a2bc9603fb65b9938497affc5d41fcd2e4db0297595d56d118ae35565410"
     },
     "sz_src_twitch": {
       "file": "png/sz_src_twitch.png",
       "svg": "svg/sz_src_twitch.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 4770,
-      "sha256": "abff386a0ac12722115efb7d1fcc3b3a88efd350314234cf972837ca0e21d9a6"
+      "bytes": 4764,
+      "sha256": "4ad737844c88f5e74962f61fd94800d2e17bc8e8e42f358904c0878084fb5d16"
     },
     "sz_src_radio": {
       "file": "png/sz_src_radio.png",
       "svg": "svg/sz_src_radio.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 4120,
-      "sha256": "58257948a396c644e21626a75823ae0ab6ddeacd20d179238de4b95572e3ce4f"
+      "bytes": 4180,
+      "sha256": "22a9ff976440ca35ba6cc3880e1b0c277a3b074025132ed2eff0a5f876a68420"
     },
     "sz_src_direct": {
       "file": "png/sz_src_direct.png",
       "svg": "svg/sz_src_direct.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 4831,
-      "sha256": "b9e4dbf63680739ce19490f5ac1e27ec4ec713804ce6d5920f0dfb03b9d75d0e"
+      "bytes": 4816,
+      "sha256": "10e800cb1c0faf093e9c2d1cc52bea6700cf84c725f7b6fb42a91764be194a7a"
     },
     "sz_src_file": {
       "file": "png/sz_src_file.png",
       "svg": "svg/sz_src_file.svg",
       "category": "sources",
       "animated": false,
-      "bytes": 5186,
-      "sha256": "adf2b289a4d86063ca217cfd00699371385f32f8f5236be27a47dd10acd53e41"
+      "bytes": 5234,
+      "sha256": "1e037f0f181a740d47e86de1fd75b80d75810fe863c8563e6ae63ebe7a6fde1e"
     },
     "sz_live_dot": {
       "file": "png/sz_live_dot.png",
@@ -527,8 +527,8 @@
       "svg": "svg/sz_ok.svg",
       "category": "status",
       "animated": false,
-      "bytes": 6272,
-      "sha256": "1adfa299552ab473c0e3eee0bb0b42e88b3d7359b7f46fccd0d2fd5a982a1d2d"
+      "bytes": 6247,
+      "sha256": "37d8929db745cdc1c0e25675cd6623989dbd7d14d93dd02da6c535ecb4bfb261"
     },
     "sz_warn": {
       "file": "png/sz_warn.png",
@@ -543,8 +543,8 @@
       "svg": "svg/sz_error.svg",
       "category": "status",
       "animated": false,
-      "bytes": 5207,
-      "sha256": "5a38dcfa0c505d19dc1d5960cf01ede8a81b7a688ccaa9af9603658e3b44570f"
+      "bytes": 5106,
+      "sha256": "7c88e409a2165721c8854659dee2e87ed1b099e16b1081d47417cb92f23d6bdd"
     },
     "sz_info": {
       "file": "png/sz_info.png",
@@ -552,7 +552,7 @@
       "category": "status",
       "animated": false,
       "bytes": 4808,
-      "sha256": "debbdfafea7d7e94ea077dbc66a9bf681ad1ee921a62bd69758128f3dc3da502"
+      "sha256": "c0e9c04ff742187769d3e046447149cb0dc645f7865d212a00f7407c34327d65"
     },
     "sz_dot_sep": {
       "file": "png/sz_dot_sep.png",
@@ -575,24 +575,24 @@
       "svg": "svg/sz_pb_cf.svg",
       "category": "progress",
       "animated": false,
-      "bytes": 261,
-      "sha256": "97c5ecf5f70d3512156a9d815acc094a863dcefbd842e44378ffb56861ebb6d3"
+      "bytes": 262,
+      "sha256": "a6bdeb7731f15ae27700dab12f0c6dce96bfbc03b13e8647a962d41763fb6a94"
     },
     "sz_pb_rf": {
       "file": "png/sz_pb_rf.png",
       "svg": "svg/sz_pb_rf.svg",
       "category": "progress",
       "animated": false,
-      "bytes": 990,
-      "sha256": "fae966358b1a2a3c315c11a923c96ee8a2297251934a803b19dc8030b846bf49"
+      "bytes": 997,
+      "sha256": "56435e46b7c30fb28543be7883e529b6ea269c9b5a0458b4a31e9c284e24129c"
     },
     "sz_pb_hf": {
       "file": "png/sz_pb_hf.png",
       "svg": "svg/sz_pb_hf.svg",
       "category": "progress",
       "animated": false,
-      "bytes": 1087,
-      "sha256": "053a841dfa7639c51abc8fb85646deb60d0ddbfb2f85db968be38292e8e5b531"
+      "bytes": 970,
+      "sha256": "1788105f35e11f1781bde13c337d6a7c87934c24ca32ad3791c9da9506be7c5a"
     },
     "sz_pb_le": {
       "file": "png/sz_pb_le.png",
@@ -623,8 +623,8 @@
       "svg": "svg/sz_pb_head.svg",
       "category": "progress",
       "animated": false,
-      "bytes": 3860,
-      "sha256": "52d55e594366b40c4e2b4ef14e3dbe444b6f5690a78ccf0ab718bf8478f12c2f"
+      "bytes": 3766,
+      "sha256": "d0e49a48c479b902839e410ba236928109e7b3b913fab4829cbf5c4d0dfbe269"
     },
     "sz_pb_live_lf": {
       "file": "png/sz_pb_live_lf.png",
@@ -639,16 +639,16 @@
       "svg": "svg/sz_pb_live_cf.svg",
       "category": "progress",
       "animated": false,
-      "bytes": 261,
-      "sha256": "28995018ce451ee275927fa3a4250fb4e358b8bdc80abdc52d9a795f1489309b"
+      "bytes": 257,
+      "sha256": "8512cc43942ce0ca26653e7dbc0ea2e2bef282d60e0c2c670d82fff298db7de4"
     },
     "sz_pb_live_rf": {
       "file": "png/sz_pb_live_rf.png",
       "svg": "svg/sz_pb_live_rf.svg",
       "category": "progress",
       "animated": false,
-      "bytes": 1001,
-      "sha256": "1792f714b8e97f07ffafd02ad6d5f3ba23955368f2964627da2502e65d7ec28e"
+      "bytes": 977,
+      "sha256": "8af9599a28074beaf4946ab8c51bd9d5f1d331f06536183a2eabf718c478b04c"
     },
     "sz_eq_live": {
       "file": "png/sz_eq_live.gif",

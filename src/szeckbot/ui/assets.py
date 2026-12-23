@@ -168,6 +168,22 @@ def render_icon_png(name: str, *, color: tuple[int, int, int, int] = (242, 243, 
     else:
         raise ValueError(f"Unknown icon asset name: {name}")
 
+    import math
+
+    from PIL import Image
+
+    alpha = img.getchannel("A")
+    radius = 12 if name in {"sz_ic_play", "sz_play", "sz_ic_pause", "sz_pause"} else 18
+    dilated = Image.new("L", img.size, 0)
+    for step in range(16):
+        ang = (step / 16.0) * math.tau
+        dx = round(math.cos(ang) * radius)
+        dy = round(math.sin(ang) * radius)
+        shifted = alpha.transform(img.size, Image.Transform.AFFINE, (1, 0, -dx, 0, 1, -dy))
+        dilated.paste(shifted, (0, 0), shifted)
+    halo = Image.new("RGBA", img.size, (51, 65, 85, 240))
+    halo.putalpha(dilated.point(lambda p: int(p * (240 / 255.0))))
+    img = Image.alpha_composite(halo, img)
     return _export_png(img, _ICON_OUT_SIZE)
 
 

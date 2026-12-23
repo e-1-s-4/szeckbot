@@ -39,9 +39,42 @@ CYAN = (56, 189, 248, 255)  # #38BDF8
 GREEN = (34, 197, 94, 255)  # #22C55E
 AMBER = (245, 158, 11, 255)  # #F59E0B
 ROSE = (244, 63, 94, 255)  # #F43F5E
-LIGHT = (241, 245, 249, 255)  # #F1F5F9
+LIGHT = (248, 250, 252, 255)  # #F8FAFC
+OUTLINE_SLATE = (51, 65, 85, 240)  # #334155 — crisp on Light, seamless on Dark
 MUTED = (100, 116, 139, 255)  # #64748B
 TRACK_EMPTY = (71, 85, 105, 255)  # #475569
+
+# Icons that typically render on Discord ButtonStyle.secondary / neutral surfaces
+# and need crisp dual-theme contrast across Light, Dark, Ash, and Onyx themes.
+_DUAL_THEME_OUTLINE_ICONS: frozenset[str] = frozenset(
+    {
+        "sz_shuffle",
+        "sz_prev",
+        "sz_next",
+        "sz_more",
+        "sz_rewind_10",
+        "sz_forward_10",
+        "sz_vol_mute",
+        "sz_vol_low",
+        "sz_vol_mid",
+        "sz_vol_high",
+        "sz_vol_down",
+        "sz_vol_up",
+        "sz_queue",
+        "sz_lyrics",
+        "sz_heart_empty",
+        "sz_history",
+        "sz_search",
+        "sz_settings",
+        "sz_first_page",
+        "sz_prev_page",
+        "sz_next_page",
+        "sz_last_page",
+        "sz_close",
+        "sz_play",
+        "sz_pause",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +105,37 @@ def _new_canvas() -> tuple[Image.Image, ImageDraw.ImageDraw]:
 
 def _downscale(img: Image.Image) -> Image.Image:
     return img.resize((OUT_SIZE, OUT_SIZE), Image.Resampling.LANCZOS)
+
+
+def _apply_dual_theme_outline(
+    img: Image.Image,
+    *,
+    outline_color: tuple[int, int, int, int] = OUTLINE_SLATE,
+    radius: int = 18,
+) -> Image.Image:
+    """Add a crisp rounded slate edge around light glyphs so they read cleanly on Light AND Dark Discord themes."""
+    alpha = img.getchannel("A")
+    dilated = Image.new("L", img.size, 0)
+    # 16-direction circular stamp produces a smooth rounded stroke ~100x faster than MaxFilter(37).
+    for step in range(16):
+        ang = (step / 16.0) * math.tau
+        dx = round(math.cos(ang) * radius)
+        dy = round(math.sin(ang) * radius)
+        shifted = alpha.transform(img.size, Image.Transform.AFFINE, (1, 0, -dx, 0, 1, -dy))
+        dilated.paste(shifted, (0, 0), shifted)
+    # Also fill an inner ring so thin strokes never leave pinholes at high radius.
+    if radius >= 14:
+        inner_r = radius // 2
+        for step in range(8):
+            ang = (step / 8.0) * math.tau
+            dx = round(math.cos(ang) * inner_r)
+            dy = round(math.sin(ang) * inner_r)
+            shifted = alpha.transform(img.size, Image.Transform.AFFINE, (1, 0, -dx, 0, 1, -dy))
+            dilated.paste(shifted, (0, 0), shifted)
+    halo = Image.new("RGBA", img.size, outline_color)
+    scale = outline_color[3] / 255.0
+    halo.putalpha(dilated.point(lambda p: int(p * scale)))
+    return Image.alpha_composite(halo, img)
 
 
 def _draw_arrow_head(
@@ -118,8 +182,8 @@ def _render_icon(spec: EmojiSpec) -> Image.Image:
         rad = (bottom - top) // 2
         is_live = "live" in name
         fill_l = ROSE if is_live else INDIGO
-        fill_r = (251, 113, 133, 255) if is_live else VIOLET
-        mid_c = (248, 88, 113, 255) if is_live else (130, 118, 245, 255)
+        fill_r = ROSE if is_live else INDIGO
+        mid_c = ROSE if is_live else INDIGO
 
         if name in {"sz_pb_lf", "sz_pb_live_lf"}:
             d.rounded_rectangle((0, top, s + rad, bottom), radius=rad, fill=fill_l)
@@ -481,7 +545,7 @@ def _render_icon(spec: EmojiSpec) -> Image.Image:
                         (s * cx, s * cy + r),
                         (s * cx - r, s * cy),
                     ],
-                    fill=(15, 23, 42, 255),
+                    fill=LIGHT,
                 )
         else:
             _draw_center_badge_text(
@@ -519,6 +583,11 @@ def _render_icon(spec: EmojiSpec) -> Image.Image:
         d.line([(s * 0.50, s * 0.46), (s * 0.50, s * 0.72)], fill=LIGHT, width=sw)
     elif name == "sz_dot_sep":
         d.ellipse((s * 0.40, s * 0.40, s * 0.60, s * 0.60), fill=MUTED)
+    if name in _DUAL_THEME_OUTLINE_ICONS:
+        # Slimmer subtle rim for sz_play/sz_pause (which sit on blurple primary buttons),
+        # bold crisp rim for secondary-button icons (shuffle/prev/next/more/nav/vol).
+        radius = 12 if name in {"sz_play", "sz_pause"} else 18
+        img = _apply_dual_theme_outline(img, radius=radius)
     return _downscale(img)
 
 
@@ -903,8 +972,8 @@ EMOJI_SPECS: tuple[EmojiSpec, ...] = (
     EmojiSpec(
         "sz_src_tidal",
         "sources",
-        (226, 232, 240, 255),
-        '<rect x="2" y="2" width="20" height="20" rx="5" fill="#e2e8f0"/>',
+        (30, 41, 59, 255),
+        '<rect x="2" y="2" width="20" height="20" rx="5" fill="#1e293b"/>',
     ),
     EmojiSpec(
         "sz_src_bandcamp",
@@ -1033,18 +1102,17 @@ EMOJI_SPECS: tuple[EmojiSpec, ...] = (
 
 
 def _render_preview_sheet(rendered: list[tuple[EmojiSpec, Image.Image]]) -> None:
-    cols = 10
-    cell_w, cell_h = 112, 100
+    cols = 8
+    cell_w, cell_h = 132, 92
     rows = math.ceil(len(rendered) / cols)
     pad = 24
     header_h = 68
     panel_w = cols * cell_w + pad * 2
     sheet_h = header_h + rows * cell_h + pad * 2
 
-    # Dark/Light split preview for instant contrast verification
-    sheet = Image.new("RGBA", (panel_w, sheet_h), (15, 20, 30, 255))
+    # Every icon is rendered side-by-side on Dark (#2B2D31) AND Light (#F2F3F5) button chips
+    sheet = Image.new("RGBA", (panel_w, sheet_h), (24, 26, 32, 255))
     d = ImageDraw.Draw(sheet)
-    d.rectangle((panel_w // 2, header_h, panel_w, sheet_h), fill=(241, 245, 249, 255))
 
     try:
         title_font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
@@ -1055,7 +1123,7 @@ def _render_preview_sheet(rendered: list[tuple[EmojiSpec, Image.Image]]) -> None
 
     d.text(
         (pad, 20),
-        f"Szeckbot Application Emoji Pack  ({len(rendered)} icons  ·  Dark | Light)",
+        f"Szeckbot Application Emoji Pack  ({len(rendered)} icons  ·  Dark | Light button swatches)",
         fill=LIGHT,
         font=title_font,
     )
@@ -1064,16 +1132,26 @@ def _render_preview_sheet(rendered: list[tuple[EmojiSpec, Image.Image]]) -> None
         r, c = divmod(idx, cols)
         x = pad + c * cell_w
         y = header_h + pad + r * cell_h
-        is_light_side = (x + cell_w // 2) >= (panel_w // 2)
-        thumb = icon.resize((44, 44), Image.Resampling.LANCZOS)
-        sheet.alpha_composite(thumb, (x + (cell_w - 44) // 2, y + 12))
+        thumb = icon.resize((34, 34), Image.Resampling.LANCZOS)
+        # Dark secondary button chip
+        d.rounded_rectangle((x + 8, y + 6, x + 58, y + 52), radius=10, fill=(43, 45, 49, 255))
+        sheet.alpha_composite(thumb, (x + 16, y + 12))
+        # Light secondary button chip
+        d.rounded_rectangle(
+            (x + 66, y + 6, x + 116, y + 52),
+            radius=10,
+            fill=(242, 243, 245, 255),
+            outline=(210, 213, 219, 255),
+            width=1,
+        )
+        sheet.alpha_composite(thumb, (x + 74, y + 12))
         lbl = spec.name.removeprefix("sz_")
         if spec.animated:
             lbl += "*"
         d.text(
-            (x + 8, y + 66),
-            lbl[:14],
-            fill=(30, 41, 59, 255) if is_light_side else (203, 213, 225, 255),
+            (x + 8, y + 60),
+            lbl[:16],
+            fill=(203, 213, 225, 255),
             font=label_font,
         )
 
