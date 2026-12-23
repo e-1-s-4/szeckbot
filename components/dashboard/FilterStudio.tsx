@@ -52,7 +52,18 @@ const PRESET_DSP_NOTES: Record<string, string> = {
   treble: "+7 dB @ 8 kHz & +5 dB @ 12 kHz crisp air boost.",
   soft: "4.5 kHz warm low-pass roll-off with +2 dB @ 300 Hz body.",
   slowed_reverb: "0.85x tempo/pitch + warm studio hall tail.",
+  loudnorm: "EBU R128 loudness normalization (I=-16 LUFS, TP=-1.5 dBTP).",
+  vocal_boost: "-2 dB @ 300 Hz mud cut + +4.5 dB @ 2.8 kHz vocal presence.",
+  compressor: "Dynamic compressor (-18 dB threshold, 3:1 ratio, +2 dB makeup).",
+  wide: "1.75x extrastereo soundstage widening.",
+  mono: "Equal-gain stereo-to-mono downmix (0.5*L + 0.5*R).",
+  echo: "Concert-hall stereo echo (260 ms delay, 0.35 decay).",
   lofi: "0.96x warm vinyl pitch, 140 Hz–3.6 kHz analog tape bandpass.",
+  electronic: "10-band club V-curve EQ + dynamic compressor.",
+  pop: "10-band modern pop presence EQ curve.",
+  rock: "10-band punchy guitar and drum EQ curve.",
+  jazz: "10-band warm acoustic midrange EQ curve.",
+  classical: "10-band balanced orchestral clarity EQ curve.",
 };
 
 function profileToFilterConfig(profile: FilterProfilePayload): FilterConfig {

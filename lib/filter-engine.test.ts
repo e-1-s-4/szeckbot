@@ -36,6 +36,7 @@ test("10-band EQ generates equalizer stages and /filter eq command", () => {
   const graph = buildPreviewFiltergraph(eqConfig);
   assert.match(graph, /equalizer=f=31:width_type=h:width=24:g=6\.0/);
   assert.match(graph, /equalizer=f=16000:width_type=h:width=11200:g=-4\.0/);
+  assert.match(graph, /alimiter=limit=0\.95:attack=5:release=50/);
   assert.equal(buildDiscordFilterCommand(eqConfig), "/filter eq b31:6 b16k:-4");
 });
 
@@ -72,9 +73,13 @@ test("bassboost preset does not double-boost via eqBands and emits preset comman
   const graph = buildPreviewFiltergraph(bb);
   assert.equal(
     graph,
-    "equalizer=f=60:width_type=h:width=50:g=9,equalizer=f=120:width_type=h:width=80:g=5",
+    "equalizer=f=60:width_type=h:width=50:g=9,equalizer=f=120:width_type=h:width=80:g=5,alimiter=limit=0.95:attack=5:release=50",
   );
   assert.equal(buildDiscordFilterCommand(bb), "/filter preset name:bassboost");
+  const bbWithLoudnorm = { ...bb, loudnorm: true };
+  assert.doesNotMatch(buildPreviewFiltergraph(bbWithLoudnorm), /alimiter=/);
+  const bbWithCompressor = { ...bb, compressor: true };
+  assert.doesNotMatch(buildPreviewFiltergraph(bbWithCompressor), /alimiter=/);
 });
 
 test("electronic preset preserves compressor and emits /filter preset name:electronic", () => {

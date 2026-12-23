@@ -625,8 +625,21 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
   if (cfg.compressor) {
     filters.push("acompressor=threshold=-18dB:ratio=3:attack=10:release=120:makeup=2");
   }
-  if (cfg.loudnorm) {
+  if (cfg.loudnorm || cfg.key === "loudnorm") {
     filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
+  } else if (!cfg.compressor) {
+    const maxEq = cfg.eqBands.reduce((acc, v) => Math.max(acc, clamp(v, -12.0, 12.0, 0.0)), 0);
+    const hasHeavyBoost =
+      cfg.key === "bassboost" ||
+      cfg.key === "bassboost_high" ||
+      cfg.key === "party" ||
+      cfg.key === "treble" ||
+      bass >= 5.0 ||
+      treble >= 5.0 ||
+      maxEq >= 5.0;
+    if (hasHeavyBoost) {
+      filters.push("alimiter=limit=0.95:attack=5:release=50");
+    }
   }
 
   return filters.length > 0 ? filters.join(",") : "(clean passthrough — no -af filtergraph)";

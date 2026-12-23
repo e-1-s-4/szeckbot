@@ -2480,7 +2480,7 @@ export function ActivityApp() {
                         <input
                           type="range"
                           min={0.5}
-                          max={1.5}
+                          max={2.0}
                           step={0.05}
                           value={dspDraft.pitch}
                           onChange={(e) =>

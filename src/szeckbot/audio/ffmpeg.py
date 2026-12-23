@@ -6,6 +6,7 @@ import atexit
 import contextlib
 import ctypes
 import logging
+import math
 import queue
 import re
 import shutil
@@ -245,6 +246,7 @@ def build_ffmpeg_options(
 
     if stream_url.startswith(("http://", "https://")):
         before_parts.append(
+            "-protocol_whitelist http,https,tcp,tls,crypto "
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
             "-reconnect_on_network_error 1 -reconnect_on_http_error 408,429,500,502,503,504 "
             "-rw_timeout 5000000 "
@@ -262,7 +264,7 @@ def build_ffmpeg_options(
             header_blob = "\r\n".join(safe_pairs) + "\r\n"
             before_parts.append(f'-headers "{header_blob}"')
 
-    if start_seconds > 0.1:
+    if math.isfinite(start_seconds) and start_seconds > 0.1:
         before_parts.append(f"-ss {start_seconds:.3f}")
 
     option_parts: list[str] = ["-vn", "-sn", "-dn"]

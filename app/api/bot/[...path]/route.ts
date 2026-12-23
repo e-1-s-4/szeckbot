@@ -57,6 +57,7 @@ async function proxyRequest(
     "x-csrf-token",
     "content-type",
     "accept",
+    "range",
     "x-forwarded-for",
   ]) {
     const val = req.headers.get(key);
@@ -110,6 +111,9 @@ async function proxyRequest(
   const responseHeaders = new Headers();
   for (const key of [
     "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
     "cache-control",
     "location",
     "retry-after",

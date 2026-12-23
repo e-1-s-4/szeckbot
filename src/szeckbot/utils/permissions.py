@@ -14,6 +14,16 @@ if TYPE_CHECKING:
     from szeckbot.audio.player import GuildPlayer
 
 
+def _is_connected_voice_client(vc: Any) -> bool:
+    """Return True for connected discord.VoiceClient or VoiceProtocol (e.g. LavalinkVoiceClient)."""
+    if vc is None:
+        return False
+    is_conn = getattr(vc, "is_connected", None)
+    if callable(is_conn):
+        return bool(is_conn())
+    return isinstance(vc, discord.VoiceClient)
+
+
 def is_dj_or_admin(member: discord.Member, settings: GuildSettings) -> bool:
     perms = member.guild_permissions
     if perms.administrator or perms.manage_guild:
@@ -92,7 +102,7 @@ def can_control_track(
     vc = player.get_voice_client()
     if vc is None:
         raw_vc = member.guild.voice_client
-        vc = raw_vc if isinstance(raw_vc, discord.VoiceClient) else None
+        vc = raw_vc if _is_connected_voice_client(raw_vc) else None
     if vc is not None and getattr(vc, "channel", None) is not None:
         chan = vc.channel
         if chan is not None:
@@ -150,21 +160,16 @@ async def ensure_same_voice(
             return None
 
     bot_vc = interaction.guild.voice_client
-    if require_bot_connected and (
-        not isinstance(bot_vc, discord.VoiceClient) or not bot_vc.is_connected()
-    ):
+    bot_vc_connected = _is_connected_voice_client(bot_vc)
+    if require_bot_connected and not bot_vc_connected:
         await _send_ephemeral_error(interaction, "Szeckbot is not connected to a voice channel.")
         return None
 
-    if (
-        isinstance(bot_vc, discord.VoiceClient)
-        and bot_vc.is_connected()
-        and bot_vc.channel is not None
-        and bot_vc.channel != user_voice.channel
-    ):
+    bot_vc_channel = getattr(bot_vc, "channel", None) if bot_vc is not None else None
+    if bot_vc_connected and bot_vc_channel is not None and bot_vc_channel != user_voice.channel:
         await _send_ephemeral_error(
             interaction,
-            f"Join {bot_vc.channel.mention} to control Szeckbot's active session.",
+            f"Join {bot_vc_channel.mention} to control Szeckbot's active session.",
         )
         return None
 

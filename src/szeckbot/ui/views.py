@@ -1200,6 +1200,7 @@ class HelpView(discord.ui.View):
             "`/join` / `/grab` / `/skipto <position>` — Summon bot, save track privately, or jump to queue slot\n"
             "`/volume <0-200>` — Adjust playback volume\n"
             "`/loop <off|track|queue>` — Configure loop mode\n"
+            "`/autoplay` — Toggle skip-aware Autoplay radio\n"
             "`/nowplaying` / `/session` — Active Now-Playing panel & live session summary\n"
             "`/stop` / `/leave` — Stop playback or disconnect from voice\n"
             "`Message → Apps → Add to Queue` — Right-click context menu for links or song names",
@@ -1231,10 +1232,12 @@ class HelpView(discord.ui.View):
         ),
         "audio": (
             "Search, Lyrics, EQ & Filters",
-            "`/search <query> [source]` — Multi-select search (YouTube, SoundCloud, Bandcamp)\n"
+            "`/search <query> [source]` — Multi-select search (YouTube, SoundCloud, Bandcamp, Radio)\n"
             "`/lyrics [query] [offset]` — Plain paginated & Live Synced Lyrics with sync controls\n"
-            "`/filter preset <name>` — Bass Boost, Heavy Bass, Vocal Boost, Nightcore, Vaporwave, Daycore, "
-            "Chipmunk, 8D, Tremolo, Vibrato, Party, Wide, Lo-Fi, Electronic, Karaoke, Soft, Slowed+Reverb, Loudnorm\n"
+            "`/filter preset <name>` — All 27 presets: Off, Bass Boost, Heavy Bass, Nightcore, Vaporwave, "
+            "Daycore, Chipmunk, 8D, Tremolo, Vibrato, Party, Karaoke, Treble, Soft, Slowed+Reverb, Loudnorm, "
+            "Vocal Boost, Compressor, Wide, Mono, Echo, Lo-Fi, Electronic, Pop, Rock, Jazz, Classical "
+            "(25 quick-select in panel dropdown; `compressor` & `mono` via `/filter preset`)\n"
             "`/filter eq` — 10-band graphic equalizer (`31Hz` to `16kHz`)\n"
             "`/filter custom` — Custom speed, pitch, bass, treble, vocal, compression & width\n"
             "`/filter save|load|list|delete` — Saved personal filter presets\n"
@@ -1243,7 +1246,7 @@ class HelpView(discord.ui.View):
         "admin": (
             "Server Settings, Orchestra & Utility",
             "`/settings view` — Inspect current guild settings\n"
-            "`/settings dj_role|request_channel|default_volume|max_queue_size` — "
+            "`/settings dj_role|request-channel|default_volume|max_queue_size` — "
             "Configure server limits & roles\n"
             "`/settings autoplay_default|autoplay_mode|crossfade|user_queue_limit|dj_only_queue` — "
             "Configure queue policies & transitions\n"
@@ -1251,7 +1254,7 @@ class HelpView(discord.ui.View):
             "Fine-tune automation\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
-            "`/lavalink status|nodes` — Lavalink v4.2+ node pool health, latency, CPU/RAM & plugins\n"
+            "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy` / `/stats bot|server|me` — Privacy opt-out, playtime & server stats\n"
             "`/ping` / `/about` / `/diagnostics` — Latency, info & operational health metrics",
