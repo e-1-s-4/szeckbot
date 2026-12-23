@@ -313,3 +313,85 @@ def test_python_i18n_complete_5_locale_parity() -> None:
         assert set(MESSAGES[loc].keys()) == en_keys, f"Parity mismatch for locale {loc}"
     assert translate("queue_shuffled", locale="es", count=4) == "Se mezclaron **4** pistas."
     assert translate("volume_updated", locale="de", volume=75) == "Lautstärke auf **75%** gesetzt."
+
+
+async def test_ensure_ui_application_emojis_updates_changed_hashes_automatically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import szeckbot.ui.assets as assets_mod
+
+    monkeypatch.setattr(assets_mod.asyncio, "sleep", AsyncMock())
+    assets_state = {
+        "sz_src_youtube": b"yt-v1",
+        "sz_shuffle": b"shuffle-v1",
+        "sz_play": b"play-v1",
+    }
+    monkeypatch.setattr(assets_mod, "build_asset_payloads", lambda: dict(assets_state))
+
+    deleted: list[tuple[str, int]] = []
+    created: list[tuple[str, bytes]] = []
+    next_id = 500
+
+    class _DeletableEmoji:
+        def __init__(self, name: str, eid: int) -> None:
+            self.name = name
+            self.eid = eid
+
+        def __str__(self) -> str:
+            return f"<:{self.name}:{self.eid}>"
+
+        async def delete(self) -> None:
+            deleted.append((self.name, self.eid))
+
+    emojis_on_discord = [
+        _DeletableEmoji("sz_shuffle", 101),
+        _DeletableEmoji("sz_play", 102),
+        _DeletableEmoji("sz_src_youtube", 103),
+    ]
+
+    class _Bot:
+        application_id = 999001
+        config = SimpleNamespace(db_path=tmp_path / "szeckbot.db")
+
+        async def fetch_application_emojis(self) -> list[_DeletableEmoji]:
+            return list(emojis_on_discord)
+
+        async def create_application_emoji(self, *, name: str, image: bytes) -> _DeletableEmoji:
+            nonlocal next_id
+            next_id += 1
+            created.append((name, image))
+            new_e = _DeletableEmoji(name, next_id)
+            emojis_on_discord[:] = [e for e in emojis_on_discord if e.name != name]
+            emojis_on_discord.append(new_e)
+            return new_e
+
+    reset_ui_emojis()
+    try:
+        bot = _Bot()
+        # First startup with no hash state replaces all existing emojis, primary buttons first.
+        reg1 = await ensure_ui_application_emojis(bot)
+        assert [name for name, _ in deleted] == ["sz_shuffle", "sz_play", "sz_src_youtube"]
+        assert [name for name, _ in created] == ["sz_shuffle", "sz_play", "sz_src_youtube"]
+        assert "501" in reg1.shuffle
+        assert (tmp_path / ".emoji_synced_hashes.json").is_file()
+
+        first_shuffle = reg1.shuffle
+        first_play = reg1.play
+
+        # Second startup with matching hashes performs zero deletes/creates.
+        deleted.clear()
+        created.clear()
+        reg2 = await ensure_ui_application_emojis(bot)
+        assert deleted == []
+        assert created == []
+        assert reg2.shuffle == first_shuffle
+
+        # Updating a single asset replaces ONLY that emoji.
+        assets_state["sz_shuffle"] = b"shuffle-v2-outlined"
+        reg3 = await ensure_ui_application_emojis(bot)
+        assert [name for name, _ in deleted] == ["sz_shuffle"]
+        assert created == [("sz_shuffle", b"shuffle-v2-outlined")]
+        assert reg3.shuffle != first_shuffle
+        assert reg3.play == first_play
+    finally:
+        reset_ui_emojis()

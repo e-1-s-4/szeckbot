@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -364,10 +366,68 @@ def _populate_registry(registry: UiEmojiRegistry, by_name: dict[str, Any]) -> No
     registry._loaded = True
 
 
+_PRIORITY_EMOJI_ORDER: tuple[str, ...] = (
+    "sz_shuffle",
+    "sz_prev",
+    "sz_play",
+    "sz_pause",
+    "sz_next",
+    "sz_more",
+)
+
+
+def _emoji_hash_state_path(bot: Any) -> Path | None:
+    cfg = getattr(bot, "config", None)
+    db_path = getattr(cfg, "db_path", None)
+    if db_path is None or not str(db_path).strip():
+        return None
+    return Path(db_path).parent / ".emoji_synced_hashes.json"
+
+
+def _load_hash_state(
+    state_path: Path | None, app_key: str
+) -> tuple[dict[str, Any], dict[str, str]]:
+    if state_path is None or not state_path.is_file():
+        return {}, {}
+    try:
+        raw = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}, {}
+        app_map = raw.get(app_key)
+        if isinstance(app_map, dict):
+            return raw, {str(k): str(v) for k, v in app_map.items()}
+        return raw, {}
+    except Exception as exc:
+        logger.debug("Could not read emoji hash state %s: %s", state_path, exc)
+        return {}, {}
+
+
+def _save_hash_state(
+    state_path: Path, full_state: dict[str, Any], app_key: str, app_hashes: dict[str, str]
+) -> None:
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        full_state[app_key] = app_hashes
+        tmp_path = state_path.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps(full_state, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        tmp_path.replace(state_path)
+    except Exception as exc:
+        logger.debug("Could not save emoji hash state %s: %s", state_path, exc)
+
+
+def _ordered_emoji_names(desired: dict[str, bytes]) -> list[str]:
+    priority = [name for name in _PRIORITY_EMOJI_ORDER if name in desired]
+    rest = [name for name in desired if name not in _PRIORITY_EMOJI_ORDER]
+    return priority + rest
+
+
 async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
-    """Sync Szeckbot Application Emojis idempotently, isolated per bot application_id."""
+    """Sync Szeckbot Application Emojis idempotently, updating changed assets by SHA-256."""
     raw_app_id = getattr(bot, "application_id", None)
     app_id = int(raw_app_id) if isinstance(raw_app_id, int) and raw_app_id > 0 else None
+    app_key = str(app_id) if app_id is not None else "global"
     registry = (
         _REGISTRIES_BY_APP_ID.setdefault(app_id, UiEmojiRegistry())
         if app_id is not None
@@ -386,18 +446,73 @@ async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
         logger.debug("Could not fetch application emojis: %s", exc)
         return registry
 
+    # Populate immediately so active cards keep working while changed emojis sync.
+    if by_name:
+        _populate_registry(registry, by_name)
+        if app_id is not None:
+            _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
+
+    state_path = _emoji_hash_state_path(bot)
+    full_state, saved_hashes = _load_hash_state(state_path, app_key)
     desired = build_asset_payloads()
-    for name, img_bytes in desired.items():
-        if name in by_name:
-            continue
-        try:
-            created = await create_fn(name=name, image=img_bytes)
-            by_name[name] = created
-            logger.info("Created Application Emoji %s", name)
-        except Exception as exc:
-            logger.debug("Could not create application emoji %s: %s", name, exc)
+    created_count = 0
+    updated_count = 0
+    unchanged_count = 0
+    state_dirty = False
+
+    try:
+        for name in _ordered_emoji_names(desired):
+            img_bytes = desired[name]
+            digest = hashlib.sha256(img_bytes).hexdigest()
+            existing = by_name.get(name)
+            if existing is not None:
+                if saved_hashes.get(name) == digest:
+                    unchanged_count += 1
+                    continue
+                delete_fn = getattr(existing, "delete", None)
+                if not callable(delete_fn):
+                    unchanged_count += 1
+                    continue
+                try:
+                    await delete_fn()
+                    created = await create_fn(name=name, image=img_bytes)
+                    by_name[name] = created
+                    saved_hashes[name] = digest
+                    state_dirty = True
+                    updated_count += 1
+                    if updated_count <= 6 or updated_count % 20 == 0:
+                        _populate_registry(registry, by_name)
+                        if app_id is not None:
+                            _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
+                    if state_path is not None:
+                        await asyncio.sleep(0.25)
+                except Exception as exc:
+                    logger.debug("Could not update application emoji %s: %s", name, exc)
+                continue
+            try:
+                created = await create_fn(name=name, image=img_bytes)
+                by_name[name] = created
+                saved_hashes[name] = digest
+                state_dirty = True
+                created_count += 1
+                logger.info("Created Application Emoji %s", name)
+                if state_path is not None:
+                    await asyncio.sleep(0.25)
+            except Exception as exc:
+                logger.debug("Could not create application emoji %s: %s", name, exc)
+    finally:
+        if state_path is not None and state_dirty:
+            _save_hash_state(state_path, full_state, app_key, saved_hashes)
 
     _populate_registry(registry, by_name)
     if app_id is not None:
         _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
+
+    if created_count or updated_count:
+        logger.info(
+            "Synced Application Emojis: created=%d updated=%d unchanged=%d",
+            created_count,
+            updated_count,
+            unchanged_count,
+        )
     return registry
