@@ -670,7 +670,12 @@ class YtDlpProvider:
                     classified = _classify_ytdlp_error(exc)
                     if isinstance(
                         classified,
-                        (CircuitOpenError, ProviderRateLimitError, AgeRestrictedError, BotCheckError),
+                        (
+                            CircuitOpenError,
+                            ProviderRateLimitError,
+                            AgeRestrictedError,
+                            BotCheckError,
+                        ),
                     ):
                         raise classified from exc
                     continue

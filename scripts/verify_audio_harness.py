@@ -66,8 +66,12 @@ def _generate_stereo_wav(duration_s: float = TONE_DURATION_S) -> bytes:
         frames = bytearray()
         for n in range(num_frames):
             t = n / SAMPLE_RATE
-            left = 0.25 * math.sin(2 * math.pi * 440.0 * t) + 0.12 * math.sin(2 * math.pi * 554.37 * t)
-            right = 0.25 * math.sin(2 * math.pi * 440.0 * t) + 0.12 * math.sin(2 * math.pi * 659.25 * t)
+            left = 0.25 * math.sin(2 * math.pi * 440.0 * t) + 0.12 * math.sin(
+                2 * math.pi * 554.37 * t
+            )
+            right = 0.25 * math.sin(2 * math.pi * 440.0 * t) + 0.12 * math.sin(
+                2 * math.pi * 659.25 * t
+            )
             frames += struct.pack("<hh", int(left * 32767), int(right * 32767))
         wf.writeframes(bytes(frames))
     return buf.getvalue()
@@ -85,7 +89,9 @@ def _pcm_peak_rms_clipped(pcm: bytes) -> tuple[int, float, int]:
     return peak, rms, clipped
 
 
-def _make_fault_handler(wav_bytes: bytes, secret_file: Path) -> type[http.server.BaseHTTPRequestHandler]:
+def _make_fault_handler(
+    wav_bytes: bytes, secret_file: Path
+) -> type[http.server.BaseHTTPRequestHandler]:
     class FaultHandler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return None
@@ -267,7 +273,9 @@ def main() -> int:
             # 1. Protocol whitelist check in source code
             if not _check_ffmpeg_source_has_whitelist():
                 failures.append("ffmpeg.py missing -protocol_whitelist http,https,tcp,tls,crypto")
-            print(f"[PASS] ffmpeg.py protocol_whitelist present: {_check_ffmpeg_source_has_whitelist()}")
+            print(
+                f"[PASS] ffmpeg.py protocol_whitelist present: {_check_ffmpeg_source_has_whitelist()}"
+            )
 
             # 2. All 27 presets produce valid non-silent PCM via real FFmpeg
             resample_spec = "aresample=48000:async=1:first_pts=0"
@@ -336,7 +344,9 @@ def main() -> int:
                 rc, pcm, _err, ms = _run_ffmpeg_pcm(
                     ffmpeg_bin,
                     f"{base_url}/error/{code}",
-                    before_args=shlex.split("-protocol_whitelist http,https,tcp,tls,crypto -rw_timeout 2000000"),
+                    before_args=shlex.split(
+                        "-protocol_whitelist http,https,tcp,tls,crypto -rw_timeout 2000000"
+                    ),
                     timeout=5.0,
                 )
                 if rc != 0 and len(pcm) == 0:
@@ -348,11 +358,15 @@ def main() -> int:
             rc, pcm, _err, ms = _run_ffmpeg_pcm(
                 ffmpeg_bin,
                 f"{base_url}/truncated.wav",
-                before_args=shlex.split("-protocol_whitelist http,https,tcp,tls,crypto -rw_timeout 2000000"),
+                before_args=shlex.split(
+                    "-protocol_whitelist http,https,tcp,tls,crypto -rw_timeout 2000000"
+                ),
                 timeout=6.0,
             )
             if len(pcm) > 0:
-                print(f"[PASS] Truncated stream decoded {len(pcm) // FRAME_BYTES} frames cleanly ({ms:.0f}ms, rc={rc})")
+                print(
+                    f"[PASS] Truncated stream decoded {len(pcm) // FRAME_BYTES} frames cleanly ({ms:.0f}ms, rc={rc})"
+                )
             else:
                 failures.append("Truncated stream returned 0 bytes")
 
@@ -360,10 +374,14 @@ def main() -> int:
             rc, pcm, _err, ms = _run_ffmpeg_pcm(
                 ffmpeg_bin,
                 f"{base_url}/stall.wav",
-                before_args=shlex.split("-protocol_whitelist http,https,tcp,tls,crypto -rw_timeout 1000000"),
+                before_args=shlex.split(
+                    "-protocol_whitelist http,https,tcp,tls,crypto -rw_timeout 1000000"
+                ),
                 timeout=5.0,
             )
-            print(f"[PASS] Stalled stream bounded by -rw_timeout ({ms:.0f}ms, rc={rc}, bytes={len(pcm)})")
+            print(
+                f"[PASS] Stalled stream bounded by -rw_timeout ({ms:.0f}ms, rc={rc}, bytes={len(pcm)})"
+            )
 
             # 8. Repeated start/stop cycles leave zero orphan FFmpeg processes
             cycle_count = 15
@@ -371,7 +389,9 @@ def main() -> int:
             for _ in range(cycle_count):
                 _measure_first_frame_ms(ffmpeg_bin, f"{base_url}/tone.wav")
             total_ms = (time.perf_counter() - t0) * 1000.0
-            print(f"[PASS] {cycle_count} rapid start/stop cycles completed in {total_ms:.0f}ms (avg {total_ms/cycle_count:.1f}ms/cycle)")
+            print(
+                f"[PASS] {cycle_count} rapid start/stop cycles completed in {total_ms:.0f}ms (avg {total_ms / cycle_count:.1f}ms/cycle)"
+            )
 
             # Check for zombie/running ffmpeg children
             ps_bin = shutil.which("ps")

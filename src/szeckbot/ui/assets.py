@@ -67,7 +67,9 @@ def _export_png(img: Any, out_size: int = _ICON_OUT_SIZE) -> bytes:
     return buf.getvalue()
 
 
-def _draw_arrow_head(draw: Any, tip: tuple[float, float], size: float, color: tuple[int, int, int, int]) -> None:
+def _draw_arrow_head(
+    draw: Any, tip: tuple[float, float], size: float, color: tuple[int, int, int, int]
+) -> None:
     tx, ty = tip
     draw.polygon(
         [(tx, ty), (tx - size, ty - size * 0.85), (tx - size, ty + size * 0.85)],
@@ -106,8 +108,18 @@ def render_icon_png(name: str, *, color: tuple[int, int, int, int] = (242, 243, 
             draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=color)
     elif name == "sz_ic_shuffle":
         # Two smooth crossing paths with arrowheads
-        p1 = [(s * 0.14, s * 0.32), (s * 0.36, s * 0.32), (s * 0.62, s * 0.68), (s * 0.78, s * 0.68)]
-        p2 = [(s * 0.14, s * 0.68), (s * 0.36, s * 0.68), (s * 0.62, s * 0.32), (s * 0.78, s * 0.32)]
+        p1 = [
+            (s * 0.14, s * 0.32),
+            (s * 0.36, s * 0.32),
+            (s * 0.62, s * 0.68),
+            (s * 0.78, s * 0.68),
+        ]
+        p2 = [
+            (s * 0.14, s * 0.68),
+            (s * 0.36, s * 0.68),
+            (s * 0.62, s * 0.32),
+            (s * 0.78, s * 0.32),
+        ]
         draw.line(p1, fill=color, width=stroke, joint="curve")
         draw.line(p2, fill=color, width=stroke, joint="curve")
         _draw_arrow_head(draw, (s * 0.88, s * 0.32), s * 0.11, color)
@@ -151,7 +163,9 @@ def render_progress_segment_png(
     elif name == "sz_pb_rf":
         draw.rounded_rectangle((-radius, top, _BAR_SRC_W, bottom), radius=radius, fill=fill_right)
     elif name == "sz_pb_le":
-        draw.rounded_rectangle((0, top, _BAR_SRC_W + radius, bottom), radius=radius, fill=empty_color)
+        draw.rounded_rectangle(
+            (0, top, _BAR_SRC_W + radius, bottom), radius=radius, fill=empty_color
+        )
     elif name == "sz_pb_ce":
         draw.rectangle((0, top, _BAR_SRC_W, bottom), fill=empty_color)
     elif name == "sz_pb_re":
@@ -159,7 +173,9 @@ def render_progress_segment_png(
     elif name == "sz_pb_hf":
         # Half-filled transition segment for smooth sub-slot progress precision
         draw.rectangle((0, top, _BAR_SRC_W, bottom), fill=empty_color)
-        draw.rounded_rectangle((-radius, top, int(_BAR_SRC_W * 0.65), bottom), radius=radius, fill=fill_right)
+        draw.rounded_rectangle(
+            (-radius, top, int(_BAR_SRC_W * 0.65), bottom), radius=radius, fill=fill_right
+        )
     else:
         raise ValueError(f"Unknown progress segment asset name: {name}")
 

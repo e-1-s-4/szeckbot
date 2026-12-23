@@ -102,7 +102,9 @@ def build_now_playing_embed(
     if meta.album:
         artist_line += f" · *{meta.album}*"
 
-    requester_line = f"-# Added by {_format_requester(current.requester_id, current.requester_name)}"
+    requester_line = (
+        f"-# Added by {_format_requester(current.requester_id, current.requester_name)}"
+    )
     elapsed = player.playback_position()
     progress_line = format_sleek_progress_bar(
         elapsed,
@@ -179,9 +181,7 @@ def build_queue_embed(
 
     if player.current is not None:
         cur = player.current
-        cur_dur = format_compact_duration(
-            None if cur.metadata.is_live else cur.metadata.duration
-        )
+        cur_dur = format_compact_duration(None if cur.metadata.is_live else cur.metadata.duration)
         cur_pos = format_compact_duration(player.playback_position())
         cur_link = _format_title_link(cur.metadata.title, cur.metadata.webpage_url)
         sections.append(
@@ -287,9 +287,7 @@ def build_lyrics_embed(
         description=f"{header}\n\n{chunk[:3500]}",
         color=PRIMARY_COLOR,
     )
-    embed.set_footer(
-        text=f"Szeckbot • {result.source}  ·  Page {safe_page + 1}/{total_pages}"
-    )
+    embed.set_footer(text=f"Szeckbot • {result.source}  ·  Page {safe_page + 1}/{total_pages}")
     return embed, total_pages
 
 

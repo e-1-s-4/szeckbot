@@ -81,6 +81,7 @@ def test_inline_lyrics_snippet_highlights_when_playing_and_mutes_when_paused() -
 async def test_ensure_ui_application_emojis_graceful_fallback() -> None:
     reset_ui_emojis()
     try:
+
         class _DummyBot:
             pass
 

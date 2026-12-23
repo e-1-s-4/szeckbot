@@ -110,4 +110,3 @@ def test_session_manager_caps_unconsumed_oauth_states() -> None:
         mgr.issue_oauth_state()
     assert len(mgr._oauth_states) <= MAX_OAUTH_STATES
     assert first not in mgr._oauth_states
-

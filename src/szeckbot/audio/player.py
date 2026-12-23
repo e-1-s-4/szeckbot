@@ -797,7 +797,11 @@ class GuildPlayer:
             is_metadata_only_url(track.metadata.webpage_url)
         )
         media_resolver = getattr(self.bot, "media_resolver", None)
-        if is_meta_only and media_resolver is not None and hasattr(media_resolver, "ensure_stream_ready"):
+        if (
+            is_meta_only
+            and media_resolver is not None
+            and hasattr(media_resolver, "ensure_stream_ready")
+        ):
             resolved = await _call_ensure_stream_ready(
                 media_resolver,
                 track.metadata,
@@ -906,9 +910,12 @@ class GuildPlayer:
         )
         meta_unsupported_on_ll = is_meta_only and ll_supports_provider is False
         default_search_src = str(
-            getattr(getattr(self.bot, "config", None), "default_search_source", "youtube") or "youtube"
+            getattr(getattr(self.bot, "config", None), "default_search_source", "youtube")
+            or "youtube"
         ).lower()
-        effective_ll_provider = default_search_src if meta_unsupported_on_ll else ready_meta.provider
+        effective_ll_provider = (
+            default_search_src if meta_unsupported_on_ll else ready_meta.provider
+        )
         cooled_down_fn = getattr(ll, "is_provider_cooled_down", None) if ll is not None else None
         ll_provider_cooled_down = (
             bool(cooled_down_fn(ready_meta.provider) or cooled_down_fn(effective_ll_provider))
@@ -1295,7 +1302,10 @@ class GuildPlayer:
                         artist=ready_meta.artist,
                         duration=ready_meta.duration,
                     )
-                    if self.current is not None and self.current.metadata.track_id == ready_meta.track_id:
+                    if (
+                        self.current is not None
+                        and self.current.metadata.track_id == ready_meta.track_id
+                    ):
                         self.inline_lyrics_result = found
                         await self._refresh_panel_soon(force=True)
 
@@ -1604,13 +1614,17 @@ class GuildPlayer:
             if isinstance(encoder, discord.opus.Encoder):
                 opus_lib = getattr(discord.opus, "_lib", None)
                 enc_state = getattr(encoder, "_state", None)
-                if opus_lib is not None and enc_state is not None and hasattr(opus_lib, "opus_encoder_ctl"):
+                if (
+                    opus_lib is not None
+                    and enc_state is not None
+                    and hasattr(opus_lib, "opus_encoder_ctl")
+                ):
                     for req_id, val in (
                         (4000, 2049),  # OPUS_SET_APPLICATION_REQUEST -> OPUS_APPLICATION_AUDIO
-                        (4006, 1),     # OPUS_SET_VBR_REQUEST -> enabled
-                        (4020, 0),     # OPUS_SET_VBR_CONSTRAINT_REQUEST -> unconstrained VBR
-                        (4010, 10),    # OPUS_SET_COMPLEXITY_REQUEST -> max quality (10)
-                        (4036, 16),    # OPUS_SET_LSB_DEPTH_REQUEST -> 16-bit PCM depth
+                        (4006, 1),  # OPUS_SET_VBR_REQUEST -> enabled
+                        (4020, 0),  # OPUS_SET_VBR_CONSTRAINT_REQUEST -> unconstrained VBR
+                        (4010, 10),  # OPUS_SET_COMPLEXITY_REQUEST -> max quality (10)
+                        (4036, 16),  # OPUS_SET_LSB_DEPTH_REQUEST -> 16-bit PCM depth
                     ):
                         with contextlib.suppress(Exception):
                             opus_lib.opus_encoder_ctl(enc_state, req_id, val)
@@ -2019,7 +2033,9 @@ class GuildPlayer:
                         continue
                     web_srv = getattr(self.bot, "web_server", None)
                     ws_hub = getattr(web_srv, "ws_hub", None) if web_srv is not None else None
-                    has_subs = getattr(ws_hub, "has_subscribers", None) if ws_hub is not None else None
+                    has_subs = (
+                        getattr(ws_hub, "has_subscribers", None) if ws_hub is not None else None
+                    )
                     if callable(has_subs) and has_subs(self.guild_id, self.assigned_bot_index):
                         with contextlib.suppress(Exception):
                             await ws_hub.broadcast_state(  # type: ignore[union-attr]

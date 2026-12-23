@@ -147,7 +147,9 @@ def test_ffmpeg_underrun_recovery_applies_clickless_head_ramp() -> None:
     src._had_recent_underrun = False
     src._stderr_buffer = SimpleNamespace(summary=lambda: "")
     src._slot_held = False
-    src._process = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout=1.0: 0)
+    src._process = SimpleNamespace(
+        poll=lambda: None, terminate=lambda: None, wait=lambda timeout=1.0: 0
+    )
     src._stdout = None
 
     sample_frame = b"\x00\x20" * (discord.opus.Encoder.FRAME_SIZE // 2)

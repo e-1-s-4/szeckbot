@@ -217,7 +217,9 @@ class PlaylistCog(
             lines.append(f"-# ...and **{len(items) - 20}** more track(s)")
         score_note = f"  ·  Score `{pl.vote_score:+d}`" if pl.vote_score != 0 else ""
         embed = info_embed(f"Playlist: {pl.name}", "\n".join(lines))
-        embed.set_footer(text=f"Szeckbot • {pl.visibility.title()}  ·  {len(items)} track(s){score_note}")
+        embed.set_footer(
+            text=f"Szeckbot • {pl.visibility.title()}  ·  {len(items)} track(s){score_note}"
+        )
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="add", description="Add a song or playlist URL to your playlist")
@@ -1078,7 +1080,11 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             return
         rec = self.view.records[idx]
         vc = await ensure_same_voice(interaction)
-        if vc is None or interaction.guild is None or not isinstance(interaction.user, discord.Member):
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
             return
         await interaction.response.defer()
         player = self.view.bot.players.for_voice(self.view.guild_id, vc.id)
@@ -1098,7 +1104,9 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             request_channel_id=self.view.channel_id,
         )
         started_now, positions = await player.enqueue_and_play([queued], vc)
-        await self.view.bot.refresh_now_playing_panel(self.view.guild_id, bot_index=player.bot_index)
+        await self.view.bot.refresh_now_playing_panel(
+            self.view.guild_id, bot_index=player.bot_index
+        )
         if started_now:
             await self.view.bot.send_now_playing_panel(
                 self.view.guild_id,

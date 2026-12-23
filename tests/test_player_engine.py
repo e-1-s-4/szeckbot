@@ -1000,7 +1000,9 @@ async def test_spotify_metadata_track_routes_via_bridge_or_search_without_lavasr
 
     class FakeLoadResult:
         def __init__(self, encoded: str) -> None:
-            self.tracks = [type("T", (), {"encoded_track": encoded, "isrc": None, "thumbnail_url": None})()]
+            self.tracks = [
+                type("T", (), {"encoded_track": encoded, "isrc": None, "thumbnail_url": None})()
+            ]
             self.error_message = None
 
     class FakeLavalink:
@@ -1054,7 +1056,9 @@ async def test_spotify_metadata_track_routes_via_bridge_or_search_without_lavasr
 
     class FailIfRawYtDlp:
         async def resolve_stream(self, track: TrackMetadata) -> TrackMetadata:
-            raise AssertionError(f"Should use media_resolver for metadata-only track, got {track.webpage_url}")
+            raise AssertionError(
+                f"Should use media_resolver for metadata-only track, got {track.webpage_url}"
+            )
 
     def _spotify_track() -> QueuedTrack:
         return QueuedTrack(
@@ -1114,4 +1118,3 @@ async def test_spotify_metadata_track_routes_via_bridge_or_search_without_lavasr
     assert len(sources) == 0
     await bot2.players.shutdown_all()
     await bot2.drain_tasks()
-

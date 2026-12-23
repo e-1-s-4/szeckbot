@@ -657,9 +657,7 @@ class SettingsCog(
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
-        await self.bot.settings_repo.update_settings(
-            interaction.guild.id, player_style=style.value
-        )
+        await self.bot.settings_repo.update_settings(interaction.guild.id, player_style=style.value)
         await interaction.response.send_message(
             embed=success_embed(
                 "Settings Updated",

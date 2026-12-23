@@ -584,4 +584,3 @@ async def test_now_playing_sync_queue_controls_and_announce_panel(bot_config: Bo
         assert len(sent_calls) == 2
     finally:
         await bot.close()
-

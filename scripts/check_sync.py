@@ -29,7 +29,11 @@ def _extract_python_filter_presets() -> list[str]:
     for node in tree.body:
         target_name = None
         value = None
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
             target_name = node.targets[0].id
             value = node.value
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
@@ -54,7 +58,9 @@ def _extract_ts_builtin_presets() -> list[str]:
 
 def _extract_studio_dsp_notes() -> list[str]:
     src = (REPO_ROOT / "components" / "dashboard" / "FilterStudio.tsx").read_text(encoding="utf-8")
-    m = re.search(r"const PRESET_DSP_NOTES:\s*Record<string,\s*string>\s*=\s*\{(.*?)\n\};", src, re.S)
+    m = re.search(
+        r"const PRESET_DSP_NOTES:\s*Record<string,\s*string>\s*=\s*\{(.*?)\n\};", src, re.S
+    )
     if not m:
         raise RuntimeError("PRESET_DSP_NOTES not found in FilterStudio.tsx")
     pairs = re.findall(r'^\s*(?:"([^"]+)"|([a-zA-Z0-9_]+))\s*:', m.group(1), re.M)
@@ -84,7 +90,11 @@ def _extract_cog_commands() -> tuple[set[str], set[str], set[str]]:
                 group_name: str | None = None
                 if any("GroupCog" in b for b in bases):
                     for kw in node.keywords:
-                        if kw.arg in ("name", "group_name") and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                        if (
+                            kw.arg in ("name", "group_name")
+                            and isinstance(kw.value, ast.Constant)
+                            and isinstance(kw.value.value, str)
+                        ):
                             group_name = kw.value.value
                     if group_name:
                         top_level.add(group_name)
@@ -98,7 +108,11 @@ def _extract_cog_commands() -> tuple[set[str], set[str], set[str]]:
                             continue
                         cmd_name = item.name
                         for kw in dec.keywords:
-                            if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            if (
+                                kw.arg == "name"
+                                and isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, str)
+                            ):
                                 cmd_name = kw.value.value
                         if group_name:
                             subcommands.add(f"{group_name} {cmd_name}")
@@ -106,9 +120,17 @@ def _extract_cog_commands() -> tuple[set[str], set[str], set[str]]:
                             top_level.add(cmd_name)
             elif isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)):
                 for dec in node.decorator_list:
-                    if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr == "context_menu":
+                    if (
+                        isinstance(dec, ast.Call)
+                        and isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr == "context_menu"
+                    ):
                         for kw in dec.keywords:
-                            if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            if (
+                                kw.arg == "name"
+                                and isinstance(kw.value, ast.Constant)
+                                and isinstance(kw.value.value, str)
+                            ):
                                 context_menus.add(kw.value.value)
     return top_level, subcommands, context_menus
 
@@ -123,7 +145,11 @@ def _extract_help_view_text() -> str:
                 if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                     target = item.target.id
                     val = item.value
-                elif isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name):
+                elif (
+                    isinstance(item, ast.Assign)
+                    and len(item.targets) == 1
+                    and isinstance(item.targets[0], ast.Name)
+                ):
                     target = item.targets[0].id
                     val = item.value
                 else:
@@ -214,10 +240,14 @@ def main() -> int:
     missing_catalog = [f"/{c}" for c in doc_top_cmds if f"/{c}" not in catalog_text]
 
     missing_sub_help = [
-        f"/{sc}" for sc in sorted(sub_cmds) if not re.search(rf"\b{re.escape(sc.split(' ', 1)[1])}\b", help_text)
+        f"/{sc}"
+        for sc in sorted(sub_cmds)
+        if not re.search(rf"\b{re.escape(sc.split(' ', 1)[1])}\b", help_text)
     ]
     missing_sub_cat = [
-        f"/{sc}" for sc in sorted(sub_cmds) if not re.search(rf"\b{re.escape(sc.split(' ', 1)[1])}\b", catalog_text)
+        f"/{sc}"
+        for sc in sorted(sub_cmds)
+        if not re.search(rf"\b{re.escape(sc.split(' ', 1)[1])}\b", catalog_text)
     ]
     missing_ctx_help = [m for m in sorted(ctx_menus) if m not in help_text]
     missing_ctx_cat = [m for m in sorted(ctx_menus) if m not in catalog_text]

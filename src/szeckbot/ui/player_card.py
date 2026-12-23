@@ -169,11 +169,7 @@ def _build_status_line(player: GuildPlayer, settings: GuildSettings | None = Non
 
 async def _guard_same_voice(interaction: discord.Interaction) -> tuple[discord.Member, int] | None:
     vc = await ensure_same_voice(interaction, require_bot_connected=True)
-    if (
-        vc is None
-        or interaction.guild is None
-        or not isinstance(interaction.user, discord.Member)
-    ):
+    if vc is None or interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return None
     return interaction.user, interaction.guild.id
 
@@ -698,7 +694,9 @@ if supports_components_v2():
                 ),
             ]
 
-            client_id = str(getattr(getattr(self.bot, "config", None), "discord_client_id", "") or "").strip()
+            client_id = str(
+                getattr(getattr(self.bot, "config", None), "discord_client_id", "") or ""
+            ).strip()
             if client_id:
                 top_items.append(
                     discord.ui.Section(
@@ -768,9 +766,7 @@ if supports_components_v2():
                     ),
                 ),
                 discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        f"**Volume**\n-# Currently {player.volume}%"
-                    ),
+                    discord.ui.TextDisplay(f"**Volume**\n-# Currently {player.volume}%"),
                     accessory=_create_action_button(
                         label=f"{player.volume}%",
                         style=discord.ButtonStyle.secondary,
@@ -778,9 +774,7 @@ if supports_components_v2():
                     ),
                 ),
                 discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        "**Stop**\n-# Ends the music and leaves the call"
-                    ),
+                    discord.ui.TextDisplay("**Stop**\n-# Ends the music and leaves the call"),
                     accessory=_create_action_button(
                         label="Stop",
                         style=discord.ButtonStyle.danger,
@@ -869,7 +863,9 @@ if supports_components_v2():
                 with contextlib.suppress(Exception):
                     await launch_activity()
                     return
-            public_url = str(getattr(getattr(self.bot, "config", None), "public_url", "") or "").rstrip("/")
+            public_url = str(
+                getattr(getattr(self.bot, "config", None), "public_url", "") or ""
+            ).rstrip("/")
             target = f"{public_url}/activity" if public_url else "/activity"
             await interaction.response.send_message(
                 embed=info_embed(
@@ -890,7 +886,9 @@ if supports_components_v2():
                 member, player, settings
             ):
                 await interaction.response.send_message(
-                    embed=error_embed("Permission Required", "DJ role required to toggle Auto-Mix."),
+                    embed=error_embed(
+                        "Permission Required", "DJ role required to toggle Auto-Mix."
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -908,7 +906,9 @@ if supports_components_v2():
             settings = await self.bot.settings_repo.get_settings(guild_id)
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
-                    embed=error_embed("Permission Required", "Only a DJ or requester can toggle Auto-DJ."),
+                    embed=error_embed(
+                        "Permission Required", "Only a DJ or requester can toggle Auto-DJ."
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -961,7 +961,8 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "Only a DJ or active solo listener can stop playback."
+                        "Permission Required",
+                        "Only a DJ or active solo listener can stop playback.",
                     ),
                     ephemeral=True,
                 )
