@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from szeckbot.audio.filters import FILTER_PRESETS
-from szeckbot.providers.models import LyricsResult, SyncedLyricLine
+from szeckbot.providers.models import LyricLine, LyricsResult
 from szeckbot.ui.assets import (
     ICON_ASSET_NAMES,
     PROGRESS_ASSET_MAP,
@@ -57,13 +57,14 @@ def test_inline_lyrics_snippet_highlights_when_playing_and_mutes_when_paused() -
         track_name="Janice",
         artist_name="Artist",
         album_name=None,
+        duration=237,
         plain_lyrics="",
         synced_lyrics=[
-            SyncedLyricLine(timestamp_seconds=10.0, text="Line one"),
-            SyncedLyricLine(timestamp_seconds=20.0, text="Line two"),
-            SyncedLyricLine(timestamp_seconds=30.0, text="Line three"),
-            SyncedLyricLine(timestamp_seconds=40.0, text="Line four"),
-            SyncedLyricLine(timestamp_seconds=50.0, text="Line five"),
+            LyricLine(timestamp_seconds=10.0, text="Line one"),
+            LyricLine(timestamp_seconds=20.0, text="Line two"),
+            LyricLine(timestamp_seconds=30.0, text="Line three"),
+            LyricLine(timestamp_seconds=40.0, text="Line four"),
+            LyricLine(timestamp_seconds=50.0, text="Line five"),
         ],
         source="lrclib",
     )
