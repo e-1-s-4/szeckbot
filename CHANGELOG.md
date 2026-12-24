@@ -19,6 +19,19 @@
 - **Upgraded** playback resilience and ergonomics: progress-aware mid-stream recovery budget reset (`>= 30s` sustained playback resets retry window up to 3 total recoveries), Stage channel auto-unsuppress with `request_to_speak()` fallback, `can_passthrough_opus()` telemetry exposed via WebSocket (`opusPassthrough` / `OPUS DIRECT` badge), shared-card favorite privacy (ephemeral confirmations instead of mutating the guild card), chronological `SessionRecapView` with `played`/`skipped` tracking snapshotted before disconnect, and persistent paginated `/history` `#ID` replay (`/play #45` or `/play 45 16 15`).
 - **Added** `docs/CONVENTIONS.md` documenting concurrency, audio, security, UI, sync invariants, and DAVE-compatible voice-ducking feasibility, and extended `scripts/check_sync.py` with i18n `{placeholder}` parity checks across all 5 locales.
 
+### Audit Pass 2 — Audio DSP, Session Lifecycle, Parity & Packaging
+- **Fixed** 10-band → 15-band Lavalink ISO 1/3-octave EQ mapping (`EQ_TO_LAVALINK_BAND = (0, 2, 3, 5, 6, 8, 10, 11, 13, 14)`) and aligned `treble`, `party`, and custom treble shelf bands in `src/szeckbot/audio/backend.py`.
+- **Fixed** `VoiceDuckingController` (`src/szeckbot/audio/ducking.py`) volume snap on interrupted attack via `_release_start_multiplier` tracking and unity short-circuit when no voice activity has occurred.
+- **Fixed** `CrossfadeAudioSource` (`src/szeckbot/audio/crossfade.py`) missing `returncode` and `stderr_summary` properties used by crash diagnostics.
+- **Fixed** `GuildPlayer` (`src/szeckbot/audio/player.py`) paused channel moves (avoiding redundant FFmpeg spawns), nested crossfade chaining on rapid double-skip, and missing `last_session_recap`/session state resets on `sleep_after_current` and inactivity disconnects.
+- **Fixed** guild removal lock/dirty flag cleanup in `src/szeckbot/bot.py` (`on_guild_remove`) and guarded `LavalinkVoiceClient._try_dispatch_voice` (`src/szeckbot/audio/lavalink.py`) against transient voice update failures (logging with `self.guild.id`).
+- **Fixed** missing i18n key `"dj_required"` → `"permission_dj_only"` in `src/szeckbot/cogs/discovery.py` and `src/szeckbot/cogs/playlists.py`.
+- **Fixed** web API listener vote-skip voice channel verification in `src/szeckbot/web/routes.py` (`player_skip`) for Discord `/skip` parity.
+- **Fixed** `NowPlayingCardView` favorite state preservation on pause/resume, `MoreMenuView` in-place favorite re-render, `launch_activity` `is_done()` guard, and same-voice guard on guild-wide inline lyrics toggle in `src/szeckbot/ui/player_card.py`.
+- **Aligned** classic `NowPlayingView` seek step (`-10s`/`+10s`) and clarified the 25-of-27 Discord select cap in `src/szeckbot/ui/views.py`.
+- **Fixed** Docker packaging of the 83-emoji Application Emoji pack (`COPY assets ./assets` in `Dockerfile` and multi-root `_resolve_emoji_assets_dir()` in `src/szeckbot/ui/assets.py`).
+- **Polished** Activity queue drag-and-drop (`dragOverPos` drop indicator and `onDragEnd`/`onDragLeave` cleanup) and filtered-queue drag guard in `LivePlayerConsole.tsx`.
+
 ## [2.3.0] - 2026-12-19
 
 ### AudioBackend Abstraction, Hardening, Operations & Repo Standardization

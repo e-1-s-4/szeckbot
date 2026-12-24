@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,21 @@ _BAR_SRC_W = 512
 _BAR_SRC_H = 512
 _BAR_OUT_SIZE = 128
 
-_EMOJI_ASSETS_DIR = Path(__file__).resolve().parents[3] / "assets" / "emojis"
+
+def _resolve_emoji_assets_dir() -> Path:
+    env_override = os.getenv("SZECKBOT_ASSETS_DIR", "").strip()
+    candidates = [
+        Path(env_override) / "emojis" if env_override else None,
+        Path(__file__).resolve().parents[3] / "assets" / "emojis",
+        Path.cwd() / "assets" / "emojis",
+    ]
+    for candidate in candidates:
+        if candidate is not None and (candidate / "manifest.json").is_file():
+            return candidate
+    return Path(__file__).resolve().parents[3] / "assets" / "emojis"
+
+
+_EMOJI_ASSETS_DIR = _resolve_emoji_assets_dir()
 _MANIFEST_PATH = _EMOJI_ASSETS_DIR / "manifest.json"
 
 

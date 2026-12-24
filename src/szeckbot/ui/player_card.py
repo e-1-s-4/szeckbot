@@ -1064,7 +1064,9 @@ if supports_components_v2():
                 )
                 return
 
-            updated_view = NowPlayingCardView(self.bot, player, settings, is_favorited=False)
+            updated_view = NowPlayingCardView(
+                self.bot, player, settings, is_favorited=self.is_favorited
+            )
             await interaction.response.edit_message(view=updated_view)
 
         async def _on_skip(self, interaction: discord.Interaction) -> None:
@@ -1402,13 +1404,17 @@ if supports_components_v2():
             await interaction.response.send_message(embed=embed, view=q_view, ephemeral=True)
 
         async def _on_toggle_lyrics(self, interaction: discord.Interaction) -> None:
-            player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            member, guild_id = guarded
+            player = self.bot.players.get(guild_id, bot_index=self.bot_index)
             next_state = not bool(getattr(player, "inline_lyrics_enabled", False))
             player.inline_lyrics_enabled = next_state
             if player.current is not None and getattr(self.bot, "favorites_repo", None) is not None:
                 with contextlib.suppress(Exception):
                     self.is_favorited = await self.bot.favorites_repo.is_favorite(
-                        interaction.user.id, player.current.metadata.webpage_url
+                        member.id, player.current.metadata.webpage_url
                     )
             if next_state and player.current is not None:
                 cached = getattr(player, "inline_lyrics_result", None)
@@ -1459,6 +1465,8 @@ if supports_components_v2():
             if callable(launch_activity):
                 with contextlib.suppress(Exception):
                     await launch_activity()
+                    return
+                if interaction.response.is_done():
                     return
             public_url = str(
                 getattr(getattr(self.bot, "config", None), "public_url", "") or ""
@@ -1550,20 +1558,21 @@ if supports_components_v2():
             added = await self.bot.favorites_repo.add_favorite(interaction.user.id, track_in)
             if not added:
                 await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
-            if added:
-                await interaction.response.send_message(
-                    embed=success_embed(
-                        "Added to Favorites", f"Saved **{meta.title}** to your favorites."
-                    ),
-                    ephemeral=True,
+            self.is_favorited = bool(added)
+            settings = await self.bot.settings_repo.get_settings(self.guild_id)
+            self._build_menu(settings)
+            await interaction.response.edit_message(view=self)
+            feedback_embed = (
+                success_embed(
+                    "Added to Favorites", f"Saved **{meta.title}** to your favorites."
                 )
-            else:
-                await interaction.response.send_message(
-                    embed=info_embed(
-                        "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
-                    ),
-                    ephemeral=True,
+                if added
+                else info_embed(
+                    "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
                 )
+            )
+            with contextlib.suppress(Exception):
+                await interaction.followup.send(embed=feedback_embed, ephemeral=True)
 
         async def _on_stop(self, interaction: discord.Interaction) -> None:
             guarded = await _guard_same_voice(interaction)

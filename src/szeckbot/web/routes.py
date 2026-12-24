@@ -1375,9 +1375,18 @@ class ApiRouter:
                 }
             )
 
-        # Democratic vote-skip for listeners
+        # Democratic vote-skip for listeners (must be in the same voice channel)
         vc = player.get_voice_client()
         vc_chan = getattr(vc, "channel", None) if vc is not None else None
+        member_voice = getattr(member, "voice", None)
+        member_chan = getattr(member_voice, "channel", None) if member_voice is not None else None
+        if vc_chan is not None and (member_chan is None or member_chan.id != vc_chan.id):
+            raise web.HTTPForbidden(
+                text=json.dumps(
+                    {"error": "Join the bot's voice channel to cast a vote-skip."}
+                ),
+                content_type="application/json",
+            )
         threshold = compute_vote_skip_threshold(vc_chan, settings.vote_skip_ratio)
         player.vote_skips.add(member.id)
         if len(player.vote_skips) >= threshold:

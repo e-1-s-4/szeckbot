@@ -440,7 +440,7 @@ class NowPlayingView(discord.ui.View):
         await self._edit_panel_with_favorite(interaction, player, settings, member.id)
 
     @discord.ui.button(
-        label="-15s",
+        label="-10s",
         emoji="⏪",
         style=discord.ButtonStyle.secondary,
         custom_id="szeckbot:np:seek_back",
@@ -449,10 +449,10 @@ class NowPlayingView(discord.ui.View):
     async def seek_back_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
-        await self._seek_relative(interaction, -15.0)
+        await self._seek_relative(interaction, -10.0)
 
     @discord.ui.button(
-        label="+15s",
+        label="+10s",
         emoji="⏩",
         style=discord.ButtonStyle.secondary,
         custom_id="szeckbot:np:seek_fwd",
@@ -461,7 +461,7 @@ class NowPlayingView(discord.ui.View):
     async def seek_fwd_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
-        await self._seek_relative(interaction, 15.0)
+        await self._seek_relative(interaction, 10.0)
 
     async def _seek_relative(self, interaction: discord.Interaction, delta: float) -> None:
         guarded = await self._guard_player(interaction)
@@ -650,7 +650,7 @@ class NowPlayingView(discord.ui.View):
             view.start_sync_loop(msg)
 
     @discord.ui.select(
-        placeholder="🎛️ Audio Filter Preset...",
+        placeholder="🎛️ Filter Preset (all 27 via /filter preset)...",
         custom_id="szeckbot:np:filter_select",
         min_values=1,
         max_values=1,

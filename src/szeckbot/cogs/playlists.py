@@ -1155,7 +1155,7 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             await interaction.response.send_message(
                 embed=error_embed(
                     "DJ Mode Active",
-                    translate("dj_required", locale=settings.locale),
+                    translate("permission_dj_only", locale=settings.locale),
                 ),
                 ephemeral=True,
             )

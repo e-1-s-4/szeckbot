@@ -17,6 +17,7 @@ class VoiceDuckingState:
     _ducking_since: float | None = None
     _last_voice_at: float = 0.0
     _current_multiplier: float = 1.0
+    _release_start_multiplier: float | None = None
 
 
 class VoiceDuckingController:
@@ -59,6 +60,7 @@ class VoiceDuckingController:
             self._state.active_speakers = 0
             self._state._ducking_since = None
             self._state._current_multiplier = 1.0
+            self._state._release_start_multiplier = None
 
     def update_speakers(self, speaker_count: int, *, now: float | None = None) -> float:
         """Update active speaker count and return the smoothed gain multiplier [0.0..1.0]."""
@@ -72,6 +74,7 @@ class VoiceDuckingController:
         target_low = self._state.duck_pct / 100.0
         if count > 0:
             self._state._last_voice_at = ts
+            self._state._release_start_multiplier = None
             if self._state._ducking_since is None:
                 self._state._ducking_since = ts
             elapsed = max(0.0, ts - self._state._ducking_since)
@@ -79,14 +82,25 @@ class VoiceDuckingController:
             self._state._current_multiplier = 1.0 - (1.0 - target_low) * t
             return round(self._state._current_multiplier, 4)
 
+        if self._state._last_voice_at == 0.0:
+            self._state._ducking_since = None
+            self._state._release_start_multiplier = None
+            self._state._current_multiplier = 1.0
+            return 1.0
+
         since_voice = max(0.0, ts - self._state._last_voice_at)
         if since_voice < self._state.hold_seconds:
             return round(self._state._current_multiplier, 4)
 
         self._state._ducking_since = None
+        if self._state._release_start_multiplier is None:
+            self._state._release_start_multiplier = self._state._current_multiplier
+        release_start = self._state._release_start_multiplier
         release_elapsed = max(0.0, since_voice - self._state.hold_seconds)
         t = min(1.0, release_elapsed / self._state.release_seconds)
-        self._state._current_multiplier = target_low + (1.0 - target_low) * t
+        self._state._current_multiplier = release_start + (1.0 - release_start) * t
+        if t >= 1.0:
+            self._state._release_start_multiplier = None
         return round(self._state._current_multiplier, 4)
 
     def effective_volume(self, base_volume: int, *, now: float | None = None) -> int:

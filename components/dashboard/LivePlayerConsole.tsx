@@ -1408,7 +1408,7 @@ export function LivePlayerConsole({
                       draggable={canControl && !normalizedQueueFilter}
                       onDragStart={() => setDragFromPos(item.position)}
                       onDragOver={(e) => {
-                        if (canControl) {
+                        if (canControl && !normalizedQueueFilter) {
                           e.preventDefault();
                           setDragOverPos(item.position);
                         }
@@ -1420,7 +1420,12 @@ export function LivePlayerConsole({
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        void handleDropReorder(item.position);
+                        if (!normalizedQueueFilter) {
+                          void handleDropReorder(item.position);
+                        } else {
+                          setDragFromPos(null);
+                          setDragOverPos(null);
+                        }
                       }}
                       onDragEnd={() => {
                         setDragFromPos(null);
@@ -1434,7 +1439,7 @@ export function LivePlayerConsole({
                             : "border-white/5 bg-[#0D111A]"
                       }`}
                     >
-                      {canControl && (
+                      {canControl && !normalizedQueueFilter && (
                         <span
                           className="cursor-grab text-slate-500 hover:text-slate-300"
                           title="Drag to reorder"

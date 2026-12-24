@@ -984,6 +984,8 @@ class Szeckbot(commands.AutoShardedBot):
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         logger.info("Removed from guild %s (%s); cleaning up player state", guild.name, guild.id)
         self._panel_is_cv2.pop(guild.id, None)
+        self._panel_edit_locks.pop(guild.id, None)
+        self._panel_edit_dirty.pop(guild.id, None)
         await self.players.cleanup_guild(guild.id)
 
     async def refresh_now_playing_panel(self, guild_id: int, *, bot_index: int = 0) -> None:

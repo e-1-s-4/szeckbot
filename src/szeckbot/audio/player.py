@@ -456,18 +456,19 @@ class GuildPlayer:
                 await voice_client.move_to(target_channel)
                 await asyncio.sleep(0.3)
                 if resume_track is not None:
-                    settings = await self.sync_defaults()
-                    started = await self._start_track_locked(
-                        resume_track,
-                        start_seconds=max(0.0, resume_pos),
-                        settings=settings,
-                        record_history=False,
-                    )
-                    if started and was_paused:
-                        voice_client.pause()
+                    if was_paused:
                         self._base_position = max(0.0, resume_pos)
                         self._started_monotonic = None
+                        self._pending_filter_reapply = True
                         self.transition(PlayerState.PAUSED)
+                    else:
+                        settings = await self.sync_defaults()
+                        await self._start_track_locked(
+                            resume_track,
+                            start_seconds=max(0.0, resume_pos),
+                            settings=settings,
+                            record_history=False,
+                        )
                 else:
                     self.transition(PlayerState.IDLE)
                 return voice_client
@@ -1077,6 +1078,7 @@ class GuildPlayer:
             and decision.target_backend == "ffmpeg"
             and self._active_backend == "ffmpeg"
             and self._active_source is not None
+            and not isinstance(self._active_source, CrossfadeAudioSource)
             and not getattr(self._active_source, "_pcm_eof", True)
             and outgoing_buf_frames > 0
             and vc.is_playing()
@@ -1770,10 +1772,18 @@ class GuildPlayer:
 
             if self.sleep_after_current:
                 self.sleep_after_current = False
+                if self.session_tracks_played > 0 or self.session_log:
+                    self.last_session_recap = self.snapshot_session_recap(reason="Sleep timer")
                 self._clear_ffmpeg_sticky()
                 self._preresolved_bridge_encoded.clear()
                 self._stop_playback_locked()
                 self.current = None
+                self.session_started_at = None
+                self.session_tracks_played = 0
+                self.session_listeners.clear()
+                self.session_log.clear()
+                self._current_history_id = None
+                self._active_opus_passthrough = False
                 vc = self._get_voice_client()
                 if vc is not None:
                     self.intentional_disconnect = True
@@ -2426,11 +2436,21 @@ class GuildPlayer:
                     )
                     if not listeners or self.state == PlayerState.IDLE:
                         self.intentional_disconnect = True
+                        if self.session_tracks_played > 0 or self.session_log:
+                            self.last_session_recap = self.snapshot_session_recap(
+                                reason="Inactivity disconnect"
+                            )
                         self._clear_ffmpeg_sticky()
                         self._preresolved_bridge_encoded.clear()
                         self._stop_playback_locked()
                         self.queue.clear()
                         self.current = None
+                        self.session_started_at = None
+                        self.session_tracks_played = 0
+                        self.session_listeners.clear()
+                        self.session_log.clear()
+                        self._current_history_id = None
+                        self._active_opus_passthrough = False
                         with contextlib.suppress(Exception):
                             await vc_now.disconnect(force=True)
                         await self._send_notice(

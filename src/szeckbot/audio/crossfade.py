@@ -140,6 +140,15 @@ class CrossfadeAudioSource(discord.AudioSource):
         return fn if isinstance(fn, tuple) and len(fn) == 2 else (0.0, 0.0)
 
     @property
+    def returncode(self) -> int | None:
+        return getattr(self._incoming, "returncode", None)
+
+    @property
+    def stderr_summary(self) -> str:
+        summary = getattr(self._incoming, "stderr_summary", "")
+        return summary if isinstance(summary, str) else ""
+
+    @property
     def is_crossfading(self) -> bool:
         return self._outgoing is not None and self._frame_idx < self._total_frames
 

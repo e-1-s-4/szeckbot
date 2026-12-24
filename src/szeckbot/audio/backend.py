@@ -299,6 +299,12 @@ def build_lavalink_voice_state_payload(
     }
 
 
+# Lavalink's 15-band equalizer uses ISO 1/3-octave centers:
+# 0:25, 1:40, 2:63, 3:100, 4:160, 5:250, 6:400, 7:630,
+# 8:1k, 9:1.6k, 10:2.5k, 11:4k, 12:6.3k, 13:10k, 14:16k Hz.
+EQ_TO_LAVALINK_BAND: tuple[int, ...] = (0, 2, 3, 5, 6, 8, 10, 11, 13, 14)
+
+
 def map_filter_to_lavalink(
     profile: FilterProfile,
     *,
@@ -347,7 +353,7 @@ def map_filter_to_lavalink(
     for idx, (_freq, gain) in enumerate(zip(EQ_BAND_FREQUENCIES, eq_bands, strict=True)):
         if abs(gain) > 0.1:
             # Lavalink equalizer accepts gain in [-0.25, +1.0] (~ -12..+12 dB mapped linearly)
-            _add_eq(idx, gain / 12.0)
+            _add_eq(EQ_TO_LAVALINK_BAND[idx], gain / 12.0)
 
     if profile.key == "bassboost":
         _add_eq(0, 0.25)
@@ -357,8 +363,8 @@ def map_filter_to_lavalink(
         _add_eq(1, 0.35)
         _add_eq(2, 0.20)
     elif profile.key == "treble":
-        _add_eq(8, 0.22)
-        _add_eq(9, 0.18)
+        _add_eq(13, 0.22)
+        _add_eq(14, 0.18)
     elif profile.key == "soft":
         filters["lowPass"] = {"smoothing": 16.0}
     elif profile.key == "nightcore":
@@ -378,7 +384,7 @@ def map_filter_to_lavalink(
     elif profile.key == "party":
         _add_eq(0, 0.20)
         _add_eq(1, 0.15)
-        _add_eq(8, 0.18)
+        _add_eq(13, 0.18)
         filters["vibrato"] = {"frequency": 4.0, "depth": 0.15}
     elif profile.key == "karaoke":
         filters["karaoke"] = {
@@ -397,7 +403,7 @@ def map_filter_to_lavalink(
     if abs(profile.bass) > 0.1:
         _add_eq(0, profile.bass / 12.0)
     if abs(profile.treble) > 0.1:
-        _add_eq(8, profile.treble / 12.0)
+        _add_eq(13, profile.treble / 12.0)
 
     if eq_map:
         eq_entries: list[dict[str, float | int]] = [

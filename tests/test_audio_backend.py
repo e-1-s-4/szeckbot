@@ -242,8 +242,13 @@ class TestAudioBackendContracts(unittest.TestCase):
         assert decision.lavalink_filters is not None
         eq = decision.lavalink_filters["equalizer"]
         self.assertEqual(eq[0], {"band": 0, "gain": 1.0})
-        self.assertEqual(eq[1], {"band": 1, "gain": -0.25})
-        self.assertEqual(eq[2], {"band": 9, "gain": 0.5})
+        self.assertEqual(eq[1], {"band": 2, "gain": -0.25})
+        self.assertEqual(eq[2], {"band": 14, "gain": 0.5})
+
+        treble_decision = map_filter_to_lavalink(FILTER_PRESETS["treble"])
+        assert treble_decision.lavalink_filters is not None
+        treble_bands = {entry["band"] for entry in treble_decision.lavalink_filters["equalizer"]}
+        self.assertEqual(treble_bands, {13, 14})
 
     def test_lavalink_load_response_parser(self) -> None:
         sample_track = {

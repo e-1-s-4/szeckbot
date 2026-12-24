@@ -239,6 +239,7 @@ export function ActivityApp() {
   const [djPrompt, setDjPrompt] = useState("");
   const [djApplyFilter, setDjApplyFilter] = useState(false);
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
+  const [dragOverPos, setDragOverPos] = useState<number | null>(null);
 
   // Synced position clock + interactive seek/volume drafts
   const syncAnchorRef = useRef<{ pos: number; atMs: number; speed: number }>({
@@ -2392,7 +2393,10 @@ export function ActivityApp() {
                 </p>
               ) : (
                 <ul className="space-y-1.5 max-h-64 overflow-y-auto">
-                  {playerState.queue.map((item) => (
+                  {playerState.queue.map((item) => {
+                    const isDragged = dragFromPos === item.position;
+                    const isTarget = dragOverPos === item.position && dragFromPos !== item.position;
+                    return (
                     <li
                       key={`${item.trackId}-${item.position}`}
                       draggable={canControl}
@@ -2400,20 +2404,37 @@ export function ActivityApp() {
                       onDragOver={(e) => {
                         if (canControl) {
                           e.preventDefault();
+                          setDragOverPos(item.position);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverPos === item.position) {
+                          setDragOverPos(null);
                         }
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        if (dragFromPos != null && dragFromPos !== item.position) {
-                          const from = dragFromPos;
-                          setDragFromPos(null);
+                        const from = dragFromPos;
+                        setDragFromPos(null);
+                        setDragOverPos(null);
+                        if (from != null && from !== item.position) {
                           void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
                             fromPos: from,
                             toPos: item.position,
                           });
                         }
                       }}
-                      className="flex items-center gap-2 rounded border border-white/5 bg-[#0D111A] px-3 py-2 text-xs"
+                      onDragEnd={() => {
+                        setDragFromPos(null);
+                        setDragOverPos(null);
+                      }}
+                      className={`flex items-center gap-2 rounded border px-3 py-2 text-xs transition-colors ${
+                        isTarget
+                          ? "border-indigo-400 bg-indigo-500/15"
+                          : isDragged
+                            ? "border-white/20 bg-white/5 opacity-60"
+                            : "border-white/5 bg-[#0D111A]"
+                      }`}
                     >
                       {canControl && <GripVertical className="h-4 w-4 text-slate-500 shrink-0" />}
                       <span className="font-mono text-[11px] text-slate-500 w-5">
@@ -2488,7 +2509,8 @@ export function ActivityApp() {
                         </div>
                       )}
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
 

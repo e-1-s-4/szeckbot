@@ -1530,13 +1530,23 @@ if discord is not None:  # pragma: no cover - requires discord.py runtime
                 channel_id = getattr(self.channel, "id", None)
                 if channel_id is None:
                     return
-                await manager.update_voice(
-                    self.guild.id,
-                    token=self._token,
-                    endpoint=self._endpoint,
-                    session_id=self._session_id,
-                    channel_id=channel_id,
-                )
+                try:
+                    await manager.update_voice(
+                        self.guild.id,
+                        token=self._token,
+                        endpoint=self._endpoint,
+                        session_id=self._session_id,
+                        channel_id=channel_id,
+                    )
+                except Exception as exc:
+                    self._connected = False
+                    logger.warning(
+                        "Failed to dispatch Lavalink voice update for guild %s: %s",
+                        self.guild.id,
+                        exc,
+                        extra={"guild_id": self.guild.id},
+                    )
+                    return
                 self._connected = True
                 self._dispatch_ready.set()
 
