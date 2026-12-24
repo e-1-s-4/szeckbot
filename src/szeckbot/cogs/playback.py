@@ -23,6 +23,7 @@ from szeckbot.security.moderation import (
 from szeckbot.security.ssrf import SSRFError
 from szeckbot.ui.embeds import build_session_embed, error_embed, info_embed, success_embed
 from szeckbot.utils.formatting import (
+    escape_discord_md,
     format_compact_duration,
     format_duration,
     parse_seek_timestamp,
@@ -32,6 +33,7 @@ from szeckbot.utils.permissions import (
     compute_vote_skip_threshold,
     ensure_same_voice,
     is_dj_or_admin,
+    prune_vote_skips,
 )
 
 if TYPE_CHECKING:
@@ -392,7 +394,7 @@ class PlaybackCog(commands.Cog):
                 notes.append(f"{rejected_count} exceeded max duration")
             if blocked_count:
                 notes.append(f"{blocked_count} blocked")
-            safe_pl = playlist_title.replace("[", "\\[").replace("]", "\\]")
+            safe_pl = escape_discord_md(playlist_title, fallback="Playlist")
             line = f"✅ <@{member.id}> · Queued **{len(accepted)}** tracks from **{safe_pl}**"
             if notes:
                 line += f"\n-# {' · '.join(notes)}"
@@ -402,7 +404,8 @@ class PlaybackCog(commands.Cog):
 
         first = accepted[0].metadata
         dur_label = "LIVE" if first.is_live else format_compact_duration(first.duration)
-        safe_title = first.title.replace("[", "\\[").replace("]", "\\]")
+        safe_title = escape_discord_md(first.title, fallback="Untitled Track")
+        safe_artist = escape_discord_md(first.artist, fallback="Unknown Artist")
         title_link = (
             f"[{safe_title}]({first.webpage_url})"
             if first.webpage_url.startswith("http")
@@ -413,7 +416,7 @@ class PlaybackCog(commands.Cog):
                 translate("playing_now", locale=loc),
                 (
                     f"### {title_link}\n"
-                    f"**{first.artist or 'Unknown Artist'}**\n"
+                    f"**{safe_artist}**\n"
                     f"-# Added by <@{member.id}>  ·  `{dur_label}`"
                 ),
             )
@@ -649,6 +652,7 @@ class PlaybackCog(commands.Cog):
             return
 
         threshold = compute_vote_skip_threshold(vc, settings.vote_skip_ratio)
+        prune_vote_skips(player, vc)
         player.vote_skips.add(interaction.user.id)
         votes = len(player.vote_skips)
         if votes >= threshold:
@@ -1046,7 +1050,8 @@ class PlaybackCog(commands.Cog):
         meta = player.current.metadata
         pos = format_compact_duration(player.playback_position())
         dur = "LIVE" if meta.is_live else format_compact_duration(meta.duration)
-        safe_title = meta.title.replace("[", "\\[").replace("]", "\\]")
+        safe_title = escape_discord_md(meta.title, fallback="Untitled Track")
+        safe_artist = escape_discord_md(meta.artist, fallback="Unknown Artist")
         title_link = (
             f"[{safe_title}]({meta.webpage_url})"
             if meta.webpage_url.startswith("http")
@@ -1056,7 +1061,7 @@ class PlaybackCog(commands.Cog):
             "Track Saved",
             (
                 f"### {title_link}\n"
-                f"**{meta.artist or 'Unknown Artist'}**\n"
+                f"**{safe_artist}**\n"
                 f"-# `{pos} / {dur}`  ·  Source `{meta.provider}`  ·  Backend `{player.active_backend}`"
             ),
         )

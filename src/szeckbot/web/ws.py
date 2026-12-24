@@ -17,6 +17,7 @@ from szeckbot.providers.models import TrackMetadata
 from szeckbot.utils.permissions import (
     can_control_track,
     compute_vote_skip_threshold,
+    prune_vote_skips,
 )
 from szeckbot.web.auth import (
     SESSION_COOKIE_NAME,
@@ -199,8 +200,10 @@ async def _serialize_base_guild_state(
             "eqBands": list(fp.eq_bands),
             "effectiveSpeed": round(float(fp.effective_speed), 4),
         },
+        "canUndo": bool(getattr(player.queue, "can_undo", False)),
+        "lastUndoLabel": getattr(player.queue, "last_undo_label", None),
         "voteSkips": {
-            "count": len(player.vote_skips),
+            "count": prune_vote_skips(player, vc_chan),
             "threshold": threshold,
             "userVoted": False,
         },
@@ -371,7 +374,10 @@ class WebSocketHub:
                     )
                     if not allowed:
                         continue
-                    emoji = str(payload.get("emoji") or "").strip()[:8]
+                    raw_emoji = str(payload.get("emoji") or "")
+                    emoji = "".join(
+                        ch for ch in raw_emoji if ch.isprintable() and ch not in {"<", ">", "@"}
+                    ).strip()[:8]
                     if emoji:
                         await self.broadcast_guild_event(
                             sub.guild_id,

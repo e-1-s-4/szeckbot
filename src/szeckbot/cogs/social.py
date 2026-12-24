@@ -18,6 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from szeckbot.i18n import resolve_locale, translate
 from szeckbot.quiz import (
     STARTER_QUIZ_POOL,
     QuizGame,
@@ -264,6 +265,12 @@ class PrivacyDeleteConfirmView(discord.ui.View):
     async def cancel_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[PrivacyDeleteConfirmView]
     ) -> None:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message(
+                embed=error_embed("Not Allowed", "Only the requesting user can cancel this."),
+                ephemeral=True,
+            )
+            return
         for child in self.children:
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
@@ -412,6 +419,20 @@ class SocialCog(commands.Cog):
         rounds: app_commands.Range[int, 1, 10] = 5,
     ) -> None:
         if interaction.guild is None:
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
+                ),
+                ephemeral=True,
+            )
             return
         if self.bot.quiz_manager.is_active(interaction.guild.id):
             await interaction.response.send_message(
@@ -600,6 +621,19 @@ class SoundboardCog(
         if interaction.guild is None:
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
+                ),
+                ephemeral=True,
+            )
+            return
         if not settings.soundboard_enabled:
             await interaction.response.send_message(
                 embed=error_embed(
@@ -661,9 +695,14 @@ class SoundboardCog(
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted", "Commands are not allowed in this channel."
+                    "Channel Restricted",
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )

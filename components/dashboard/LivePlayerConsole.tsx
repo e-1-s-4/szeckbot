@@ -30,6 +30,7 @@ import {
   Square,
   ThumbsUp,
   Trash2,
+  Undo2,
   Users,
   Volume2,
   VolumeX,
@@ -1398,6 +1399,30 @@ export function LivePlayerConsole({
                   <CopyMinus className="h-3.5 w-3.5" />
                   Dedupe
                 </button>
+                {canControl && playerState?.canUndo && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    title={
+                      playerState.lastUndoLabel
+                        ? `Undo ${playerState.lastUndoLabel}`
+                        : "Undo last queue change"
+                    }
+                    aria-label={
+                      playerState.lastUndoLabel
+                        ? `Undo ${playerState.lastUndoLabel}`
+                        : "Undo last queue change"
+                    }
+                    onClick={() =>
+                      selectedGuildId &&
+                      void postAction(`/guilds/${selectedGuildId}/queue/undo`)
+                    }
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                    Undo
+                  </button>
+                )}
                 {confirmClear && (playerState?.queueLength ?? 0) > 0 ? (
                   <div className="inline-flex items-center gap-1.5">
                     <button

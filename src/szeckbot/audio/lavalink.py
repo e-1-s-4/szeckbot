@@ -1324,7 +1324,7 @@ class LavalinkManager:
         return pos_ms / 1000.0
 
     async def set_volume(self, guild_id: int, volume: int) -> int:
-        clamped = max(0, min(150, int(volume)))
+        clamped = max(0, min(200, int(volume)))
         st = self._state(guild_id)
         st.volume = clamped
         node = self.get_guild_node(guild_id, assign=False)

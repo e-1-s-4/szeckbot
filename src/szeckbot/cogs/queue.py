@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
-from szeckbot.i18n import translate
+from szeckbot.i18n import resolve_locale, translate
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.security.moderation import (
     check_blocked_content,
@@ -416,7 +416,54 @@ class QueueCog(
             actor_id=interaction.user.id,
         )
         await interaction.response.send_message(
-            embed=info_embed("Queue Cleared", f"Removed **{cleared}** queued track(s).")
+            embed=info_embed(
+                "Queue Cleared",
+                f"Removed **{cleared}** queued track(s). Run `/queue undo` to restore."
+                if cleared
+                else "Removed **0** queued track(s).",
+            )
+        )
+
+    @app_commands.command(
+        name="undo", description="Undo the last destructive or reordering queue change"
+    )
+    async def undo_cmd(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can undo queue changes."
+                ),
+                ephemeral=True,
+            )
+            return
+        async with player.lock:
+            result = player.queue.undo()
+            if result is not None:
+                player.schedule_preresolve()
+        if result is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing to Undo", "No recent queue change is available to undo."),
+                ephemeral=True,
+            )
+            return
+        label, count = result
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Queue Restored",
+                f"Undid **{label}** — **{count}** track(s) are back in the queue.",
+            )
         )
 
     @app_commands.command(name="dedupe", description="Remove duplicate tracks from the queue")
@@ -629,10 +676,14 @@ class QueueCog(
 
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -780,10 +831,14 @@ class QueueCog(
 
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )

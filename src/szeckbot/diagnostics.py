@@ -630,4 +630,112 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         )
     )
 
+    ytdlp_status, ytdlp_detail = check_ytdlp_runtime()
+    checks.append(
+        DiagnosticCheck(
+            name="yt_dlp",
+            status=ytdlp_status,
+            detail=ytdlp_detail,
+            required=False,
+        )
+    )
+
+    emoji_status, emoji_detail = check_emoji_pack()
+    checks.append(
+        DiagnosticCheck(
+            name="emoji_pack",
+            status=emoji_status,
+            detail=emoji_detail,
+            required=False,
+        )
+    )
+
+    locale_status, locale_detail = check_locale_catalog()
+    checks.append(
+        DiagnosticCheck(
+            name="locales",
+            status=locale_status,
+            detail=locale_detail,
+            required=False,
+        )
+    )
+
     return PreflightReport(checks=checks)
+
+
+def check_ytdlp_runtime() -> tuple[str, str]:
+    """Check whether yt-dlp is importable or available on PATH."""
+    try:
+        mod = importlib.import_module("yt_dlp")
+        ver = getattr(getattr(mod, "version", None), "__version__", "unknown")
+        return "ok", f"yt-dlp {ver} installed"
+    except Exception:
+        exe = shutil.which("yt-dlp")
+        if exe:
+            return "ok", f"yt-dlp binary found at {exe}"
+    return "warn", "yt-dlp not found (required for YouTube/SoundCloud fallback extraction)"
+
+
+def check_emoji_pack() -> tuple[str, str]:
+    """Verify bundled Application Emoji manifest and PNG/GIF/SVG asset parity."""
+    import json
+
+    assets_root = Path(__file__).resolve().parents[2] / "assets" / "emojis"
+    manifest_path = assets_root / "manifest.json"
+    if not manifest_path.is_file():
+        return "warn", "assets/emojis/manifest.json not found (Unicode fallback will be used)"
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = data.get("emojis", {})
+        if isinstance(entries, dict):
+            names_and_meta = list(entries.items())
+        elif isinstance(entries, list):
+            names_and_meta = [
+                (str(item.get("name", "")), item) for item in entries if isinstance(item, dict)
+            ]
+        else:
+            names_and_meta = []
+        if not names_and_meta:
+            return "warn", "assets/emojis/manifest.json has no emoji entries"
+        missing = 0
+        for name, meta in names_and_meta:
+            if not name:
+                continue
+            rel_file = meta.get("file") if isinstance(meta, dict) else None
+            rel_svg = meta.get("svg") if isinstance(meta, dict) else None
+            has_raster = (
+                (isinstance(rel_file, str) and (assets_root / rel_file).is_file())
+                or (assets_root / "png" / f"{name}.png").is_file()
+                or (assets_root / "png" / f"{name}.gif").is_file()
+            )
+            has_svg = (
+                (isinstance(rel_svg, str) and (assets_root / rel_svg).is_file())
+                or (assets_root / "svg" / f"{name}.svg").is_file()
+            )
+            if not has_raster or not has_svg:
+                missing += 1
+        if missing:
+            return "warn", f"{len(names_and_meta)} manifest emojis, {missing} missing asset(s)"
+        return "ok", f"{len(names_and_meta)} bundled Application Emojis verified"
+    except Exception as exc:
+        return "warn", f"Could not validate emoji manifest: {exc}"
+
+
+def check_locale_catalog() -> tuple[str, str]:
+    """Verify all supported locales define the same translation keys as English."""
+    try:
+        from szeckbot.i18n import MESSAGES
+
+        base_keys = set(MESSAGES.get("en", {}).keys())
+        if not base_keys:
+            return "warn", "English locale catalog is empty"
+        drift = [
+            f"{loc} (missing {len(base_keys - set(entries.keys()))})"
+            for loc, entries in MESSAGES.items()
+            if loc != "en" and base_keys - set(entries.keys())
+        ]
+        if drift:
+            return "warn", f"Locale key drift detected: {', '.join(drift)}"
+        return "ok", f"{len(MESSAGES)} locales synced ({len(base_keys)} keys each)"
+    except Exception as exc:
+        return "warn", f"Could not inspect locale catalog: {exc}"

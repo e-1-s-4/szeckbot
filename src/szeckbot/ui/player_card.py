@@ -25,6 +25,7 @@ from szeckbot.ui.embeds import (
 )
 from szeckbot.ui.views import QueuePaginationView
 from szeckbot.utils.formatting import (
+    escape_discord_md,
     format_compact_duration,
     format_sleek_progress_bar,
     parse_seek_timestamp,
@@ -34,6 +35,7 @@ from szeckbot.utils.permissions import (
     compute_vote_skip_threshold,
     ensure_same_voice,
     is_dj_or_admin,
+    prune_vote_skips,
 )
 
 if TYPE_CHECKING:
@@ -137,8 +139,7 @@ def _sanitize_text(text: str, *, max_len: int = 96) -> str:
 
 
 def _escape_md_link(text: str, *, max_len: int = 96) -> str:
-    sanitized = _sanitize_text(text, max_len=max_len)
-    return sanitized.replace("[", "\\[").replace("]", "\\]")
+    return escape_discord_md(text, fallback="Untitled Track", max_len=max_len)
 
 
 def _format_title_link(title: str, url: str) -> str:
@@ -1089,6 +1090,7 @@ if supports_components_v2():
             vc = player.get_voice_client()
             vc_channel = getattr(vc, "channel", None) if vc is not None else None
             threshold = compute_vote_skip_threshold(vc_channel, settings.vote_skip_ratio)
+            prune_vote_skips(player, vc_channel)
             player.vote_skips.add(member.id)
             votes = len(player.vote_skips)
             if votes >= threshold:
@@ -1568,6 +1570,13 @@ if supports_components_v2():
             )
             await interaction.response.defer(ephemeral=True)
             await player.stop(disconnect=True)
+            # Disable stale controls on the ephemeral More menu so it cannot be re-clicked.
+            for child in self.walk_children():
+                if hasattr(child, "disabled"):
+                    child.disabled = True  # type: ignore[attr-defined]
+            with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                if interaction.message is not None:
+                    await interaction.message.edit(view=self)
             raw_last = recap_data.get("last_title")
             raw_entries = recap_data.get("entries")
             recap = SessionRecapView(

@@ -779,6 +779,49 @@ class FavoritesRepository:
             await self._db.conn.commit()
             return cur.rowcount > 0
 
+    async def toggle_favorite(self, user_id: int, track: TrackInput) -> bool:
+        """Atomically toggle a track in user's favorites. Returns True if now favorited."""
+        clean_url = _clip(track.url, MAX_URL_LEN)
+        async with self._db.lock:
+            exists_cur = await self._db.conn.execute(
+                "SELECT id FROM favorites WHERE user_id = ? AND url = ?",
+                (user_id, clean_url),
+            )
+            existing = await exists_cur.fetchone()
+            if existing is not None:
+                await self._db.conn.execute(
+                    "DELETE FROM favorites WHERE id = ?",
+                    (int(existing["id"]),),
+                )
+                await self._db.conn.commit()
+                return False
+
+            cnt_cur = await self._db.conn.execute(
+                "SELECT COUNT(*) AS cnt FROM favorites WHERE user_id = ?",
+                (user_id,),
+            )
+            cnt_row = await cnt_cur.fetchone()
+            if cnt_row and int(cnt_row["cnt"]) >= MAX_FAVORITES_PER_USER:
+                raise ValueError(f"Maximum favorites limit ({MAX_FAVORITES_PER_USER}) reached.")
+
+            await self._db.conn.execute(
+                """
+                INSERT INTO favorites (user_id, title, url, artist, duration, thumbnail_url, provider)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_id,
+                    _clip(track.title, MAX_TEXT_LEN) or "Unknown Title",
+                    clean_url,
+                    _clip(track.artist, MAX_TEXT_LEN) or "Unknown",
+                    track.duration,
+                    _clip(track.thumbnail_url, MAX_URL_LEN) if track.thumbnail_url else None,
+                    _clip(track.provider, 64) or "youtube",
+                ),
+            )
+            await self._db.conn.commit()
+            return True
+
     async def remove_favorite_by_index(self, user_id: int, index: int) -> FavoriteRecord | None:
         favorites = await self.list_favorites(user_id, limit=MAX_FAVORITES_PER_USER)
         if not (1 <= index <= len(favorites)):

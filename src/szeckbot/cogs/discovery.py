@@ -25,7 +25,7 @@ from szeckbot.providers.smart_dj import plan_smart_dj
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import build_lyrics_embed, error_embed, info_embed, success_embed
 from szeckbot.ui.views import LyricsView, SearchSelectView
-from szeckbot.utils.formatting import format_compact_duration
+from szeckbot.utils.formatting import escape_discord_md, format_compact_duration
 from szeckbot.utils.permissions import can_control_track, ensure_same_voice, is_dj_or_admin
 
 if TYPE_CHECKING:
@@ -141,9 +141,10 @@ class DiscoveryCog(commands.Cog):
         lines: list[str] = []
         for idx, r in enumerate(results, start=1):
             dur = "LIVE" if r.is_live else format_compact_duration(r.duration)
-            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            safe_t = escape_discord_md(r.title, fallback="Untitled Track")
+            safe_a = escape_discord_md(r.artist, fallback="Unknown Artist")
             link = f"[{safe_t}]({r.webpage_url})" if r.webpage_url.startswith("http") else safe_t
-            lines.append(f"`{idx:02d}` **{link}** · {r.artist} · `{dur}`")
+            lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
         embed = info_embed(f"Search Results ({provider_source.title()})", "\n".join(lines))
         if results and results[0].thumbnail_url:
             embed.set_thumbnail(url=results[0].thumbnail_url)
@@ -351,7 +352,8 @@ class DiscoveryCog(commands.Cog):
         )
         started, pos = await player.enqueue_and_play([queued], vc)
         status_note = "Streaming Live" if started else f"Queued **#{pos[0] if pos else 1}**"
-        safe_title = track_meta.title.replace("[", "\\[").replace("]", "\\]")
+        safe_title = escape_discord_md(track_meta.title, fallback="Untitled Station")
+        safe_artist = escape_discord_md(track_meta.artist, fallback="Internet Radio")
         title_link = (
             f"[{safe_title}]({track_meta.webpage_url})"
             if track_meta.webpage_url.startswith("http")
@@ -361,7 +363,7 @@ class DiscoveryCog(commands.Cog):
             "Live Radio",
             (
                 f"### {title_link}\n"
-                f"**{track_meta.artist or 'Internet Radio'}**\n"
+                f"**{safe_artist}**\n"
                 f"-# {status_note}  ·  Added by <@{interaction.user.id}>"
             ),
         )
@@ -461,7 +463,9 @@ class DiscoveryCog(commands.Cog):
                 ):
                     continue
                 try:
-                    check_blocked_content(f"{meta.title} {meta.webpage_url}", settings)
+                    check_blocked_content(
+                        f"{meta.title} {meta.artist} {meta.webpage_url}", settings
+                    )
                 except ValueError:
                     continue
                 seen_urls.add(meta.webpage_url)
@@ -494,13 +498,14 @@ class DiscoveryCog(commands.Cog):
         lines: list[str] = []
         for idx, t in enumerate(chosen, start=1):
             dur = "LIVE" if t.metadata.is_live else format_compact_duration(t.metadata.duration)
-            safe_t = t.metadata.title.replace("[", "\\[").replace("]", "\\]")
+            safe_t = escape_discord_md(t.metadata.title, fallback="Untitled Track")
+            safe_a = escape_discord_md(t.metadata.artist, fallback="Unknown Artist")
             link = (
                 f"[{safe_t}]({t.metadata.webpage_url})"
                 if t.metadata.webpage_url.startswith("http")
                 else safe_t
             )
-            lines.append(f"`{idx:02d}` **{link}** · {t.metadata.artist} · `{dur}`")
+            lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
         filter_note = (
             f"-# Applied preset: **{FILTER_PRESETS[plan.suggested_filter].label}**  ·  Added by <@{interaction.user.id}>"
             if apply_filter
@@ -533,11 +538,13 @@ class DiscoverRadioCog(
         if vc is None or interaction.guild is None:
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -550,7 +557,7 @@ class DiscoverRadioCog(
             await interaction.response.send_message(
                 embed=error_embed(
                     "DJ Mode Active",
-                    translate("permission_dj_only", locale=settings.locale),
+                    translate("permission_dj_only", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -591,12 +598,28 @@ class DiscoverRadioCog(
         recent_urls = await self.bot.history_repo.get_recent_track_urls(
             interaction.guild.id, limit=25
         )
-        candidates = await self.bot.media_resolver.get_related_tracks(
+        raw_candidates = await self.bot.media_resolver.get_related_tracks(
             seed_track,
             exclude_urls=recent_urls,
             limit=8,
             mode="discovery",
         )
+        registry = getattr(self.bot, "provider_registry", None)
+        candidates = []
+        for cand in raw_candidates:
+            if registry is not None and not registry.is_source_allowed(
+                cand.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            ):
+                continue
+            try:
+                check_blocked_content(
+                    f"{cand.title} {cand.artist} {cand.webpage_url}", settings
+                )
+            except ValueError:
+                continue
+            candidates.append(cand)
         if not candidates:
             await interaction.followup.send(
                 embed=error_embed("No Recommendations", "Could not find related recommendations."),
@@ -616,9 +639,10 @@ class DiscoverRadioCog(
         lines = []
         for idx, r in enumerate(candidates, start=1):
             dur = "LIVE" if r.is_live else format_compact_duration(r.duration)
-            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            safe_t = escape_discord_md(r.title, fallback="Untitled Track")
+            safe_a = escape_discord_md(r.artist, fallback="Unknown Artist")
             link = f"[{safe_t}]({r.webpage_url})" if r.webpage_url.startswith("http") else safe_t
-            lines.append(f"`{idx:02d}` **{link}** · {r.artist} · `{dur}`")
+            lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
         embed = info_embed(
             f"Recommended Based on '{seed_track.title}'",
             "\n".join(lines),
@@ -644,10 +668,14 @@ class DiscoverRadioCog(
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -753,7 +781,14 @@ class DiscoverRadioCog(
         )
         user_queued = target_player.queue.count_for_requester(interaction.user.id)
         allowed_tracks: list[QueuedTrack] = []
+        registry = getattr(self.bot, "provider_registry", None)
         for qt in tracks_to_queue[:8]:
+            if registry is not None and not registry.is_source_allowed(
+                qt.metadata.provider,
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            ):
+                continue
             if (
                 not is_dj
                 and len(target_player.queue) + len(allowed_tracks) >= settings.max_queue_size
@@ -773,7 +808,9 @@ class DiscoverRadioCog(
             ):
                 continue
             try:
-                check_blocked_content(f"{qt.metadata.title} {qt.metadata.webpage_url}", settings)
+                check_blocked_content(
+                    f"{qt.metadata.title} {qt.metadata.artist} {qt.metadata.webpage_url}", settings
+                )
             except ValueError:
                 continue
             allowed_tracks.append(qt)
@@ -817,10 +854,14 @@ class DiscoverRadioCog(
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -875,10 +916,14 @@ class DiscoverRadioCog(
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )

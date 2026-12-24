@@ -50,6 +50,7 @@ from szeckbot.utils.permissions import (
     compute_vote_skip_threshold,
     is_bot_owner_async,
     is_dj_or_admin,
+    prune_vote_skips,
 )
 from szeckbot.web.auth import (
     OAUTH_STATE_COOKIE_NAME,
@@ -162,11 +163,19 @@ def _safe_float(value: Any, name: str, *, default: float | None = None) -> float
 def _safe_int(value: Any, name: str, *, default: int | None = None) -> int:
     if value is None and default is not None:
         return default
-    if isinstance(value, bool):
+    if isinstance(value, (bool, float)):
         raise web.HTTPBadRequest(
             text=json.dumps({"error": f"Invalid {name}."}),
             content_type="application/json",
         )
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not re.fullmatch(r"-?\d+", stripped):
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": f"Invalid {name}."}),
+                content_type="application/json",
+            )
+        return int(stripped)
     try:
         parsed = int(value)
     except (TypeError, ValueError) as exc:
@@ -270,6 +279,7 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
         app.router.add_post("/api/guilds/{guild_id}/queue/reverse", self.queue_reverse)
         app.router.add_post("/api/guilds/{guild_id}/queue/dedupe", self.queue_dedupe)
+        app.router.add_post("/api/guilds/{guild_id}/queue/undo", self.queue_undo)
         app.router.add_post("/api/guilds/{guild_id}/queue/clear", self.queue_clear)
         app.router.add_delete("/api/guilds/{guild_id}/queue/{pos}", self.queue_remove)
 
@@ -636,7 +646,13 @@ class ApiRouter:
         redirect_to = f"{self.bot.config.public_url}/"
         resp = web.HTTPFound(location=redirect_to)
         secure_cookie = self.bot.config.public_url.startswith("https://")
-        resp.del_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+        resp.del_cookie(
+            OAUTH_STATE_COOKIE_NAME,
+            path="/",
+            httponly=True,
+            samesite="Lax",
+            secure=secure_cookie,
+        )
         resp.set_cookie(
             SESSION_COOKIE_NAME,
             signed,
@@ -1162,6 +1178,28 @@ class ApiRouter:
 
         raise ValueError("Join a voice channel in Discord or select a target voice channel first.")
 
+    def _select_player_for_vc(
+        self,
+        guild: discord.Guild,
+        member: discord.Member,
+        body: dict[str, Any],
+        guild_id: int,
+        bot_index: int,
+    ) -> tuple[discord.VoiceChannel | discord.StageChannel, Any]:
+        vc_channel = self._resolve_target_voice_channel(guild, member, body, bot_index)
+        if "botIndex" in body or "bot_index" in body:
+            orchestrator = getattr(self.bot, "orchestrator", None)
+            if orchestrator is not None and orchestrator._is_bot_busy_elsewhere(
+                guild_id, bot_index, vc_channel.id
+            ):
+                raise OrchestraBusyError(
+                    "The selected Szeckbot instance is already active in another voice channel."
+                )
+            player = self.bot.players.get(guild_id, bot_index=bot_index)
+        else:
+            player = self.bot.players.for_voice(guild_id, vc_channel.id)
+        return vc_channel, player
+
     async def guild_play(self, request: web.Request) -> web.Response:
         sess = self._require_session(request, mutation=True)
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
@@ -1201,18 +1239,7 @@ class ApiRouter:
             return web.json_response({"error": str(exc)}, status=400)
 
         try:
-            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
-            if "botIndex" in body or "bot_index" in body:
-                orchestrator = getattr(self.bot, "orchestrator", None)
-                if orchestrator is not None and orchestrator._is_bot_busy_elsewhere(
-                    gid, bidx, vc_channel.id
-                ):
-                    raise OrchestraBusyError(
-                        "The selected Szeckbot instance is already active in another voice channel."
-                    )
-                player = self.bot.players.get(gid, bot_index=bidx)
-            else:
-                player = self.bot.players.for_voice(gid, vc_channel.id)
+            vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -1391,6 +1418,7 @@ class ApiRouter:
                 content_type="application/json",
             )
         threshold = compute_vote_skip_threshold(vc_chan, settings.vote_skip_ratio)
+        prune_vote_skips(player, vc_chan)
         player.vote_skips.add(member.id)
         if len(player.vote_skips) >= threshold:
             await player.skip()
@@ -1557,14 +1585,8 @@ class ApiRouter:
 
     async def queue_reorder(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
-        try:
-            from_pos = int(body.get("fromPos", body.get("from_pos", 0)))
-            to_pos = int(body.get("toPos", body.get("to_pos", 0)))
-        except (TypeError, ValueError) as exc:
-            raise web.HTTPBadRequest(
-                text=json.dumps({"error": "Invalid queue positions."}),
-                content_type="application/json",
-            ) from exc
+        from_pos = _safe_int(body.get("fromPos", body.get("from_pos", 0)), "fromPos")
+        to_pos = _safe_int(body.get("toPos", body.get("to_pos", 0)), "toPos")
         async with player.lock:
             try:
                 player.queue.move(from_pos, to_pos)
@@ -1787,6 +1809,25 @@ class ApiRouter:
             }
         )
 
+    async def queue_undo(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, _ = await self._control_guard(request)
+        async with player.lock:
+            result = player.queue.undo()
+            if result is not None:
+                player.schedule_preresolve()
+        if result is None:
+            return web.json_response({"error": "Nothing to undo in the queue."}, status=400)
+        label, count = result
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "label": label,
+                "count": count,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
     async def queue_clear(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, _ = await self._control_guard(request)
         async with player.lock:
@@ -1965,12 +2006,7 @@ class ApiRouter:
         if not items:
             return web.json_response({"error": "Playlist is empty."}, status=400)
         try:
-            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
-            player = (
-                self.bot.players.get(gid, bot_index=bidx)
-                if "botIndex" in body or "bot_index" in body
-                else self.bot.players.for_voice(gid, vc_channel.id)
-            )
+            vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -2138,7 +2174,7 @@ class ApiRouter:
         parsed_dur = (
             dur if isinstance(dur, int) and not isinstance(dur, bool) and dur >= 0 else None
         )
-        added = await self.bot.favorites_repo.add_favorite(
+        added = await self.bot.favorites_repo.toggle_favorite(
             sess.user_id,
             TrackInput(
                 title=title,
@@ -2149,8 +2185,6 @@ class ApiRouter:
                 provider=provider,
             ),
         )
-        if not added:
-            await self.bot.favorites_repo.remove_favorite(sess.user_id, url)
         return web.json_response({"ok": True, "favorited": added})
 
     async def favorites_play(self, request: web.Request) -> web.Response:
@@ -2183,12 +2217,7 @@ class ApiRouter:
         if not favs:
             return web.json_response({"error": "No favorite tracks saved."}, status=400)
         try:
-            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
-            player = (
-                self.bot.players.get(gid, bot_index=bidx)
-                if "botIndex" in body or "bot_index" in body
-                else self.bot.players.for_voice(gid, vc_channel.id)
-            )
+            vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -2673,12 +2702,7 @@ class ApiRouter:
             return web.json_response({"error": str(exc)}, status=400)
 
         try:
-            vc_channel = self._resolve_target_voice_channel(guild, member, body, bidx)
-            player = (
-                self.bot.players.get(gid, bot_index=bidx)
-                if "botIndex" in body or "bot_index" in body
-                else self.bot.players.for_voice(gid, vc_channel.id)
-            )
+            vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 

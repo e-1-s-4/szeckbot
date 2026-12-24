@@ -32,6 +32,7 @@ import {
   Timer,
   Trash2,
   Trophy,
+  Undo2,
   Users,
   Volume2,
   VolumeX,
@@ -1783,6 +1784,7 @@ export function ActivityApp() {
               onChange={(e) => {
                 const nextGid = e.target.value;
                 setSelectedGuildId(nextGid);
+                setSelectedBotIndex(0);
                 const g = guilds.find((item) => item.id === nextGid);
                 setSelectedVoiceChannelId(g?.voiceChannels?.[0]?.id ?? "");
               }}
@@ -2463,8 +2465,31 @@ export function ActivityApp() {
                     </span>
                   )}
                 </span>
-                {canControl && (playerState?.queueLength ?? 0) > 0 && (
+                {canControl && ((playerState?.queueLength ?? 0) > 0 || Boolean(playerState?.canUndo)) && (
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {playerState?.canUndo && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        title={
+                          playerState.lastUndoLabel
+                            ? `Undo ${playerState.lastUndoLabel}`
+                            : "Undo last queue change"
+                        }
+                        aria-label={
+                          playerState.lastUndoLabel
+                            ? `Undo ${playerState.lastUndoLabel}`
+                            : "Undo last queue change"
+                        }
+                        onClick={() =>
+                          void postAction(`/guilds/${selectedGuildId}/queue/undo`)
+                        }
+                        className="inline-flex h-8 items-center gap-1 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        Undo
+                      </button>
+                    )}
                     {(playerState?.queueLength ?? 0) > 1 && (
                       <>
                         <button
@@ -2516,7 +2541,7 @@ export function ActivityApp() {
                         </button>
                       </>
                     )}
-                    {confirmClear ? (
+                    {(playerState?.queueLength ?? 0) > 0 && (confirmClear ? (
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
@@ -2548,7 +2573,7 @@ export function ActivityApp() {
                         <Trash2 className="h-3 w-3" />
                         {dict.activity.clearQueue}
                       </button>
-                    )}
+                    ))}
                   </div>
                 )}
               </div>

@@ -1239,7 +1239,7 @@ class GuildPlayer:
                     self.guild_id,
                     encoded_track=encoded,
                     start_seconds=start_seconds,
-                    volume=min(150, self.volume),
+                    volume=min(200, self.volume),
                     filters=decision.lavalink_filters or {},
                     paused=False,
                 )
@@ -2737,6 +2737,10 @@ class GuildPlayer:
                 return
             was_intentional = self.intentional_disconnect
             self.intentional_disconnect = False
+            if self.session_tracks_played > 0:
+                self.last_session_recap = self.snapshot_session_recap(
+                    reason="Disconnected" if was_intentional else "Voice disconnected"
+                )
             self._clear_ffmpeg_sticky()
             self._preresolved_bridge_encoded.clear()
             self._stop_playback_locked()

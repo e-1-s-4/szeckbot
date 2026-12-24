@@ -12,6 +12,7 @@ from szeckbot.audio.state import PlayerState
 from szeckbot.db.models import GuildSettings
 from szeckbot.providers.models import LyricsResult
 from szeckbot.utils.formatting import (
+    escape_discord_md,
     format_compact_duration,
     format_duration,
     format_sleek_progress_bar,
@@ -37,7 +38,7 @@ _PROVIDER_COLORS: dict[str, int] = {
 
 
 def _escape_link_text(text: str) -> str:
-    return text.replace("[", "\\[").replace("]", "\\]")
+    return escape_discord_md(text, fallback="Untitled Track")
 
 
 def _format_title_link(title: str, url: str) -> str:

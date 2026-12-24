@@ -90,6 +90,31 @@ def compute_vote_skip_threshold(
     return max(1, math.ceil(count * clamped_ratio))
 
 
+def prune_vote_skips(
+    player: GuildPlayer,
+    voice_channel: discord.VoiceChannel | discord.StageChannel | None,
+) -> int:
+    """Remove vote-skips from users who left or deafened in the voice channel.
+
+    Returns the remaining valid vote count.
+    """
+    if not player.vote_skips:
+        return 0
+    if voice_channel is None:
+        player.vote_skips.clear()
+        return 0
+    eligible_ids = {
+        int(m.id)
+        for m in voice_channel.members
+        if not m.bot and (m.voice is None or (not m.voice.deaf and not m.voice.self_deaf))
+    }
+    if eligible_ids:
+        player.vote_skips.intersection_update(eligible_ids)
+    else:
+        player.vote_skips.clear()
+    return len(player.vote_skips)
+
+
 def can_control_track(
     member: discord.Member,
     player: GuildPlayer,

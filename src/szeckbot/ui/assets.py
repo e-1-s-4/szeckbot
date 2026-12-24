@@ -461,10 +461,15 @@ async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
         logger.debug("Could not fetch application emojis: %s", exc)
         return registry
 
+    is_worker_bot = bool(getattr(bot, "is_orchestra_worker", False)) or int(
+        getattr(bot, "bot_index", 0) or 0
+    ) > 0
+    update_global = not is_worker_bot
+
     # Populate immediately so active cards keep working while changed emojis sync.
     if by_name:
         _populate_registry(registry, by_name)
-        if app_id is not None:
+        if app_id is not None and (update_global or not _GLOBAL_EMOJI_REGISTRY._loaded):
             _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
 
     state_path = _emoji_hash_state_path(bot)
@@ -497,7 +502,9 @@ async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
                     updated_count += 1
                     if updated_count <= 6 or updated_count % 20 == 0:
                         _populate_registry(registry, by_name)
-                        if app_id is not None:
+                        if app_id is not None and (
+                            update_global or not _GLOBAL_EMOJI_REGISTRY._loaded
+                        ):
                             _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
                     if state_path is not None:
                         await asyncio.sleep(0.25)
@@ -520,7 +527,7 @@ async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
             _save_hash_state(state_path, full_state, app_key, saved_hashes)
 
     _populate_registry(registry, by_name)
-    if app_id is not None:
+    if app_id is not None and (update_global or not _GLOBAL_EMOJI_REGISTRY._loaded):
         _populate_registry(_GLOBAL_EMOJI_REGISTRY, by_name)
 
     if created_count or updated_count:

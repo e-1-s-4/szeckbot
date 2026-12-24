@@ -30,6 +30,7 @@ from szeckbot.utils.permissions import (
     compute_vote_skip_threshold,
     ensure_same_voice,
     is_dj_or_admin,
+    prune_vote_skips,
 )
 
 if TYPE_CHECKING:
@@ -263,6 +264,7 @@ class NowPlayingView(discord.ui.View):
         vc = player.get_voice_client()
         vc_channel = getattr(vc, "channel", None) if vc is not None else None
         threshold = compute_vote_skip_threshold(vc_channel, settings.vote_skip_ratio)
+        prune_vote_skips(player, vc_channel)
         player.vote_skips.add(member.id)
         votes = len(player.vote_skips)
         if votes >= threshold:
@@ -705,6 +707,39 @@ class NowPlayingView(discord.ui.View):
         await interaction.response.defer()
         await player.apply_filter(profile)
 
+    @discord.ui.button(
+        label="All 27 Effects",
+        emoji="🎚️",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:all_fx",
+        row=4,
+    )
+    async def all_effects_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        if interaction.guild is None:
+            return
+        player = self._get_player(interaction, interaction.guild.id)
+        from szeckbot.ui.player_card import EffectsPickerView, supports_components_v2
+
+        if supports_components_v2():
+            picker = EffectsPickerView(
+                self.bot,
+                interaction.guild.id,
+                active_key=player.filter_profile.key,
+                bot_index=player.bot_index,
+            )
+            await interaction.response.send_message(view=picker, ephemeral=True)
+            return
+        names = ", ".join(f"`{k}`" for k in FILTER_PRESETS)
+        await interaction.response.send_message(
+            embed=info_embed(
+                f"All {len(FILTER_PRESETS)} Audio Effects",
+                f"Apply any preset with `/filter preset <name>`:\n{names}",
+            ),
+            ephemeral=True,
+        )
+
 
 class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
     position_input: discord.ui.TextInput[discord.ui.Modal] = discord.ui.TextInput(
@@ -724,6 +759,21 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
         self._queue_view = queue_view
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if vc is None or not isinstance(interaction.user, discord.Member):
+            return
+        player = self._queue_view.bot.players.get(
+            self._queue_view.guild_id, bot_index=self._queue_view.bot_index
+        )
+        settings = await self._queue_view.bot.settings_repo.get_settings(self._queue_view.guild_id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can jump or reorder tracks."
+                ),
+                ephemeral=True,
+            )
+            return
         try:
             pos = int(self.position_input.value.strip())
         except ValueError:
@@ -733,9 +783,6 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
             )
             return
         raw_target = self.target_input.value.strip()
-        player = self._queue_view.bot.players.get(
-            self._queue_view.guild_id, bot_index=self._queue_view.bot_index
-        )
         if raw_target:
             try:
                 to_pos = int(raw_target)
@@ -933,9 +980,57 @@ class QueuePaginationView(discord.ui.View):
             )
             return
         async with player.lock:
-            player.queue.clear()
+            cleared = player.queue.clear()
         await self.bot.refresh_now_playing_panel(self.guild_id, bot_index=self.bot_index)
         await self._render(interaction, 1)
+        if cleared:
+            with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                await interaction.followup.send(
+                    embed=info_embed(
+                        "Queue Cleared",
+                        f"Removed **{cleared}** queued track(s). Click **Undo** or run `/queue undo` to restore.",
+                    ),
+                    ephemeral=True,
+                )
+
+    @discord.ui.button(label="Undo", emoji="↩️", style=discord.ButtonStyle.secondary, row=1)
+    async def undo_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if vc is None or not isinstance(interaction.user, discord.Member):
+            return
+        player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
+        settings = await self.bot.settings_repo.get_settings(self.guild_id)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or requester can undo queue changes."
+                ),
+                ephemeral=True,
+            )
+            return
+        async with player.lock:
+            res = player.queue.undo()
+            if res is not None:
+                player.schedule_preresolve()
+        if res is None:
+            await interaction.response.send_message(
+                embed=error_embed("Nothing to Undo", "No recent queue change to restore."),
+                ephemeral=True,
+            )
+            return
+        label, count = res
+        await self.bot.refresh_now_playing_panel(self.guild_id, bot_index=self.bot_index)
+        await self._render(interaction, 1)
+        with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Queue Restored",
+                    f"Undid **{label}** — **{count}** track(s) in queue.",
+                ),
+                ephemeral=True,
+            )
 
     async def _render(self, interaction: discord.Interaction, target_page: int) -> None:
         player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
@@ -1329,7 +1424,7 @@ class HelpView(discord.ui.View):
             "`/queue move <from> <to>` / `/queue swap <a> <b>` — Reorder queued tracks\n"
             "`/queue jump <index>` — Jump directly to a queued track\n"
             "`/queue shuffle` / `/queue smartshuffle` / `/queue reverse` — Random, artist-spaced, or reversed order\n"
-            "`/queue dedupe` / `/queue leavecleanup` / `/queue clear` — Clean queue\n"
+            "`/queue dedupe` / `/queue leavecleanup` / `/queue clear` / `/queue undo` — Clean or restore queue\n"
             "`/queue snapshot-save|snapshot-load` — Save or restore queue snapshots\n"
             "`/queue export` / `/queue import <file>` — Export or import JSON queues",
         ),

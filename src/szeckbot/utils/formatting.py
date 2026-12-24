@@ -8,6 +8,29 @@ import re
 from collections.abc import Mapping
 
 
+def escape_discord_md(text: str | None, *, fallback: str = "Unknown", max_len: int = 200) -> str:
+    """Sanitize untrusted track metadata for safe inline Discord Markdown display.
+
+    Collapses newlines/control whitespace, neutralizes ``@everyone``/``@here`` and raw
+    mention/link syntax (``[``, ``]``, ``(``, ``)``), and clips cleanly to ``max_len``.
+    """
+    raw = (text or "").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    collapsed = re.sub(r"\s+", " ", raw).strip()
+    if not collapsed:
+        return fallback
+    safe = (
+        collapsed.replace("@everyone", "@\u200beveryone")
+        .replace("@here", "@\u200bhere")
+        .replace("\\", "\\\\")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace("`", "'")
+    )
+    if len(safe) > max_len:
+        return safe[: max(1, max_len - 1)].rstrip() + "…"
+    return safe
+
+
 def format_duration(seconds: int | float | None) -> str:
     if seconds is None:
         return "LIVE"

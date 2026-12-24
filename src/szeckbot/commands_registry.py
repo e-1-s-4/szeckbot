@@ -151,10 +151,10 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Standard Fisher-Yates shuffle, artist-spaced smart shuffle, or reverse the upcoming queue order.",
     ),
     CommandRegistryEntry(
-        command="/queue dedupe / leavecleanup / clear",
+        command="/queue dedupe / leavecleanup / clear / undo",
         category="Queue",
         permission="DJ / Manage Server",
-        description="Remove normalized duplicates, absent members' requests, or clear the queue.",
+        description="Remove normalized duplicates, absent members' requests, clear the queue, or undo the last destructive/reorder action.",
     ),
     CommandRegistryEntry(
         command="/queue snapshot-save / snapshot-load / export / import",

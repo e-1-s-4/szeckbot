@@ -841,7 +841,8 @@ class Szeckbot(commands.AutoShardedBot):
         ):
             return
         if settings.now_playing_message_id and settings.now_playing_message_id != message_id:
-            await self._retire_previous_now_playing_panel(settings, delete_old=is_cv2)
+            prev_is_cv2 = self._panel_is_cv2.get(guild_id, is_cv2)
+            await self._retire_previous_now_playing_panel(settings, delete_old=prev_is_cv2)
         self._panel_is_cv2[guild_id] = is_cv2
         await self.settings_repo.set_now_playing_message(guild_id, channel_id, message_id)
 
@@ -908,14 +909,23 @@ class Szeckbot(commands.AutoShardedBot):
         if settings.now_playing_message_id and settings.now_playing_channel_id == channel.id:
             with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
                 msg = await channel.fetch_message(settings.now_playing_message_id)
-                if use_cv2:
-                    await msg.edit(view=self.build_now_playing_card_view(player, settings))
+                prev_is_cv2 = self._panel_is_cv2.get(guild_id)
+                msg_flags = getattr(msg, "flags", None)
+                if prev_is_cv2 is None and msg_flags is not None:
+                    prev_is_cv2 = bool(getattr(msg_flags, "components_v2", False))
+                if prev_is_cv2 is not None and prev_is_cv2 != use_cv2:
+                    # Discord rejects editing a message across legacy Embed <-> Components V2 flags.
+                    with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                        await msg.delete()
                 else:
-                    embed = build_now_playing_embed(player, settings)
-                    view = self.build_synced_now_playing_view(player, settings)
-                    await msg.edit(embed=embed, view=view)
-                self._panel_is_cv2[guild_id] = use_cv2
-                return
+                    if use_cv2:
+                        await msg.edit(view=self.build_now_playing_card_view(player, settings))
+                    else:
+                        embed = build_now_playing_embed(player, settings)
+                        view = self.build_synced_now_playing_view(player, settings)
+                        await msg.edit(embed=embed, view=view)
+                    self._panel_is_cv2[guild_id] = use_cv2
+                    return
 
         try:
             if use_cv2:
@@ -996,11 +1006,15 @@ class Szeckbot(commands.AutoShardedBot):
         # Update live Voice Channel Status when enabled (Stage channels & missing perms skipped safely).
         if hasattr(self, "voice_status") and hasattr(self, "players"):
             with contextlib.suppress(Exception):
-                vc_settings = await self.settings_repo.get_settings(guild_id)
-                vc_player = self.players.get(guild_id, bot_index=bot_index)
-                vc = vc_player.get_voice_client()
+                vc_player = (
+                    self.players.get_existing(guild_id, bot_index=bot_index)
+                    if hasattr(self.players, "get_existing")
+                    else self.players.get(guild_id, bot_index=bot_index)
+                )
+                vc = vc_player.get_voice_client() if vc_player is not None else None
                 vc_channel = getattr(vc, "channel", None) if vc is not None else None
-                if vc_channel is not None:
+                if vc_player is not None and vc_channel is not None:
+                    vc_settings = await self.settings_repo.get_settings(guild_id)
                     if vc_settings.voice_channel_status and vc_player.current is not None:
                         meta = vc_player.current.metadata
                         status_txt = format_voice_status_text(

@@ -154,6 +154,8 @@ export interface PlayerStatePayload {
   current: TrackItem | null;
   queue: QueueItem[];
   queueLength: number;
+  canUndo?: boolean;
+  lastUndoLabel?: string | null;
   filterProfile: FilterProfilePayload;
   voteSkips: {
     count: number;

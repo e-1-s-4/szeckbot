@@ -375,6 +375,7 @@ export default function SzeckbotCompanionPage() {
       });
       setGuilds([]);
       setSelectedGuildId(null);
+      setSelectedBotIndex(0);
       setPlayerState(null);
       void loadStatus(false);
     }
@@ -557,7 +558,10 @@ export default function SzeckbotCompanionPage() {
             authLoading={authLoading}
             guilds={guilds}
             selectedGuildId={selectedGuildId}
-            onSelectGuild={setSelectedGuildId}
+            onSelectGuild={(gid) => {
+              setSelectedGuildId(gid);
+              setSelectedBotIndex(0);
+            }}
             selectedBotIndex={selectedBotIndex}
             onSelectBotIndex={setSelectedBotIndex}
             playerState={playerState}
@@ -588,7 +592,10 @@ export default function SzeckbotCompanionPage() {
             auth={auth}
             guilds={guilds}
             selectedGuildId={selectedGuildId}
-            onSelectGuild={setSelectedGuildId}
+            onSelectGuild={(gid) => {
+              setSelectedGuildId(gid);
+              setSelectedBotIndex(0);
+            }}
             apiOpts={apiOpts}
             onLogin={handleLogin}
           />

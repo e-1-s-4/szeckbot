@@ -13,11 +13,11 @@ from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
 from szeckbot.db.repositories import TrackInput
-from szeckbot.i18n import translate
+from szeckbot.i18n import resolve_locale, translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
-from szeckbot.utils.formatting import format_compact_duration
+from szeckbot.utils.formatting import escape_discord_md, format_compact_duration
 from szeckbot.utils.permissions import ensure_same_voice, is_dj_or_admin
 
 if TYPE_CHECKING:
@@ -210,7 +210,7 @@ class PlaylistCog(
         lines: list[str] = []
         for item in items[:20]:
             dur = format_compact_duration(item.duration)
-            safe_t = item.title.replace("[", "\\[").replace("]", "\\]")
+            safe_t = escape_discord_md(item.title, fallback="Untitled Track")
             link = f"[{safe_t}]({item.url})" if item.url.startswith("http") else safe_t
             lines.append(f"`{item.position:02d}` **{link}** · `{dur}`")
         if len(items) > 20:
@@ -240,10 +240,14 @@ class PlaylistCog(
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -266,22 +270,39 @@ class PlaylistCog(
                 disabled_sources_csv=settings.disabled_sources,
             )
             tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
-            inputs = [
-                TrackInput(
-                    title=t.title,
-                    url=t.webpage_url,
-                    artist=t.artist,
-                    duration=t.duration,
-                    thumbnail_url=t.thumbnail_url,
-                    provider=t.provider,
+            inputs: list[TrackInput] = []
+            blocked_skipped = 0
+            for t in tracks:
+                try:
+                    check_blocked_content(f"{t.title} {t.artist} {t.webpage_url}", settings)
+                except ValueError:
+                    blocked_skipped += 1
+                    continue
+                inputs.append(
+                    TrackInput(
+                        title=t.title,
+                        url=t.webpage_url,
+                        artist=t.artist,
+                        duration=t.duration,
+                        thumbnail_url=t.thumbnail_url,
+                        provider=t.provider,
+                    )
                 )
-                for t in tracks
-            ]
+            if not inputs:
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "Moderation Filter",
+                        "No resolved track(s) passed this server's content filter.",
+                    ),
+                    ephemeral=True,
+                )
+                return
             added_cnt = await self.bot.playlist_repo.add_items(pl.id, interaction.user.id, inputs)
+            note = f" (skipped {blocked_skipped} blocked)" if blocked_skipped else ""
             await interaction.followup.send(
                 embed=success_embed(
                     "Playlist Updated",
-                    f"Added **{added_cnt}** track(s) to **{pl.name}**.",
+                    f"Added **{added_cnt}** track(s) to **{pl.name}**{note}.",
                 )
             )
         except (ProviderError, ValueError) as exc:
@@ -402,10 +423,14 @@ class PlaylistCog(
         player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -449,7 +474,7 @@ class PlaylistCog(
             ):
                 continue
             try:
-                check_blocked_content(f"{item.title} {item.url}", settings)
+                check_blocked_content(f"{item.title} {item.artist} {item.url}", settings)
             except ValueError:
                 continue
             queued.append(
@@ -575,10 +600,14 @@ class PlaylistCog(
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -601,14 +630,15 @@ class PlaylistCog(
                 disabled_sources_csv=settings.disabled_sources,
             )
             tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
-            vis = visibility.value if visibility else "private"
-            pl = await self.bot.playlist_repo.create_playlist(
-                interaction.guild.id, interaction.user.id, name, visibility=vis
-            )
-            added = await self.bot.playlist_repo.add_items(
-                pl.id,
-                interaction.user.id,
-                [
+            inputs: list[TrackInput] = []
+            blocked_skipped = 0
+            for t in tracks:
+                try:
+                    check_blocked_content(f"{t.title} {t.artist} {t.webpage_url}", settings)
+                except ValueError:
+                    blocked_skipped += 1
+                    continue
+                inputs.append(
                     TrackInput(
                         title=t.title,
                         url=t.webpage_url,
@@ -617,13 +647,30 @@ class PlaylistCog(
                         thumbnail_url=t.thumbnail_url,
                         provider=t.provider,
                     )
-                    for t in tracks
-                ],
+                )
+            if not inputs:
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "Moderation Filter",
+                        "No resolved track(s) passed this server's content filter.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+            vis = visibility.value if visibility else "private"
+            pl = await self.bot.playlist_repo.create_playlist(
+                interaction.guild.id, interaction.user.id, name, visibility=vis
             )
+            added = await self.bot.playlist_repo.add_items(
+                pl.id,
+                interaction.user.id,
+                inputs,
+            )
+            note = f" (skipped {blocked_skipped} blocked)" if blocked_skipped else ""
             await interaction.followup.send(
                 embed=success_embed(
                     "Playlist Imported",
-                    f"Imported **{added}** track(s) into **{pl.name}**.",
+                    f"Imported **{added}** track(s) into **{pl.name}**{note}.",
                 )
             )
         except (ProviderError, ValueError) as exc:
@@ -804,10 +851,14 @@ class FavoritesCog(
 
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -883,9 +934,10 @@ class FavoritesCog(
         lines = []
         for idx, f in enumerate(favs, start=1):
             dur = format_compact_duration(f.duration)
-            safe_t = f.title.replace("[", "\\[").replace("]", "\\]")
+            safe_t = escape_discord_md(f.title, fallback="Untitled Track")
+            safe_a = escape_discord_md(f.artist, fallback="Unknown Artist")
             link = f"[{safe_t}]({f.url})" if f.url.startswith("http") else safe_t
-            lines.append(f"`{idx:02d}` **{link}** · {f.artist} · `{dur}`")
+            lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
         embed = info_embed(f"{interaction.user.display_name}'s Favorites", "\n".join(lines))
         embed.set_thumbnail(url=interaction.user.display_avatar.url)
         embed.set_footer(text=f"Szeckbot • {len(favs)} saved favorite(s)")
@@ -919,10 +971,14 @@ class FavoritesCog(
         player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -964,7 +1020,7 @@ class FavoritesCog(
             ):
                 continue
             try:
-                check_blocked_content(f"{f.title} {f.url}", settings)
+                check_blocked_content(f"{f.title} {f.artist} {f.url}", settings)
             except ValueError:
                 continue
             queued.append(
@@ -1017,10 +1073,11 @@ class HistoryCog(commands.Cog):
         lines = []
         for r in records:
             dur = format_compact_duration(r.duration)
-            safe_t = r.title.replace("[", "\\[").replace("]", "\\]")
+            safe_t = escape_discord_md(r.title, fallback="Untitled Track")
+            safe_a = escape_discord_md(r.artist, fallback="Unknown Artist")
             link = f"[{safe_t}]({r.url})" if r.url.startswith("http") else safe_t
             status_tag = " *(skipped)*" if getattr(r, "status", "played") == "skipped" else ""
-            lines.append(f"`#{r.id}` **{link}** · {r.artist} · `{dur}`{status_tag}")
+            lines.append(f"`#{r.id}` **{link}** · {safe_a} · `{dur}`{status_tag}")
         title = "Your Recent Plays" if selected == "me" else "Server Playback History"
         embed = info_embed(title, "\n".join(lines))
         if selected == "me":
@@ -1142,20 +1199,28 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             return
         settings = await self.view.bot.settings_repo.get_settings(self.view.guild_id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
+            prefs = await self.view.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate("channel_not_allowed", locale=settings.locale),
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )
             return
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
+            prefs = await self.view.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "DJ Mode Active",
-                    translate("permission_dj_only", locale=settings.locale),
+                    translate(
+                        "permission_dj_only",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
                 ),
                 ephemeral=True,
             )

@@ -49,9 +49,32 @@ def _normalized_track_key(meta: TrackMetadata) -> str:
 class GuildQueue:
     """Thread-unsafe queue operated strictly under GuildPlayer.lock."""
 
-    def __init__(self, *, max_history: int = 50) -> None:
+    def __init__(self, *, max_history: int = 50, max_undo: int = 10) -> None:
         self._items: list[QueuedTrack] = []
         self._history: deque[QueuedTrack] = deque(maxlen=max_history)
+        self._undo_stack: deque[tuple[str, list[QueuedTrack]]] = deque(maxlen=max_undo)
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    @property
+    def last_undo_label(self) -> str | None:
+        return self._undo_stack[-1][0] if self._undo_stack else None
+
+    def _push_undo(self, label: str) -> None:
+        self._undo_stack.append((label, list(self._items)))
+
+    def undo(self) -> tuple[str, int] | None:
+        """Restore the most recent destructive/reordering queue snapshot.
+
+        Returns ``(action_label, restored_count)`` or ``None`` if no snapshot is available.
+        """
+        if not self._undo_stack:
+            return None
+        label, snapshot = self._undo_stack.pop()
+        self._items = list(snapshot)
+        return label, len(self._items)
 
     def __len__(self) -> int:
         return len(self._items)
@@ -124,8 +147,12 @@ class GuildQueue:
 
     def remove_by_requester(self, requester_id: int) -> int:
         before = len(self._items)
-        self._items = [item for item in self._items if item.requester_id != requester_id]
-        return before - len(self._items)
+        kept = [item for item in self._items if item.requester_id != requester_id]
+        removed = before - len(kept)
+        if removed > 0:
+            self._push_undo(f"remove {removed} track(s) by user")
+            self._items = kept
+        return removed
 
     def search(self, query: str) -> list[tuple[int, QueuedTrack]]:
         needle = query.strip().lower()
@@ -181,10 +208,14 @@ class GuildQueue:
         return track, upvoted, new_pos
 
     def shuffle(self) -> None:
+        if len(self._items) >= 2:
+            self._push_undo("shuffle")
         random.shuffle(self._items)
 
     def reverse(self) -> int:
         """Reverse the upcoming queue order in place and return the item count."""
+        if len(self._items) >= 2:
+            self._push_undo("reverse")
         self._items.reverse()
         return len(self._items)
 
@@ -192,6 +223,7 @@ class GuildQueue:
         """Shuffle while spacing out identical artists and pushing recently played tracks later."""
         if len(self._items) < 2:
             return
+        self._push_undo("smart shuffle")
 
         pool = list(self._items)
         random.shuffle(pool)
@@ -232,6 +264,8 @@ class GuildQueue:
 
     def clear(self) -> int:
         count = len(self._items)
+        if count > 0:
+            self._push_undo(f"clear ({count} tracks)")
         self._items.clear()
         return count
 
@@ -250,12 +284,16 @@ class GuildQueue:
                 if norm != "|":
                     seen_norm.add(norm)
                 kept.append(item)
+        if removed > 0:
+            self._push_undo(f"dedupe ({removed} removed)")
         self._items = kept
         return removed
 
     def leave_cleanup(self, present_member_ids: set[int]) -> int:
         kept = [item for item in self._items if item.requester_id in present_member_ids]
         removed = len(self._items) - len(kept)
+        if removed > 0:
+            self._push_undo(f"leave cleanup ({removed} removed)")
         self._items = kept
         return removed
 
