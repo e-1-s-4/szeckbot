@@ -32,6 +32,7 @@ class QueuedTrack:
     sponsor_segments: list[SponsorSegment] = field(default_factory=list)
     retry_count: int = 0
     recovery_attempts: int = 0
+    upvotes: set[int] = field(default_factory=set)
 
 
 def _normalized_artist_key(artist: str) -> str:
@@ -159,6 +160,25 @@ class GuildQueue:
 
     def jump(self, index: int) -> QueuedTrack:
         return self.remove(index)
+
+    def toggle_upvote(self, position: int, user_id: int) -> tuple[QueuedTrack, bool, int]:
+        """Toggle a listener's upvote on a queued track and stably sort higher-voted tracks up.
+
+        Returns ``(track, is_now_upvoted, new_1based_position)``.
+        """
+        if not (1 <= position <= len(self._items)):
+            raise IndexError(f"Queue position {position} is out of range (1..{len(self._items)}).")
+        track = self._items[position - 1]
+        if user_id in track.upvotes:
+            track.upvotes.remove(user_id)
+            upvoted = False
+        else:
+            track.upvotes.add(user_id)
+            upvoted = True
+        # Stable descending sort by vote count keeps ties in original queue order.
+        self._items.sort(key=lambda item: len(item.upvotes), reverse=True)
+        new_pos = next(idx for idx, item in enumerate(self._items, start=1) if item is track)
+        return track, upvoted, new_pos
 
     def shuffle(self) -> None:
         random.shuffle(self._items)

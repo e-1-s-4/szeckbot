@@ -266,11 +266,14 @@ class ApiRouter:
 
         app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
         app.router.add_post("/api/guilds/{guild_id}/queue/jump", self.queue_jump)
+        app.router.add_post("/api/guilds/{guild_id}/queue/vote", self.queue_vote)
         app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
         app.router.add_post("/api/guilds/{guild_id}/queue/reverse", self.queue_reverse)
         app.router.add_post("/api/guilds/{guild_id}/queue/dedupe", self.queue_dedupe)
         app.router.add_post("/api/guilds/{guild_id}/queue/clear", self.queue_clear)
         app.router.add_delete("/api/guilds/{guild_id}/queue/{pos}", self.queue_remove)
+
+        app.router.add_get("/api/guilds/{guild_id}/stats", self.guild_stats)
 
         app.router.add_get("/api/guilds/{guild_id}/playlists", self.playlists_list)
         app.router.add_post("/api/guilds/{guild_id}/playlists", self.playlists_create)
@@ -1591,6 +1594,148 @@ class ApiRouter:
                 "ok": True,
                 "jumpedTitle": jumped.metadata.title,
                 "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def queue_vote(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        pos = _safe_int(body.get("position", body.get("pos", 0)), "queue position")
+        if pos < 1:
+            return web.json_response({"error": "Queue position must be >= 1."}, status=400)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, player=player, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        # Listeners must be in the bot's active voice channel to vote tracks up.
+        vc = player.get_voice_client()
+        vc_chan = getattr(vc, "channel", None) if vc is not None else None
+        if vc_chan is not None and not can_control_track(member, player, settings):
+            member_voice = getattr(member, "voice", None)
+            member_chan = getattr(member_voice, "channel", None) if member_voice else None
+            if member_chan is None or member_chan.id != vc_chan.id:
+                raise web.HTTPForbidden(
+                    text=json.dumps(
+                        {"error": "Join the bot's voice channel to upvote queued tracks."}
+                    ),
+                    content_type="application/json",
+                )
+
+        async with player.lock:
+            try:
+                track, upvoted, new_pos = player.queue.toggle_upvote(pos, member.id)
+                if new_pos != pos:
+                    player.schedule_preresolve()
+            except IndexError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "upvoted": upvoted,
+                "votes": len(track.upvotes),
+                "newPosition": new_pos,
+                "title": track.metadata.title,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def guild_stats(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=False)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        raw_days = (request.query.get("days") or "30").strip().lower()
+        days_map: dict[str, int | None] = {"7": 7, "30": 30, "90": 90, "365": 365, "all": None}
+        if raw_days not in days_map:
+            raw_days = "30"
+        days = days_map[raw_days]
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            player = self.bot.players.get(gid, bot_index=0)
+            guild, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, player=player, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        guild_wrapped, guild_top_provider = await self.bot.history_repo.get_wrapped_summary(
+            guild_id=gid, days=days, top_n=8
+        )
+        user_wrapped, user_top_provider = await self.bot.history_repo.get_wrapped_summary(
+            guild_id=gid, user_id=member.id, days=days, top_n=5
+        )
+        listener_rows = await self.bot.history_repo.get_guild_leaderboard(gid, limit=10)
+        quiz_rows = await self.bot.quiz_repo.get_leaderboard(gid, limit=10)
+
+        def _resolve_name(uid: int) -> str:
+            m = guild.get_member(uid)
+            return str(getattr(m, "display_name", uid)) if m is not None else f"User {str(uid)[-4:]}"
+
+        return web.json_response(
+            {
+                "guildId": str(gid),
+                "period": raw_days,
+                "guild": {
+                    "totalPlays": guild_wrapped.total_plays,
+                    "totalDurationSeconds": guild_wrapped.total_duration_seconds,
+                    "topProvider": guild_top_provider,
+                    "topTracks": [
+                        {"label": e.label, "count": e.count} for e in guild_wrapped.top_tracks
+                    ],
+                    "topArtists": [
+                        {"label": e.label, "count": e.count} for e in guild_wrapped.top_artists
+                    ],
+                },
+                "personal": {
+                    "totalPlays": user_wrapped.total_plays,
+                    "totalDurationSeconds": user_wrapped.total_duration_seconds,
+                    "topProvider": user_top_provider,
+                    "topTracks": [
+                        {"label": e.label, "count": e.count} for e in user_wrapped.top_tracks
+                    ],
+                    "topArtists": [
+                        {"label": e.label, "count": e.count} for e in user_wrapped.top_artists
+                    ],
+                },
+                "listeners": [
+                    {
+                        "rank": idx,
+                        "userId": str(uid),
+                        "name": _resolve_name(uid),
+                        "plays": plays,
+                        "durationSeconds": dur,
+                    }
+                    for idx, (uid, plays, dur) in enumerate(listener_rows, start=1)
+                ],
+                "quizLeaderboard": [
+                    {
+                        "rank": idx,
+                        "userId": str(rec.user_id),
+                        "name": _resolve_name(rec.user_id),
+                        "points": rec.points,
+                        "wins": rec.wins,
+                        "gamesPlayed": rec.games_played,
+                    }
+                    for idx, rec in enumerate(quiz_rows, start=1)
+                ],
             }
         )
 

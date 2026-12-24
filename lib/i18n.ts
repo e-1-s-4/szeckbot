@@ -16,6 +16,7 @@ export interface UiDictionary {
   tabs: {
     player: string;
     filters: string;
+    stats: string;
     overview: string;
     commands: string;
     deploy: string;
@@ -53,6 +54,8 @@ export interface UiDictionary {
     reverseQueue: string;
     dedupeQueue: string;
     clearQueue: string;
+    confirmClear: string;
+    filterQueuePlaceholder: string;
     libraryTitle: string;
     voiceTarget: string;
     volumeLabel: string;
@@ -76,6 +79,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
     tabs: {
       player: "Live Player",
       filters: "Filter Studio",
+      stats: "Wrapped & Stats",
       overview: "Runtime & DB",
       commands: "Commands",
       deploy: "Deployment",
@@ -113,6 +117,8 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       reverseQueue: "Reverse",
       dedupeQueue: "Dedupe",
       clearQueue: "Clear",
+      confirmClear: "Confirm Clear",
+      filterQueuePlaceholder: "Filter queue...",
       libraryTitle: "Playlists & Favorites",
       voiceTarget: "Voice Channel",
       volumeLabel: "Volume",
@@ -134,6 +140,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
     tabs: {
       player: "Reproductor",
       filters: "Estudio DSP",
+      stats: "Resumen y Stats",
       overview: "Estado y BD",
       commands: "Comandos",
       deploy: "Despliegue",
@@ -171,6 +178,8 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       reverseQueue: "Invertir",
       dedupeQueue: "Sin duplicados",
       clearQueue: "Limpiar",
+      confirmClear: "Confirmar",
+      filterQueuePlaceholder: "Filtrar cola...",
       libraryTitle: "Listas y Favoritos",
       voiceTarget: "Canal de voz",
       volumeLabel: "Volumen",
@@ -192,6 +201,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
     tabs: {
       player: "Player ao Vivo",
       filters: "Estúdio DSP",
+      stats: "Resumo e Stats",
       overview: "Execução e BD",
       commands: "Comandos",
       deploy: "Implantação",
@@ -229,6 +239,8 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       reverseQueue: "Inverter",
       dedupeQueue: "Deduplicar",
       clearQueue: "Limpar",
+      confirmClear: "Confirmar",
+      filterQueuePlaceholder: "Filtrar fila...",
       libraryTitle: "Playlists e Favoritos",
       voiceTarget: "Canal de voz",
       volumeLabel: "Volume",
@@ -250,6 +262,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
     tabs: {
       player: "Lecteur Direct",
       filters: "Studio DSP",
+      stats: "Bilan & Stats",
       overview: "Système et BD",
       commands: "Commandes",
       deploy: "Déploiement",
@@ -287,6 +300,8 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       reverseQueue: "Inverser",
       dedupeQueue: "Dédupliquer",
       clearQueue: "Vider",
+      confirmClear: "Confirmer",
+      filterQueuePlaceholder: "Filtrer la file...",
       libraryTitle: "Playlists et Favoris",
       voiceTarget: "Salon vocal",
       volumeLabel: "Volume",
@@ -308,6 +323,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
     tabs: {
       player: "Live-Player",
       filters: "Filter-Studio",
+      stats: "Wrapped & Stats",
       overview: "Laufzeit & DB",
       commands: "Befehle",
       deploy: "Deployment",
@@ -345,6 +361,8 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       reverseQueue: "Umkehren",
       dedupeQueue: "Duplikate",
       clearQueue: "Leeren",
+      confirmClear: "Bestätigen",
+      filterQueuePlaceholder: "Warteschlange filtern...",
       libraryTitle: "Playlists & Favoriten",
       voiceTarget: "Sprachkanal",
       volumeLabel: "Lautstärke",

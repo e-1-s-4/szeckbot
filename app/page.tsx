@@ -4,16 +4,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import Image from "next/image";
 import Link from "next/link";
 import {
+  Disc3,
   LogOut,
   Pause,
   Play,
   SkipForward,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { CommandExplorer } from "@/components/dashboard/CommandExplorer";
 import { DeploymentGuide } from "@/components/dashboard/DeploymentGuide";
 import { FilterStudio } from "@/components/dashboard/FilterStudio";
 import { LivePlayerConsole } from "@/components/dashboard/LivePlayerConsole";
 import { StatusPayload, TelemetryPanel } from "@/components/dashboard/TelemetryPanel";
+import { WrappedStatsPanel } from "@/components/dashboard/WrappedStatsPanel";
 import {
   ApiClientOptions,
   AuthMePayload,
@@ -36,11 +40,12 @@ import {
   writeStoredUiLocale,
 } from "@/lib/i18n";
 
-type TabId = "player" | "filters" | "overview" | "commands" | "deploy";
+type TabId = "player" | "filters" | "stats" | "overview" | "commands" | "deploy";
 
 const TAB_ITEMS: Array<{ id: TabId }> = [
   { id: "player" },
   { id: "filters" },
+  { id: "stats" },
   { id: "overview" },
   { id: "commands" },
   { id: "deploy" },
@@ -71,6 +76,7 @@ export default function SzeckbotCompanionPage() {
   });
   const [displayPosition, setDisplayPosition] = useState(0);
   const lastSeqRef = useRef<number>(0);
+  const lastNonZeroVolumeRef = useRef<number>(80);
 
   const apiOpts: ApiClientOptions = useMemo(
     () => ({
@@ -89,6 +95,9 @@ export default function SzeckbotCompanionPage() {
       lastSeqRef.current = seq;
     }
     setPlayerState(next);
+    if (typeof next.volume === "number" && next.volume > 0) {
+      lastNonZeroVolumeRef.current = next.volume;
+    }
     const pos = next.positionSeconds || 0;
     syncAnchorRef.current = {
       pos,
@@ -392,9 +401,35 @@ export default function SzeckbotCompanionPage() {
     }
   };
 
+  const miniToggleMute = async () => {
+    if (!selectedGuildId || !playerState) {
+      return;
+    }
+    const nextVol = playerState.volume === 0 ? lastNonZeroVolumeRef.current || 80 : 0;
+    try {
+      const res = await apiRequest<{ state?: PlayerStatePayload }>(
+        `/guilds/${selectedGuildId}/player/volume?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ botIndex: selectedBotIndex, volume: nextVol }),
+        },
+        apiOpts,
+      );
+      if (res.state) {
+        applyPlayerState(res.state);
+      }
+    } catch {
+      // handled cleanly inside full player tab
+    }
+  };
+
   const showMiniBar = Boolean(
     activeTab !== "player" && auth?.authenticated && playerState?.current,
   );
+  const miniProgressPct =
+    trackDuration > 0 && !playerState?.current?.isLive
+      ? Math.min(100, Math.max(0, (displayPosition / trackDuration) * 100))
+      : 0;
 
   return (
     <div className="min-h-screen bg-[#0B0E14] text-[#F1F5F9]">
@@ -548,6 +583,16 @@ export default function SzeckbotCompanionPage() {
             onApplied={() => void fetchPlayerState()}
           />
         )}
+        {activeTab === "stats" && (
+          <WrappedStatsPanel
+            auth={auth}
+            guilds={guilds}
+            selectedGuildId={selectedGuildId}
+            onSelectGuild={setSelectedGuildId}
+            apiOpts={apiOpts}
+            onLogin={handleLogin}
+          />
+        )}
         {activeTab === "overview" && (
           <TelemetryPanel
             status={status}
@@ -567,37 +612,74 @@ export default function SzeckbotCompanionPage() {
       {/* Persistent Compact Mini-Player Bar on Secondary Tabs */}
       {showMiniBar && playerState?.current && (
         <div className="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#121722]/95 backdrop-blur-md">
+          <div className="h-[2px] w-full bg-white/10">
+            <div
+              className="h-full bg-indigo-400 transition-[width] duration-200"
+              style={{ width: `${playerState.current.isLive ? 100 : miniProgressPct}%` }}
+            />
+          </div>
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
             <button
               type="button"
               onClick={() => setActiveTab("player")}
-              className="min-w-0 text-left cursor-pointer"
+              className="flex min-w-0 items-center gap-3 text-left cursor-pointer"
             >
-              <div className="truncate text-xs font-semibold text-slate-100">
-                {playerState.current.title}
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded border border-white/10 bg-[#0D111A]">
+                {playerState.current.thumbnailUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={playerState.current.thumbnailUrl}
+                    alt={playerState.current.title}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <Disc3 className="h-4 w-4 text-slate-500" />
+                )}
               </div>
-              <div className="truncate font-mono text-[11px] text-slate-400 tabular-nums">
-                {playerState.current.artist} · {formatDuration(displayPosition)} /{" "}
-                {formatDuration(playerState.current.duration)}
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-slate-100">
+                  {playerState.current.title}
+                </div>
+                <div className="truncate font-mono text-[11px] text-slate-400 tabular-nums">
+                  {playerState.current.artist} · {formatDuration(displayPosition)} /{" "}
+                  {playerState.current.isLive ? "LIVE" : formatDuration(playerState.current.duration)}{" "}
+                  · {(playerState.activeBackend ?? playerState.audioBackend ?? "ffmpeg").toUpperCase()}
+                </div>
               </div>
             </button>
 
             <div className="flex items-center gap-2 shrink-0">
               {playerState.permissions.canControl && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void miniControl(playerState.state === "playing" ? "pause" : "resume")
-                  }
-                  aria-label={playerState.state === "playing" ? "Pause" : "Resume"}
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-indigo-500 text-white hover:bg-indigo-400 cursor-pointer"
-                >
-                  {playerState.state === "playing" ? (
-                    <Pause className="h-4 w-4" />
-                  ) : (
-                    <Play className="h-4 w-4" />
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void miniToggleMute()}
+                    aria-label={playerState.volume === 0 ? "Unmute" : "Mute"}
+                    title={`Volume: ${playerState.volume}%`}
+                    className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 font-mono text-[11px] text-slate-300 hover:bg-white/10 cursor-pointer"
+                  >
+                    {playerState.volume === 0 ? (
+                      <VolumeX className="h-3.5 w-3.5 text-rose-400" />
+                    ) : (
+                      <Volume2 className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                    <span className="tabular-nums">{playerState.volume}%</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void miniControl(playerState.state === "playing" ? "pause" : "resume")
+                    }
+                    aria-label={playerState.state === "playing" ? "Pause" : "Resume"}
+                    className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-indigo-500 text-white hover:bg-indigo-400 cursor-pointer"
+                  >
+                    {playerState.state === "playing" ? (
+                      <Pause className="h-4 w-4" />
+                    ) : (
+                      <Play className="h-4 w-4" />
+                    )}
+                  </button>
+                </>
               )}
               <button
                 type="button"

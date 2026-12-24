@@ -72,6 +72,17 @@ export interface QueueItem {
   requesterId: string;
   requesterName: string;
   browserPlayable: boolean;
+  upvotes?: number;
+  userUpvoted?: boolean;
+}
+
+export interface QueueVoteResponse {
+  ok: boolean;
+  upvoted: boolean;
+  votes: number;
+  newPosition: number;
+  title: string;
+  state?: PlayerStatePayload;
 }
 
 export interface FilterProfilePayload {
@@ -281,6 +292,36 @@ export interface QuizStatePayload {
 export interface QuizSnapshotResponse {
   quiz: QuizStatePayload;
   leaderboard: QuizLeaderboardEntry[];
+}
+
+export interface RankedStatsEntry {
+  label: string;
+  count: number;
+}
+
+export interface WrappedSummaryPayload {
+  totalPlays: number;
+  totalDurationSeconds: number;
+  topProvider: string;
+  topTracks: RankedStatsEntry[];
+  topArtists: RankedStatsEntry[];
+}
+
+export interface GuildListenerLeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  plays: number;
+  durationSeconds: number;
+}
+
+export interface GuildStatsResponse {
+  guildId: string;
+  period: "7" | "30" | "90" | "365" | "all";
+  guild: WrappedSummaryPayload;
+  personal: WrappedSummaryPayload;
+  listeners: GuildListenerLeaderboardEntry[];
+  quizLeaderboard: QuizLeaderboardEntry[];
 }
 
 export interface GuildSettingsPayload {

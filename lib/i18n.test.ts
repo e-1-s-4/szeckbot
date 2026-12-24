@@ -25,6 +25,7 @@ test("every supported locale provides complete non-empty UI translations", () =>
     const dict = UI_TRANSLATIONS[locale];
     assert.ok(dict.tabs.player.length > 0);
     assert.ok(dict.tabs.filters.length > 0);
+    assert.ok(dict.tabs.stats.length > 0);
     assert.ok(dict.tabs.overview.length > 0);
     assert.ok(dict.tabs.commands.length > 0);
     assert.ok(dict.tabs.deploy.length > 0);
@@ -37,6 +38,8 @@ test("every supported locale provides complete non-empty UI translations", () =>
     assert.ok(dict.activity.reverseQueue.length > 0);
     assert.ok(dict.activity.dedupeQueue.length > 0);
     assert.ok(dict.activity.clearQueue.length > 0);
+    assert.ok(dict.activity.confirmClear.length > 0);
+    assert.ok(dict.activity.filterQueuePlaceholder.length > 0);
     assert.ok(dict.activity.libraryTitle.length > 0);
     assert.ok(dict.activity.voiceTarget.length > 0);
     assert.ok(dict.activity.volumeLabel.length > 0);

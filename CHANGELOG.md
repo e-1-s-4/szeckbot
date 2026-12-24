@@ -32,6 +32,13 @@
 - **Fixed** Docker packaging of the 83-emoji Application Emoji pack (`COPY assets ./assets` in `Dockerfile` and multi-root `_resolve_emoji_assets_dir()` in `src/szeckbot/ui/assets.py`).
 - **Polished** Activity queue drag-and-drop (`dragOverPos` drop indicator and `onDragEnd`/`onDragLeave` cleanup) and filtered-queue drag guard in `LivePlayerConsole.tsx`.
 
+### UX & Community Polish Pass
+- **Added** live queue voting (`QueuedTrack.upvotes`, `GuildQueue.toggle_upvote`, `POST /api/guilds/{guild_id}/queue/vote`, and real-time WebSocket overlays) with upvote buttons in both `LivePlayerConsole` and Discord Activity.
+- **Added** live **Wrapped & Stats** tab (`components/dashboard/WrappedStatsPanel.tsx`) backed by `GET /api/guilds/{guild_id}/stats` (SQLite `play_history` and `quiz_scores`), with period switching (`7d`, `30d`, `90d`, `1y`, `all`), personal & server summaries, top tracks/artists bars, Top Listeners, and Music Trivia standings.
+- **Upgraded** Companion Console & Activity ergonomics: enhanced persistent mini-player bar (artwork thumbnail, progress strip, mute/unmute toggle), one-click **Smart DJ mood chips**, inline **Clear queue** confirmation safeguards, queue search filter + global keyboard shortcuts (`Space`, `ArrowLeft`/`ArrowRight`, `M`) in Activity, and 5-locale translation parity (`lib/i18n.ts`).
+- **Compacted** `MoreMenuView` in `src/szeckbot/ui/player_card.py` using `ActionRow`s (freeing ~16 CV2 component slots while keeping all handlers) and added **Reverse** and **Jump / Move** modal controls on `QueuePaginationView` in `src/szeckbot/ui/views.py`.
+- **Added** `tests/test_queue_voting_unittest.py` covering queue voting stability/toggling, `MoreMenuView` CV2 compaction, `QueuePaginationView` row limits, and new API route registration.
+
 ## [2.3.0] - 2026-12-19
 
 ### AudioBackend Abstraction, Hardening, Operations & Repo Standardization

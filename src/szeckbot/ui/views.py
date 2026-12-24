@@ -706,6 +706,84 @@ class NowPlayingView(discord.ui.View):
         await player.apply_filter(profile)
 
 
+class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
+    position_input: discord.ui.TextInput[discord.ui.Modal] = discord.ui.TextInput(
+        label="Track # in queue",
+        placeholder="e.g. 3",
+        max_length=4,
+    )
+    target_input: discord.ui.TextInput[discord.ui.Modal] = discord.ui.TextInput(
+        label="Move to # (leave blank to play now)",
+        placeholder="e.g. 1 (optional)",
+        required=False,
+        max_length=4,
+    )
+
+    def __init__(self, queue_view: QueuePaginationView) -> None:
+        super().__init__()
+        self._queue_view = queue_view
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            pos = int(self.position_input.value.strip())
+        except ValueError:
+            await interaction.response.send_message(
+                embed=error_embed("Invalid Position", "Enter a valid queue track number."),
+                ephemeral=True,
+            )
+            return
+        raw_target = self.target_input.value.strip()
+        player = self._queue_view.bot.players.get(
+            self._queue_view.guild_id, bot_index=self._queue_view.bot_index
+        )
+        if raw_target:
+            try:
+                to_pos = int(raw_target)
+            except ValueError:
+                await interaction.response.send_message(
+                    embed=error_embed("Invalid Destination", "Enter a valid destination number."),
+                    ephemeral=True,
+                )
+                return
+            async with player.lock:
+                try:
+                    moved = player.queue.move(pos, to_pos)
+                    player.schedule_preresolve()
+                except IndexError as exc:
+                    await interaction.response.send_message(
+                        embed=error_embed("Out of Range", str(exc)), ephemeral=True
+                    )
+                    return
+            await self._queue_view.bot.refresh_now_playing_panel(
+                self._queue_view.guild_id, bot_index=self._queue_view.bot_index
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Track Moved", f"Moved **{moved.metadata.title}** to position **#{to_pos}**."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        async with player.lock:
+            try:
+                jumped = player.queue.jump(pos)
+            except IndexError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Out of Range", str(exc)), ephemeral=True
+                )
+                return
+        await interaction.response.defer(ephemeral=True)
+        await player.play_immediately(jumped)
+        await self._queue_view.bot.refresh_now_playing_panel(
+            self._queue_view.guild_id, bot_index=self._queue_view.bot_index
+        )
+        await interaction.followup.send(
+            embed=success_embed("Jumped to Track", f"Now playing **{jumped.metadata.title}**."),
+            ephemeral=True,
+        )
+
+
 class QueuePaginationView(discord.ui.View):
     """Interactive pagination and quick-control view for /queue view."""
 
@@ -732,27 +810,29 @@ class QueuePaginationView(discord.ui.View):
         self.prev_page.disabled = self.page <= 1
         self.next_page.disabled = self.page >= self.total_pages
         self.shuffle_btn.disabled = q_len < 2
+        self.reverse_btn.disabled = q_len < 2
+        self.jump_btn.disabled = q_len == 0
         self.clear_btn.disabled = q_len == 0
 
-    @discord.ui.button(label="Previous", emoji="◀️", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Previous", emoji="◀️", style=discord.ButtonStyle.secondary, row=0)
     async def prev_page(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
         await self._render(interaction, self.page - 1)
 
-    @discord.ui.button(label="Refresh", emoji="🔄", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Refresh", emoji="🔄", style=discord.ButtonStyle.primary, row=0)
     async def refresh_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
         await self._render(interaction, self.page)
 
-    @discord.ui.button(label="Next", emoji="▶️", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Next", emoji="▶️", style=discord.ButtonStyle.secondary, row=0)
     async def next_page(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
         await self._render(interaction, self.page + 1)
 
-    @discord.ui.button(label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary, row=1)
     async def shuffle_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
@@ -781,7 +861,61 @@ class QueuePaginationView(discord.ui.View):
         await self.bot.refresh_now_playing_panel(self.guild_id, bot_index=self.bot_index)
         await self._render(interaction, 1)
 
-    @discord.ui.button(label="Clear", emoji="🗑️", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Reverse", emoji="🔁", style=discord.ButtonStyle.secondary, row=1)
+    async def reverse_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if vc is None or not isinstance(interaction.user, discord.Member):
+            return
+        player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
+        settings = await self.bot.settings_repo.get_settings(self.guild_id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "DJ role required to reverse the queue."),
+                ephemeral=True,
+            )
+            return
+        async with player.lock:
+            if len(player.queue) < 2:
+                await interaction.response.send_message(
+                    embed=error_embed("Nothing to Reverse", "Need at least 2 queued tracks."),
+                    ephemeral=True,
+                )
+                return
+            player.queue.reverse()
+            player.schedule_preresolve()
+        await self.bot.refresh_now_playing_panel(self.guild_id, bot_index=self.bot_index)
+        await self._render(interaction, 1)
+
+    @discord.ui.button(label="Jump / Move", emoji="↗️", style=discord.ButtonStyle.secondary, row=1)
+    async def jump_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if vc is None or not isinstance(interaction.user, discord.Member):
+            return
+        player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
+        settings = await self.bot.settings_repo.get_settings(self.guild_id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed("Permission Required", "DJ role required to jump or move tracks."),
+                ephemeral=True,
+            )
+            return
+        if len(player.queue) == 0:
+            await interaction.response.send_message(
+                embed=error_embed("Queue Empty", "Add a track to the queue first."),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_modal(_QueueJumpModal(self))
+
+    @discord.ui.button(label="Clear", emoji="🗑️", style=discord.ButtonStyle.danger, row=1)
     async def clear_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:

@@ -123,6 +123,8 @@ async def _serialize_base_guild_state(
             "requesterId": str(qt.requester_id),
             "requesterName": qt.requester_name,
             "browserPlayable": is_browser_playable(qt.metadata),
+            "upvotes": len(qt.upvotes),
+            "userUpvoted": False,
         }
         for idx, qt in enumerate(player.queue.items, start=1)
     ]
@@ -227,6 +229,14 @@ def _apply_member_overlay(
     user_voted = bool(member is not None and member.id in player.vote_skips)
     out = dict(base_state)
     out["voteSkips"] = {**base_state["voteSkips"], "userVoted": user_voted}
+    raw_queue = base_state.get("queue", [])
+    if member is not None and raw_queue:
+        live_items = player.queue.items
+        if len(live_items) == len(raw_queue):
+            out["queue"] = [
+                {**item, "userUpvoted": member.id in qt.upvotes}
+                for item, qt in zip(raw_queue, live_items, strict=True)
+            ]
     out["permissions"] = {
         "role": role,
         "canControl": can_ctrl,

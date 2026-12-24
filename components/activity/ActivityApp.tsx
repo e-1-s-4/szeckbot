@@ -28,6 +28,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  ThumbsUp,
   Timer,
   Trash2,
   Trophy,
@@ -43,6 +44,7 @@ import {
   LyricsPayload,
   PlayerStatePayload,
   PlaylistItem,
+  QueueVoteResponse,
   QuizLeaderboardEntry,
   QuizSnapshotResponse,
   QuizStatePayload,
@@ -71,6 +73,15 @@ type ActivityTab = "queue" | "lyrics" | "trivia" | "room";
 type VisualizerMode = "spectrum" | "wave" | "orb";
 
 const getServerLocale = (): UiLocale => "en";
+
+const SMART_DJ_MOODS = [
+  "Chill Lo-Fi",
+  "Late-Night Synthwave",
+  "High-Energy Workout",
+  "Focus Instrumental",
+  "Indie Sunset",
+  "Party Hits",
+] as const;
 
 interface FloatingBurst {
   id: number;
@@ -240,6 +251,8 @@ export function ActivityApp() {
   const [djApplyFilter, setDjApplyFilter] = useState(false);
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
   const [dragOverPos, setDragOverPos] = useState<number | null>(null);
+  const [queueFilter, setQueueFilter] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
 
   // Synced position clock + interactive seek/volume drafts
   const syncAnchorRef = useRef<{ pos: number; atMs: number; speed: number }>({
@@ -1308,56 +1321,123 @@ export function ActivityApp() {
     };
   }, [playbackState, effectiveSpeed, bassBoost, streamSrc, vizMode, currentIsLive, activeFilterKey]);
 
-  const postAction = async (
-    subpath: string,
-    body?: Record<string, unknown>,
-    method: "POST" | "DELETE" = "POST",
-  ) => {
-    if (!selectedGuildId) {
+  const hasActiveVoiceChannel = Boolean(playerState?.voiceChannel);
+
+  const postAction = useCallback(
+    async (
+      subpath: string,
+      body?: Record<string, unknown>,
+      method: "POST" | "DELETE" = "POST",
+    ) => {
+      if (!selectedGuildId) {
+        return;
+      }
+      setBusy(true);
+      setNotice(null);
+      try {
+        const sep = subpath.includes("?") ? "&" : "?";
+        const payloadBody =
+          method !== "DELETE"
+            ? {
+                botIndex: selectedBotIndex,
+                ...(selectedVoiceChannelId && !hasActiveVoiceChannel
+                  ? { voiceChannelId: selectedVoiceChannelId }
+                  : {}),
+                ...(body || {}),
+              }
+            : undefined;
+        const res = await apiRequest<{
+          state?: PlayerStatePayload;
+          message?: string;
+          queuedCount?: number;
+        }>(
+          `${subpath}${sep}bot_index=${selectedBotIndex}`,
+          {
+            method,
+            ...(payloadBody ? { body: JSON.stringify(payloadBody) } : {}),
+          },
+          apiOpts,
+        );
+        if (res.state) {
+          applyPlayerState(res.state);
+        } else if (typeof res.queuedCount === "number") {
+          await fetchPlayerState();
+        }
+        if (res.message) {
+          setNotice(res.message);
+        } else if (typeof res.queuedCount === "number" && res.queuedCount > 0) {
+          setNotice(`Queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`);
+        }
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : "Action failed.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      selectedGuildId,
+      selectedBotIndex,
+      selectedVoiceChannelId,
+      hasActiveVoiceChannel,
+      apiOpts,
+      applyPlayerState,
+      fetchPlayerState,
+    ],
+  );
+
+  // Global keyboard shortcuts (Space play/pause, ArrowLeft/ArrowRight ±10s, M mute)
+  useEffect(() => {
+    if (!boot || boot.mode === "unconfigured" || !selectedGuildId || !playerState?.permissions.canControl) {
       return;
     }
-    setBusy(true);
-    setNotice(null);
-    try {
-      const sep = subpath.includes("?") ? "&" : "?";
-      const payloadBody =
-        method !== "DELETE"
-          ? {
-              botIndex: selectedBotIndex,
-              ...(selectedVoiceChannelId && !playerState?.voiceChannel
-                ? { voiceChannelId: selectedVoiceChannelId }
-                : {}),
-              ...(body || {}),
-            }
-          : undefined;
-      const res = await apiRequest<{
-        state?: PlayerStatePayload;
-        message?: string;
-        queuedCount?: number;
-      }>(
-        `${subpath}${sep}bot_index=${selectedBotIndex}`,
-        {
-          method,
-          ...(payloadBody ? { body: JSON.stringify(payloadBody) } : {}),
-        },
-        apiOpts,
-      );
-      if (res.state) {
-        applyPlayerState(res.state);
-      } else if (typeof res.queuedCount === "number") {
-        await fetchPlayerState();
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
       }
-      if (res.message) {
-        setNotice(res.message);
-      } else if (typeof res.queuedCount === "number" && res.queuedCount > 0) {
-        setNotice(`Queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`);
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
       }
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Action failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
+      if (e.code === "Space" && (playerState.state === "playing" || playerState.state === "paused")) {
+        e.preventDefault();
+        void postAction(
+          `/guilds/${selectedGuildId}/player/${playerState.state === "playing" ? "pause" : "resume"}`,
+        );
+      } else if (
+        e.code === "ArrowLeft" &&
+        playerState.current &&
+        !playerState.current.isLive &&
+        playerState.current.duration
+      ) {
+        e.preventDefault();
+        void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+          seconds: Math.max(0, Math.floor(displayPosition - 10)),
+        });
+      } else if (
+        e.code === "ArrowRight" &&
+        playerState.current &&
+        !playerState.current.isLive &&
+        playerState.current.duration
+      ) {
+        e.preventDefault();
+        void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+          seconds: Math.min(playerState.current.duration, Math.floor(displayPosition + 10)),
+        });
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        const nextVol = playerState.volume === 0 ? lastNonZeroVolumeRef.current || 80 : 0;
+        void postAction(`/guilds/${selectedGuildId}/player/volume`, { volume: nextVol });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [boot, selectedGuildId, playerState, displayPosition, postAction]);
 
   const handleStartQuiz = async () => {
     if (!selectedGuildId) {
@@ -1474,9 +1554,9 @@ export function ActivityApp() {
     await postAction(`/guilds/${selectedGuildId}/play`, { query, playNext });
   };
 
-  const handleSmartDj = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedGuildId || !djPrompt.trim()) {
+  const runSmartDj = async (rawPrompt: string) => {
+    const prompt = rawPrompt.trim();
+    if (!selectedGuildId || !prompt) {
       return;
     }
     setBusy(true);
@@ -1487,7 +1567,7 @@ export function ActivityApp() {
         {
           method: "POST",
           body: JSON.stringify({
-            prompt: djPrompt.trim(),
+            prompt,
             applyFilter: djApplyFilter,
             botIndex: selectedBotIndex,
             ...(selectedVoiceChannelId && !playerState?.voiceChannel
@@ -1508,6 +1588,44 @@ export function ActivityApp() {
       );
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Smart DJ failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSmartDj = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSmartDj(djPrompt);
+  };
+
+  const handleQueueVote = async (position: number) => {
+    if (!selectedGuildId) {
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<QueueVoteResponse>(
+        `/guilds/${selectedGuildId}/queue/vote?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ position, botIndex: selectedBotIndex }),
+        },
+        apiOpts,
+      );
+      if (res.state) {
+        applyPlayerState(res.state);
+      } else {
+        await fetchPlayerState();
+      }
+      const movedNote = res.newPosition !== position ? ` (moved to #${res.newPosition})` : "";
+      setNotice(
+        res.upvoted
+          ? `Upvoted '${res.title}'${movedNote}.`
+          : `Removed upvote for '${res.title}'.`,
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Could not vote on track.");
     } finally {
       setBusy(false);
     }
@@ -1609,6 +1727,15 @@ export function ActivityApp() {
     (sum, item) => sum + (item.duration ?? 0),
     0,
   );
+  const normalizedQueueFilter = queueFilter.trim().toLowerCase();
+  const visibleQueue = normalizedQueueFilter
+    ? (playerState?.queue ?? []).filter(
+        (item) =>
+          item.title.toLowerCase().includes(normalizedQueueFilter) ||
+          item.artist.toLowerCase().includes(normalizedQueueFilter) ||
+          item.requesterName.toLowerCase().includes(normalizedQueueFilter),
+      )
+    : (playerState?.queue ?? []);
   const displayedVolume = volumeDraft ?? playerState?.volume ?? 80;
   const hasAnsweredCurrentRound =
     (quiz.round != null && answeredRound === quiz.round) ||
@@ -2228,6 +2355,21 @@ export function ActivityApp() {
                     )}
                   </form>
 
+                  <div className="flex flex-wrap gap-1.5">
+                    {SMART_DJ_MOODS.map((mood) => (
+                      <button
+                        key={mood}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runSmartDj(mood)}
+                        className="inline-flex h-7 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-300 hover:border-indigo-400/50 hover:text-indigo-100 disabled:opacity-45 cursor-pointer"
+                      >
+                        <Sparkles className="h-3 w-3 text-indigo-400" />
+                        <span>{mood}</span>
+                      </button>
+                    ))}
+                  </div>
+
                   {showRadioPicker && radioStations.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 rounded-md border border-white/10 bg-[#0D111A] p-2.5">
                       {radioStations.map((st) => (
@@ -2374,35 +2516,87 @@ export function ActivityApp() {
                         </button>
                       </>
                     )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void postAction(`/guilds/${selectedGuildId}/queue/clear`)}
-                      className="inline-flex h-8 items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      {dict.activity.clearQueue}
-                    </button>
+                    {confirmClear ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirmClear(false);
+                            void postAction(`/guilds/${selectedGuildId}/queue/clear`);
+                          }}
+                          className="inline-flex h-8 items-center gap-1 rounded border border-rose-500/50 bg-rose-500/20 px-2.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/30 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {dict.activity.confirmClear}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClear(false)}
+                          className="inline-flex h-8 items-center rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300 hover:bg-white/5 cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setConfirmClear(true)}
+                        className="inline-flex h-8 items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {dict.activity.clearQueue}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
+
+              {Boolean(playerState?.queue.length) && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    type="text"
+                    value={queueFilter}
+                    onChange={(e) => setQueueFilter(e.target.value)}
+                    placeholder={dict.activity.filterQueuePlaceholder}
+                    aria-label={dict.activity.filterQueuePlaceholder}
+                    className="h-8 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                  />
+                  {queueFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setQueueFilter("")}
+                      aria-label="Clear queue filter"
+                      className="absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {!playerState?.queue.length ? (
                 <p className="py-5 text-center text-xs text-slate-500">
                   {dict.activity.queueEmpty}
                 </p>
+              ) : visibleQueue.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-400">
+                  No queued tracks match &ldquo;{queueFilter}&rdquo;.
+                </p>
               ) : (
                 <ul className="space-y-1.5 max-h-64 overflow-y-auto">
-                  {playerState.queue.map((item) => {
+                  {visibleQueue.map((item) => {
                     const isDragged = dragFromPos === item.position;
                     const isTarget = dragOverPos === item.position && dragFromPos !== item.position;
                     return (
                     <li
                       key={`${item.trackId}-${item.position}`}
-                      draggable={canControl}
+                      draggable={canControl && !normalizedQueueFilter}
                       onDragStart={() => setDragFromPos(item.position)}
                       onDragOver={(e) => {
-                        if (canControl) {
+                        if (canControl && !normalizedQueueFilter) {
                           e.preventDefault();
                           setDragOverPos(item.position);
                         }
@@ -2417,7 +2611,7 @@ export function ActivityApp() {
                         const from = dragFromPos;
                         setDragFromPos(null);
                         setDragOverPos(null);
-                        if (from != null && from !== item.position) {
+                        if (!normalizedQueueFilter && from != null && from !== item.position) {
                           void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
                             fromPos: from,
                             toPos: item.position,
@@ -2436,7 +2630,9 @@ export function ActivityApp() {
                             : "border-white/5 bg-[#0D111A]"
                       }`}
                     >
-                      {canControl && <GripVertical className="h-4 w-4 text-slate-500 shrink-0" />}
+                      {canControl && !normalizedQueueFilter && (
+                        <GripVertical className="h-4 w-4 text-slate-500 shrink-0" />
+                      )}
                       <span className="font-mono text-[11px] text-slate-500 w-5">
                         #{item.position}
                       </span>
@@ -2446,6 +2642,26 @@ export function ActivityApp() {
                           {item.artist} · {formatDuration(item.duration)}
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={
+                          item.userUpvoted
+                            ? `Remove upvote from ${item.title}`
+                            : `Upvote ${item.title}`
+                        }
+                        aria-pressed={Boolean(item.userUpvoted)}
+                        title="Upvote to push this track up the queue"
+                        onClick={() => void handleQueueVote(item.position)}
+                        className={`inline-flex h-7 items-center gap-1 rounded border px-1.5 font-mono text-[10px] tabular-nums disabled:opacity-45 cursor-pointer ${
+                          item.userUpvoted
+                            ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                            : "border-white/10 bg-white/5 text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200"
+                        }`}
+                      >
+                        <ThumbsUp className="h-3 w-3" />
+                        {(item.upvotes ?? 0) > 0 ? item.upvotes : ""}
+                      </button>
                       {canControl && (
                         <div className="flex items-center gap-1">
                           <button

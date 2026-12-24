@@ -28,6 +28,7 @@ import {
   Sliders,
   Sparkles,
   Square,
+  ThumbsUp,
   Trash2,
   Users,
   Volume2,
@@ -43,6 +44,7 @@ import {
   LyricsPayload,
   PlayerStatePayload,
   PlaylistItem,
+  QueueVoteResponse,
   RadioStationItem,
   SmartDjResponse,
   TrackItem,
@@ -72,6 +74,15 @@ interface LivePlayerConsoleProps {
 }
 
 type SideTab = "search" | "lyrics" | "library" | "settings";
+
+const SMART_DJ_MOODS = [
+  "Chill Lo-Fi",
+  "Late-Night Synthwave",
+  "High-Energy Workout",
+  "Focus Instrumental",
+  "Indie Sunset",
+  "Party Hits",
+] as const;
 
 export function LivePlayerConsole({
   auth,
@@ -105,6 +116,7 @@ export function LivePlayerConsole({
   const [dragFromPos, setDragFromPos] = useState<number | null>(null);
   const [dragOverPos, setDragOverPos] = useState<number | null>(null);
   const [queueFilter, setQueueFilter] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
   const lastNonZeroVolumeRef = useRef<number>(80);
 
   // Search state
@@ -439,9 +451,9 @@ export function LivePlayerConsole({
     setDirectQuery("");
   };
 
-  const handleSmartDj = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedGuildId || !djPrompt.trim()) {
+  const runSmartDj = async (rawPrompt: string) => {
+    const prompt = rawPrompt.trim();
+    if (!selectedGuildId || !prompt) {
       return;
     }
     setActionBusy(true);
@@ -452,7 +464,7 @@ export function LivePlayerConsole({
         {
           method: "POST",
           body: JSON.stringify({
-            prompt: djPrompt.trim(),
+            prompt,
             applyFilter: djApplyFilter,
             botIndex: selectedBotIndex,
             ...(targetVcId ? { voiceChannelId: targetVcId } : {}),
@@ -472,6 +484,45 @@ export function LivePlayerConsole({
       );
     } catch (err) {
       showNotice("err", err instanceof Error ? err.message : "Smart DJ failed.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSmartDj = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runSmartDj(djPrompt);
+  };
+
+  const handleQueueVote = async (position: number) => {
+    if (!selectedGuildId) {
+      return;
+    }
+    setActionBusy(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<QueueVoteResponse>(
+        `/guilds/${selectedGuildId}/queue/vote?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ position, botIndex: selectedBotIndex }),
+        },
+        apiOpts,
+      );
+      if (res.state) {
+        onStateUpdated(res.state);
+      } else {
+        onRequestRefresh();
+      }
+      const movedNote = res.newPosition !== position ? ` (moved to #${res.newPosition})` : "";
+      showNotice(
+        "ok",
+        res.upvoted
+          ? `Upvoted '${res.title}'${movedNote}.`
+          : `Removed upvote for '${res.title}'.`,
+      );
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not vote on track.");
     } finally {
       setActionBusy(false);
     }
@@ -1347,18 +1398,41 @@ export function LivePlayerConsole({
                   <CopyMinus className="h-3.5 w-3.5" />
                   Dedupe
                 </button>
-                <button
-                  type="button"
-                  disabled={!canControl || !(playerState?.queueLength ?? 0) || actionBusy}
-                  onClick={() =>
-                    selectedGuildId &&
-                    void postAction(`/guilds/${selectedGuildId}/queue/clear`)
-                  }
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 hover:text-rose-300 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Clear
-                </button>
+                {confirmClear && (playerState?.queueLength ?? 0) > 0 ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!canControl || actionBusy}
+                      onClick={() => {
+                        setConfirmClear(false);
+                        if (selectedGuildId) {
+                          void postAction(`/guilds/${selectedGuildId}/queue/clear`);
+                        }
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-rose-500/50 bg-rose-500/20 px-2.5 text-xs font-semibold text-rose-100 hover:bg-rose-500/30 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Confirm Clear
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="inline-flex h-9 items-center rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 hover:bg-white/10 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!canControl || !(playerState?.queueLength ?? 0) || actionBusy}
+                    onClick={() => setConfirmClear(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 hover:text-rose-300 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1457,6 +1531,26 @@ export function LivePlayerConsole({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          aria-label={
+                            item.userUpvoted
+                              ? `Remove upvote from ${item.title}`
+                              : `Upvote ${item.title}`
+                          }
+                          aria-pressed={Boolean(item.userUpvoted)}
+                          title="Upvote to push this track up the queue"
+                          onClick={() => void handleQueueVote(item.position)}
+                          className={`inline-flex h-8 items-center gap-1 rounded border px-2 font-mono text-[11px] tabular-nums disabled:opacity-45 cursor-pointer ${
+                            item.userUpvoted
+                              ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                              : "border-white/10 bg-white/5 text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200"
+                          }`}
+                        >
+                          <ThumbsUp className="h-3 w-3" />
+                          {(item.upvotes ?? 0) > 0 ? item.upvotes : ""}
+                        </button>
                         {canControl && (
                           <button
                             type="button"
@@ -1742,6 +1836,20 @@ export function LivePlayerConsole({
                           <Sparkles className="h-3.5 w-3.5" />
                           Smart DJ
                         </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {SMART_DJ_MOODS.map((mood) => (
+                          <button
+                            key={mood}
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() => void runSmartDj(mood)}
+                            className="inline-flex h-7 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-300 hover:border-indigo-400/50 hover:text-indigo-100 disabled:opacity-45 cursor-pointer"
+                          >
+                            <Sparkles className="h-3 w-3 text-indigo-400" />
+                            <span>{mood}</span>
+                          </button>
+                        ))}
                       </div>
                     </form>
                   </div>

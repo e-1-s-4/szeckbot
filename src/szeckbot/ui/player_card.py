@@ -1165,169 +1165,135 @@ if supports_components_v2():
             automix_on = settings.crossfade_seconds > 0.0
             autodj_on = bool(player.autoplay)
 
-            top_items: list[Any] = [
-                discord.ui.Section(
-                    discord.ui.TextDisplay(f"**View queue**\n-# {next_sub}"),
-                    accessory=_create_action_button(
-                        label="Open",
-                        style=discord.ButtonStyle.secondary,
-                        handler=self._on_queue,
-                    ),
+            status_parts = [next_sub, f"Vol {player.volume}%", f"Repeat: {loop_label}"]
+            if player.filter_profile.is_active:
+                status_parts.append(player.filter_profile.label)
+            header_sub = " · ".join(status_parts)
+
+            seek_row = discord.ui.ActionRow(
+                _create_action_button(
+                    label="-10s",
+                    emoji=emojis.rewind_10,
+                    style=discord.ButtonStyle.secondary,
+                    disabled=not can_seek,
+                    handler=self._on_rewind_10,
                 ),
-                discord.ui.ActionRow(
-                    _create_action_button(
-                        label="-10s",
-                        emoji=emojis.rewind_10,
-                        style=discord.ButtonStyle.secondary,
-                        disabled=not can_seek,
-                        handler=self._on_rewind_10,
-                    ),
-                    _create_action_button(
-                        label="Seek…",
-                        style=discord.ButtonStyle.secondary,
-                        disabled=not can_seek,
-                        handler=self._on_seek,
-                    ),
-                    _create_action_button(
-                        label="+10s",
-                        emoji=emojis.forward_10,
-                        style=discord.ButtonStyle.secondary,
-                        disabled=not can_seek,
-                        handler=self._on_forward_10,
-                    ),
-                    _create_action_button(
-                        label="Sleep",
-                        emoji=emojis.sleep_timer,
-                        style=(
-                            discord.ButtonStyle.primary
-                            if (player.sleep_after_current or player.sleep_deadline is not None)
-                            else discord.ButtonStyle.secondary
-                        ),
-                        disabled=not has_track,
-                        handler=self._on_sleep,
-                    ),
+                _create_action_button(
+                    label="Seek…",
+                    style=discord.ButtonStyle.secondary,
+                    disabled=not can_seek,
+                    handler=self._on_seek,
                 ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        f"**{'Hide lyrics' if lyrics_on else 'Show lyrics'}**\n"
-                        "-# Follow along with the song"
-                    ),
-                    accessory=_create_action_button(
-                        label="Hide" if lyrics_on else "Show",
-                        style=discord.ButtonStyle.primary
-                        if lyrics_on
-                        else discord.ButtonStyle.secondary,
-                        disabled=not has_track,
-                        handler=self._on_toggle_lyrics,
-                    ),
+                _create_action_button(
+                    label="+10s",
+                    emoji=emojis.forward_10,
+                    style=discord.ButtonStyle.secondary,
+                    disabled=not can_seek,
+                    handler=self._on_forward_10,
                 ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay(f"**Repeat**\n-# {loop_label}"),
-                    accessory=_create_action_button(
-                        label=loop_label,
-                        style=discord.ButtonStyle.primary
-                        if player.loop_mode != LoopMode.OFF
-                        else discord.ButtonStyle.secondary,
-                        handler=self._on_repeat,
+                _create_action_button(
+                    label="Sleep",
+                    emoji=emojis.sleep_timer,
+                    style=(
+                        discord.ButtonStyle.primary
+                        if (player.sleep_after_current or player.sleep_deadline is not None)
+                        else discord.ButtonStyle.secondary
                     ),
+                    disabled=not has_track,
+                    handler=self._on_sleep,
                 ),
-            ]
+            )
+
+            mode_row = discord.ui.ActionRow(
+                _create_action_button(
+                    label="Hide Lyrics" if lyrics_on else "Lyrics",
+                    style=discord.ButtonStyle.primary
+                    if lyrics_on
+                    else discord.ButtonStyle.secondary,
+                    disabled=not has_track,
+                    handler=self._on_toggle_lyrics,
+                ),
+                _create_action_button(
+                    label=f"Repeat: {loop_label}",
+                    style=discord.ButtonStyle.primary
+                    if player.loop_mode != LoopMode.OFF
+                    else discord.ButtonStyle.secondary,
+                    handler=self._on_repeat,
+                ),
+                _create_action_button(
+                    label="Auto-Mix: On" if automix_on else "Auto-Mix",
+                    style=discord.ButtonStyle.success
+                    if automix_on
+                    else discord.ButtonStyle.secondary,
+                    handler=self._on_toggle_automix,
+                ),
+                _create_action_button(
+                    label="Auto-DJ: On" if autodj_on else "Auto-DJ",
+                    style=discord.ButtonStyle.success
+                    if autodj_on
+                    else discord.ButtonStyle.secondary,
+                    handler=self._on_toggle_autodj,
+                ),
+            )
 
             client_id = str(
                 getattr(getattr(self.bot, "config", None), "discord_client_id", "") or ""
             ).strip()
-            if client_id:
-                top_items.append(
-                    discord.ui.Section(
-                        discord.ui.TextDisplay(
-                            "**Open in Discord**\n-# Start the music activity in your call"
-                        ),
-                        accessory=_create_action_button(
-                            label="Launch",
-                            style=discord.ButtonStyle.secondary,
-                            handler=self._on_activity,
-                        ),
-                    )
-                )
-
-            bottom_items: list[Any] = [
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        f"**{'Turn off Auto-Mix' if automix_on else 'Turn on Auto-Mix'}**\n"
-                        "-# Blends one song into the next"
-                    ),
-                    accessory=_create_action_button(
-                        label="On" if automix_on else "Off",
-                        style=discord.ButtonStyle.success
-                        if automix_on
-                        else discord.ButtonStyle.secondary,
-                        handler=self._on_toggle_automix,
-                    ),
+            utility_buttons: list[Any] = [
+                _create_action_button(
+                    label="Effects",
+                    style=discord.ButtonStyle.primary
+                    if player.filter_profile.is_active
+                    else discord.ButtonStyle.secondary,
+                    handler=self._on_effects,
                 ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        f"**{'Turn off Auto-DJ' if autodj_on else 'Turn on Auto-DJ'}**\n"
-                        "-# Keeps playing when the queue ends"
-                    ),
-                    accessory=_create_action_button(
-                        label="On" if autodj_on else "Off",
-                        style=discord.ButtonStyle.success
-                        if autodj_on
-                        else discord.ButtonStyle.secondary,
-                        handler=self._on_toggle_autodj,
-                    ),
+                _create_action_button(
+                    label=f"Vol {player.volume}%",
+                    style=discord.ButtonStyle.secondary,
+                    handler=self._on_volume,
                 ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        "**Effects**\n"
-                        f"-# {player.filter_profile.label if player.filter_profile.is_active else f'All {len(EFFECT_CATALOG)} presets (bass, nightcore, mono, compressor…)'}"
-                    ),
-                    accessory=_create_action_button(
-                        label="Effects",
-                        style=discord.ButtonStyle.primary
-                        if player.filter_profile.is_active
-                        else discord.ButtonStyle.secondary,
-                        handler=self._on_effects,
-                    ),
-                ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay(
-                        f"**{'Saved to favorites' if self.is_favorited else 'Favorite'}**\n"
-                        "-# Save the current track to your library"
-                    ),
-                    accessory=_create_action_button(
-                        label="Saved" if self.is_favorited else "Save",
-                        style=discord.ButtonStyle.success
-                        if self.is_favorited
-                        else discord.ButtonStyle.secondary,
-                        disabled=not has_track,
-                        handler=self._on_favorite,
-                    ),
-                ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay(f"**Volume**\n-# Currently {player.volume}%"),
-                    accessory=_create_action_button(
-                        label=f"{player.volume}%",
-                        style=discord.ButtonStyle.secondary,
-                        handler=self._on_volume,
-                    ),
-                ),
-                discord.ui.Section(
-                    discord.ui.TextDisplay("**Stop**\n-# Ends the music and leaves the call"),
-                    accessory=_create_action_button(
-                        label="Stop",
-                        style=discord.ButtonStyle.danger,
-                        disabled=not has_track,
-                        handler=self._on_stop,
-                    ),
+                _create_action_button(
+                    label="Saved" if self.is_favorited else "Save",
+                    style=discord.ButtonStyle.success
+                    if self.is_favorited
+                    else discord.ButtonStyle.secondary,
+                    disabled=not has_track,
+                    handler=self._on_favorite,
                 ),
             ]
+            if client_id:
+                utility_buttons.append(
+                    _create_action_button(
+                        label="Activity",
+                        style=discord.ButtonStyle.secondary,
+                        handler=self._on_activity,
+                    )
+                )
+            utility_buttons.append(
+                _create_action_button(
+                    label="Stop",
+                    style=discord.ButtonStyle.danger,
+                    disabled=not has_track,
+                    handler=self._on_stop,
+                )
+            )
 
             sep: Any = discord.ui.Separator() if hasattr(discord.ui, "Separator") else None
-            children: list[Any] = list(top_items)
+            children: list[Any] = [
+                discord.ui.Section(
+                    discord.ui.TextDisplay(f"**More Controls**\n-# {header_sub}"),
+                    accessory=_create_action_button(
+                        label="Queue",
+                        style=discord.ButtonStyle.secondary,
+                        handler=self._on_queue,
+                    ),
+                ),
+                seek_row,
+                mode_row,
+            ]
             if sep is not None:
                 children.append(sep)
-            children.extend(bottom_items)
+            children.append(discord.ui.ActionRow(*utility_buttons))
             self.add_item(_container_with_accent(children, DEFAULT_ACCENT_COLOR))
 
         async def _rerender(self, interaction: discord.Interaction) -> None:
