@@ -248,3 +248,14 @@ def test_frontend_uses_npm_lockfile_clean_metadata_and_no_unused_deps() -> None:
     assert "npm ci" in ci
     assert "Skipping npm audit" not in ci
     assert "npm audit --omit=dev --audit-level=high" in ci
+
+
+def test_frontend_fonts_are_self_hosted() -> None:
+    layout = (ROOT / "app" / "layout.tsx").read_text(encoding="utf-8")
+    assert "next/font/google" not in layout
+    assert "next/font/local" in layout
+    for name in ("plus-jakarta-sans-latin.woff2", "jetbrains-mono-latin.woff2"):
+        font = ROOT / "app" / "fonts" / name
+        assert font.is_file() and font.stat().st_size > 1_000
+    assert (ROOT / "app" / "fonts" / "OFL-PlusJakartaSans.txt").is_file()
+    assert (ROOT / "app" / "fonts" / "OFL-JetBrainsMono.txt").is_file()
