@@ -247,3 +247,63 @@ async def test_worker_failure_and_guild_remove_isolated(bot_config: BotConfig) -
         assert statuses[1].error == "Invalid Discord token"
     finally:
         await bot.close()
+
+
+async def test_play_command_routes_second_voice_channel_to_free_worker(
+    bot_config: BotConfig,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from helpers import FakeChannel, FakeGuild, FakeInteraction, FakeMember, FakeVoiceClient
+    from szeckbot.cogs.playback import PlaybackCog
+    from szeckbot.providers.models import TrackMetadata
+
+    cfg = replace(bot_config, worker_tokens=("worker-token-routing",))
+    bot = Szeckbot(cfg)
+    await bot.db.connect()
+    try:
+        guild_id = 5100
+        ch_a = FakeChannel(301, "Lobby A")
+        ch_b = FakeChannel(302, "Lobby B")
+        primary_guild = FakeGuild(guild_id, "Orchestra Guild", voice_client=FakeVoiceClient(ch_a))
+        primary_guild.voice_channels = [ch_a, ch_b]
+        worker_guild = FakeGuild(guild_id, "Orchestra Guild")
+        worker_guild.voice_channels = [ch_a, ch_b]
+
+        bot.get_guild = lambda gid: primary_guild if gid == guild_id else None  # type: ignore[method-assign]
+        worker = bot.orchestrator.workers[0]
+        worker.status_text = "online"
+        worker.is_ready = lambda: True  # type: ignore[method-assign]
+        worker.get_guild = lambda gid: worker_guild if gid == guild_id else None  # type: ignore[method-assign]
+
+        track = TrackMetadata(
+            track_id="orch-track",
+            title="Second Channel Song",
+            artist="Artist",
+            webpage_url="https://example.com/orch",
+            provider="youtube",
+            duration=120,
+        )
+        bot._media_resolver = SimpleNamespace(resolve_query=AsyncMock(return_value=track))  # type: ignore[assignment]
+        bot.refresh_now_playing_panel = AsyncMock()  # type: ignore[method-assign]
+        bot.send_now_playing_panel = AsyncMock()  # type: ignore[method-assign]
+
+        worker_player = bot.players.get(guild_id, bot_index=1)
+        worker_player.enqueue_and_play = AsyncMock(return_value=(True, []))  # type: ignore[method-assign]
+
+        listener = FakeMember(77, "Listener", guild_obj=primary_guild, voice_channel=ch_b)
+        interaction = FakeInteraction(user=listener, guild=primary_guild, channel=ch_b, client=bot)
+        cog = PlaybackCog(bot)  # type: ignore[arg-type]
+        await cog.play_cmd.callback(cog, interaction, "second channel song")  # type: ignore[arg-type]
+
+        assert interaction.response.deferred
+        assert worker_player.enqueue_and_play.await_count == 1
+        queued, target_vc = worker_player.enqueue_and_play.await_args.args
+        assert queued[0].metadata.title == "Second Channel Song"
+        assert target_vc.id == ch_b.id
+        assert bot.players.get_existing(guild_id, bot_index=0) is None
+        bot.refresh_now_playing_panel.assert_awaited_once_with(guild_id, bot_index=1)
+        assert interaction.followup.sent
+    finally:
+        await bot.close()
