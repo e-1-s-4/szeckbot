@@ -236,6 +236,7 @@ class GuildPlayer:
         self._preresolved_bridge_encoded: dict[str, tuple[str, str]] = {}
         self._sticky_ffmpeg_until: float = 0.0
         self._panel_tick_count: int = 0
+        self._auto_paused_empty_vc: bool = False
 
     @property
     def bot_index(self) -> int:
@@ -416,12 +417,12 @@ class GuildPlayer:
             worker_guild = orchestrator.get_guild(self.guild_id, self.assigned_bot_index)
             if worker_guild is None:
                 raise RuntimeError(
-                    f"Orchestra worker #{self.assigned_bot_index + 1} is not available in this server."
+                    f"Orchestra worker #{self.assigned_bot_index} is not available in this server."
                 )
             chan_match = worker_guild.get_channel(voice_channel.id)
             if chan_match is None:
                 raise RuntimeError(
-                    f"Orchestra worker #{self.assigned_bot_index + 1} cannot see voice channel {voice_channel.id}."
+                    f"Orchestra worker #{self.assigned_bot_index} cannot see voice channel {voice_channel.id}."
                 )
             target_channel = chan_match
 
@@ -601,6 +602,7 @@ class GuildPlayer:
                 self._started_monotonic = None
                 vc.pause()
             self.transition(PlayerState.PAUSED)
+            self._auto_paused_empty_vc = False
             settings = await self.sync_defaults()
             self._schedule_inactivity_check_locked(settings)
             await self._refresh_panel_soon(force=True)
@@ -638,6 +640,7 @@ class GuildPlayer:
                     vc_player._start = time.perf_counter()
             self._started_monotonic = time.monotonic()
             self.transition(PlayerState.PLAYING)
+            self._auto_paused_empty_vc = False
             self._cancel_inactivity_task()
             await self._refresh_panel_soon(force=True)
             return True
@@ -752,7 +755,7 @@ class GuildPlayer:
             if self._active_backend == "lavalink":
                 ll = self._lavalink_manager()
                 if ll is not None:
-                    await ll.set_volume(self.guild_id, min(150, clamped))
+                    await ll.set_volume(self.guild_id, clamped)
             elif self._transformer is not None:
                 self._transformer.volume = clamped / 100.0
             await self._refresh_panel_soon(force=True)
@@ -837,12 +840,15 @@ class GuildPlayer:
                 self.session_log.clear()
                 self._current_history_id = None
                 self._active_opus_passthrough = False
+                self._auto_paused_empty_vc = False
                 self._cancel_inactivity_task()
                 vc = self._get_voice_client()
                 if vc is not None:
+                    await self._clear_voice_status_before_disconnect(vc)
                     with contextlib.suppress(Exception):
                         await vc.disconnect(force=True)
             else:
+                self._auto_paused_empty_vc = False
                 settings = await self.sync_defaults()
                 self._schedule_inactivity_check_locked(settings)
             await self._refresh_panel_soon(force=True)
@@ -1784,9 +1790,11 @@ class GuildPlayer:
                 self.session_log.clear()
                 self._current_history_id = None
                 self._active_opus_passthrough = False
+                self._auto_paused_empty_vc = False
                 vc = self._get_voice_client()
                 if vc is not None:
                     self.intentional_disconnect = True
+                    await self._clear_voice_status_before_disconnect(vc)
                     with contextlib.suppress(Exception):
                         await vc.disconnect(force=True)
                 await self._send_notice(
@@ -2451,6 +2459,8 @@ class GuildPlayer:
                         self.session_log.clear()
                         self._current_history_id = None
                         self._active_opus_passthrough = False
+                        self._auto_paused_empty_vc = False
+                        await self._clear_voice_status_before_disconnect(vc_now)
                         with contextlib.suppress(Exception):
                             await vc_now.disconnect(force=True)
                         await self._send_notice(
@@ -2527,6 +2537,25 @@ class GuildPlayer:
             coro = self.bot.refresh_now_playing_panel(self.guild_id)
         self.bot.track_task(coro, name=f"panel_refresh:{self.guild_id}")
 
+    async def _clear_voice_status_before_disconnect(self, vc: Any) -> None:
+        """Clear and forget Voice Channel Status while vc.channel is still attached."""
+        voice_status = getattr(self.bot, "voice_status", None)
+        if voice_status is None:
+            return
+        vc_channel = getattr(vc, "channel", None)
+        if vc_channel is None:
+            return
+        cid = int(getattr(vc_channel, "id", 0) or 0)
+        with contextlib.suppress(Exception):
+            settings_repo = getattr(self.bot, "settings_repo", None)
+            if settings_repo is not None:
+                settings_now = await settings_repo.get_settings(self.guild_id)
+                if getattr(settings_now, "voice_channel_status", False):
+                    await voice_status.clear(vc_channel)
+        if cid > 0:
+            with contextlib.suppress(Exception):
+                voice_status.forget(cid)
+
     async def evaluate_voice_presence(self, settings: GuildSettings) -> None:
         """Called on voice_state_update when members join/leave the bot's VC."""
         async with self.lock:
@@ -2535,9 +2564,56 @@ class GuildPlayer:
                 return
             listeners = [m for m in vc.channel.members if not m.bot]
             if not listeners and not settings.stay_24_7:
+                if self.state == PlayerState.PLAYING and self.current is not None:
+                    self._base_position = self.playback_position()
+                    self._started_monotonic = None
+                    paused_ok = False
+                    if self._active_backend == "lavalink":
+                        ll = self._lavalink_manager()
+                        if ll is not None:
+                            with contextlib.suppress(Exception):
+                                await ll.set_paused(self.guild_id, True)
+                                paused_ok = True
+                    elif vc.is_playing():
+                        with contextlib.suppress(Exception):
+                            vc.pause()
+                            paused_ok = True
+                    if paused_ok:
+                        self.transition(PlayerState.PAUSED)
+                        self._auto_paused_empty_vc = True
+                        await self._refresh_panel_soon(force=True)
                 self._schedule_inactivity_check_locked(settings)
-            elif listeners and self.state == PlayerState.PLAYING:
-                self._cancel_inactivity_task()
+            elif listeners:
+                if self._auto_paused_empty_vc and self.state == PlayerState.PAUSED and self.current is not None:
+                    self._auto_paused_empty_vc = False
+                    self._cancel_inactivity_task()
+                    if self._pending_filter_reapply:
+                        self._pending_filter_reapply = False
+                        await self._start_track_locked(
+                            self.current,
+                            start_seconds=self._base_position,
+                            settings=settings,
+                            record_history=False,
+                        )
+                    elif self._active_backend == "lavalink":
+                        ll = self._lavalink_manager()
+                        if ll is not None:
+                            with contextlib.suppress(Exception):
+                                await ll.set_paused(self.guild_id, False)
+                                self._started_monotonic = time.monotonic()
+                                self.transition(PlayerState.PLAYING)
+                                await self._refresh_panel_soon(force=True)
+                    elif vc.is_paused():
+                        vc.resume()
+                        vc_player = getattr(vc, "_player", None)
+                        if vc_player is not None and hasattr(vc_player, "_start"):
+                            vc_player.loops = 0
+                            vc_player._start = time.perf_counter()
+                        self._started_monotonic = time.monotonic()
+                        self.transition(PlayerState.PLAYING)
+                        await self._refresh_panel_soon(force=True)
+                elif self.state == PlayerState.PLAYING:
+                    self._cancel_inactivity_task()
 
     @property
     def voice_generation(self) -> int:
@@ -2748,11 +2824,20 @@ class GuildPlayer:
             self.current = None
             self.loop_mode = LoopMode.OFF
             self.vote_skips.clear()
+            vc_channel_id = int(getattr(getattr(vc, "channel", None), "id", 0) or 0)
             self.session_started_at = None
             self.session_tracks_played = 0
             self.session_listeners.clear()
+            self.session_log.clear()
+            self._current_history_id = None
+            self._active_opus_passthrough = False
+            self._auto_paused_empty_vc = False
             self._cancel_inactivity_task()
             self._cancel_sleep_task()
+            voice_status = getattr(self.bot, "voice_status", None)
+            if voice_status is not None and vc_channel_id > 0:
+                with contextlib.suppress(Exception):
+                    voice_status.forget(vc_channel_id)
             logger.info(
                 "Voice disconnected (intentional=%s)",
                 was_intentional,
@@ -2820,6 +2905,9 @@ class GuildPlayer:
                 self._generation += 1
                 vc.stop()
                 self._cleanup_active_source()
+            else:
+                self._generation += 1
+            clip_gen = self._generation
 
             done = asyncio.Event()
             opts = build_ffmpeg_options(
@@ -2868,10 +2956,17 @@ class GuildPlayer:
             await asyncio.wait_for(done.wait(), timeout=12.0)
 
         async with self.lock:
-            clip_source.terminate_process()
             if self._active_source is clip_source:
+                vc_now = self._get_voice_client()
+                if vc_now is not None and (vc_now.is_playing() or vc_now.is_paused()):
+                    with contextlib.suppress(Exception):
+                        vc_now.stop()
                 self._active_source = None
                 self._transformer = None
+            clip_source.terminate_process()
+            # Abort restoration if another clip, skip, stop, or track change occurred while waiting.
+            if self._generation != clip_gen:
+                return
             if (
                 was_playing
                 and saved_track is not None

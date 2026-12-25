@@ -24,7 +24,7 @@ classifiers = [
 
 dependencies = [
     "discord.py>=2.7.1",
-    "davey>=0.1.2",
+    "davey>=0.2.1",
     "pynacl>=1.6.2",
     "yt-dlp[default]>=2025.1.15",
     "aiosqlite>=0.20.0",

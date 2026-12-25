@@ -98,6 +98,7 @@ export function KaraokeStageModal({
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 overflow-hidden opacity-20"
             >
+              {/* eslint-disable-next-line @next/next/no-img-element -- dynamic remote artwork hosts vary per track */}
               <img
                 src={artworkUrl}
                 alt=""
@@ -112,12 +113,15 @@ export function KaraokeStageModal({
           <div className="relative z-10 flex items-center justify-between gap-4 border-b border-white/10 px-4 py-3 sm:px-6">
             <div className="flex items-center gap-3 min-w-0">
               {artworkUrl && (
-                <img
-                  src={artworkUrl}
-                  alt={title}
-                  referrerPolicy="no-referrer"
-                  className="h-10 w-10 shrink-0 rounded-md object-cover border border-white/10"
-                />
+                <>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- dynamic remote artwork hosts vary per track */}
+                  <img
+                    src={artworkUrl}
+                    alt={title}
+                    referrerPolicy="no-referrer"
+                    className="h-10 w-10 shrink-0 rounded-md object-cover border border-white/10"
+                  />
+                </>
               )}
               <div className="min-w-0">
                 <h2 className="truncate text-sm sm:text-base font-semibold text-slate-100">

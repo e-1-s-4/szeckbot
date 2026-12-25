@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   BookmarkPlus,
   Check,
@@ -35,6 +35,60 @@ import {
 } from "@/lib/filter-engine";
 
 const LOCAL_PRESETS_KEY = "szeckbot_local_filter_presets_v1";
+const LOCAL_PRESETS_EVENT = "szeckbot:local-presets-changed";
+const EMPTY_LOCAL_PRESETS: UserFilterPreset[] = [];
+let cachedLocalPresetsRaw: string | null | undefined;
+let cachedLocalPresetsList: UserFilterPreset[] = EMPTY_LOCAL_PRESETS;
+
+function subscribeLocalPresets(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+  const onStorage = (ev: StorageEvent) => {
+    if (ev.key === LOCAL_PRESETS_KEY || ev.key === null) {
+      onStoreChange();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(LOCAL_PRESETS_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(LOCAL_PRESETS_EVENT, onStoreChange);
+  };
+}
+
+function readLocalPresetsSnapshot(): UserFilterPreset[] {
+  if (typeof window === "undefined") {
+    return EMPTY_LOCAL_PRESETS;
+  }
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PRESETS_KEY);
+    if (raw === cachedLocalPresetsRaw) {
+      return cachedLocalPresetsList;
+    }
+    cachedLocalPresetsRaw = raw;
+    if (!raw) {
+      cachedLocalPresetsList = EMPTY_LOCAL_PRESETS;
+      return cachedLocalPresetsList;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    cachedLocalPresetsList = Array.isArray(parsed)
+      ? parsed.filter(
+          (item): item is UserFilterPreset =>
+            Boolean(item) &&
+            typeof item === "object" &&
+            typeof (item as UserFilterPreset).name === "string",
+        )
+      : EMPTY_LOCAL_PRESETS;
+    return cachedLocalPresetsList;
+  } catch {
+    return EMPTY_LOCAL_PRESETS;
+  }
+}
+
+function readLocalPresetsServerSnapshot(): UserFilterPreset[] {
+  return EMPTY_LOCAL_PRESETS;
+}
 
 interface FilterStudioProps {
   guildId?: string | null;
@@ -114,7 +168,11 @@ export function FilterStudio({
   const [copiedGraph, setCopiedGraph] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [savedPresets, setSavedPresets] = useState<UserFilterPreset[]>([]);
-  const [localPresets, setLocalPresets] = useState<UserFilterPreset[]>([]);
+  const localPresets = useSyncExternalStore(
+    subscribeLocalPresets,
+    readLocalPresetsSnapshot,
+    readLocalPresetsServerSnapshot,
+  );
   const [presetName, setPresetName] = useState("");
   const [presetSearch, setPresetSearch] = useState("");
   const [presetCategory, setPresetCategory] = useState<PresetCategory>("all");
@@ -140,26 +198,6 @@ export function FilterStudio({
       );
     });
   }, [presetCategory, presetSearch]);
-
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(LOCAL_PRESETS_KEY);
-      if (!raw) {
-        return;
-      }
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) {
-        setLocalPresets(
-          parsed.filter(
-            (item): item is UserFilterPreset =>
-              Boolean(item) && typeof item === "object" && typeof (item as UserFilterPreset).name === "string",
-          ),
-        );
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-  }, []);
 
   const loadPresets = useCallback(async () => {
     if (!authenticated) {
@@ -282,9 +320,12 @@ export function FilterStudio({
   };
 
   const persistLocalPresets = (next: UserFilterPreset[]) => {
-    setLocalPresets(next);
     try {
-      window.localStorage.setItem(LOCAL_PRESETS_KEY, JSON.stringify(next));
+      const serialized = JSON.stringify(next);
+      window.localStorage.setItem(LOCAL_PRESETS_KEY, serialized);
+      cachedLocalPresetsRaw = serialized;
+      cachedLocalPresetsList = next;
+      window.dispatchEvent(new Event(LOCAL_PRESETS_EVENT));
     } catch {
       // Ignore quota/storage errors
     }

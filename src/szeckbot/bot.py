@@ -432,7 +432,9 @@ class Szeckbot(commands.AutoShardedBot):
         }
         try:
             timeout = aiohttp.ClientTimeout(total=8.0)
-            async with self.http_session.post(safe_url, json=payload, timeout=timeout) as resp:
+            async with self.http_session.post(
+                safe_url, json=payload, timeout=timeout, allow_redirects=False
+            ) as resp:
                 return 200 <= resp.status < 300
         except Exception as exc:
             logger.debug("Failed sending alert webhook: %s", exc)
@@ -1107,6 +1109,13 @@ class Szeckbot(commands.AutoShardedBot):
         logger.info("Shutting down Szeckbot gracefully...")
         with contextlib.suppress(Exception):
             await self._persist_active_sessions()
+        if hasattr(self, "voice_status") and hasattr(self, "players"):
+            with contextlib.suppress(Exception):
+                for player in list(getattr(self.players, "_players", {}).values()):
+                    vc = player.get_voice_client()
+                    vc_channel = getattr(vc, "channel", None) if vc is not None else None
+                    if vc_channel is not None:
+                        await player._clear_voice_status_before_disconnect(vc)
         with contextlib.suppress(Exception):
             await self.players.shutdown_all()
         with contextlib.suppress(Exception):

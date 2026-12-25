@@ -50,6 +50,18 @@
 - **Upgraded** `src/szeckbot/diagnostics.py` preflight checks with `check_ytdlp_runtime()`, `check_emoji_pack()` (supporting canonical dict-shaped `manifest.json` + raster/SVG parity), and `check_locale_catalog()`.
 - **Added** `tests/test_forensic_audit_unittest.py` (offline stdlib regression suite covering all new helpers, Undo stack, Orchestra emoji isolation, diagnostics, `_safe_int`, atomic favorites toggle, CV2/classic panel safety, WS serialization, and cog parity).
 
+### Principal Audit Pass 4 — Lifecycle Concurrency, Auto-Pause, Redirect Safety & Lint Parity
+- **Fixed** Lavalink `set_volume()` erroneously capping at `150` instead of `200` in `src/szeckbot/audio/player.py`, matching `play_track()`, `lavalink.py`, Discord commands, and the Web UI.
+- **Fixed** soundboard clip concurrency race in `GuildPlayer.play_soundboard_clip` by guarding post-clip restoration with a generation counter and stopping Discord playback before terminating the FFmpeg process.
+- **Fixed** Orchestra worker error message off-by-one (`bot_index=1` reported as `#2` instead of `#1`) in `GuildPlayer.ensure_voice_connected`.
+- **Fixed** stale `session_log`, `_current_history_id`, and `_active_opus_passthrough` leaks in `GuildPlayer.handle_bot_disconnected`.
+- **Fixed** Voice Channel Status cleanup timing so active statuses are cleared and forgotten *before* `vc.disconnect()` across `stop(disconnect=True)`, `sleep_after_current`, inactivity disconnects, and graceful `Szeckbot.close()`.
+- **Added** smart empty-voice-channel auto-pause and auto-resume in `GuildPlayer.evaluate_voice_presence` (non-24/7 mode), preserving manual pauses cleanly.
+- **Hardened** operational alert webhook posts (`allow_redirects=False` in `src/szeckbot/bot.py`), WebSocket `userUpvoted` overlay sequence matching (`src/szeckbot/web/ws.py`), and Discord OAuth identity/guild payload parsing (`src/szeckbot/web/auth.py`).
+- **Updated** minimum `davey` dependency to `>=0.2.1` in `pyproject.toml`.
+- **Fixed** frontend ESLint error in `components/dashboard/FilterStudio.tsx` (`useSyncExternalStore` for browser-saved presets) and cleared dynamic artwork image warnings in `components/dashboard/KaraokeStageModal.tsx`.
+- **Added** `tests/test_principal_audit_unittest.py` covering all Pass 4 invariants and regression scenarios.
+
 ## [2.3.0] - 2026-12-19
 
 ### AudioBackend Abstraction, Hardening, Operations & Repo Standardization

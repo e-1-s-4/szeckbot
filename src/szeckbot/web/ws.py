@@ -235,7 +235,10 @@ def _apply_member_overlay(
     raw_queue = base_state.get("queue", [])
     if member is not None and raw_queue:
         live_items = player.queue.items
-        if len(live_items) == len(raw_queue):
+        if len(live_items) == len(raw_queue) and all(
+            item.get("trackId") == qt.metadata.track_id
+            for item, qt in zip(raw_queue, live_items, strict=True)
+        ):
             out["queue"] = [
                 {**item, "userUpvoted": member.id in qt.upvotes}
                 for item, qt in zip(raw_queue, live_items, strict=True)

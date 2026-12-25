@@ -285,7 +285,13 @@ async def exchange_discord_oauth_code(
         if guilds_resp.status >= 400 or not isinstance(guilds_raw, list):
             raise PermissionError("Could not fetch Discord user servers.")
 
-    user_id = int(user_data["id"])
+    raw_uid = user_data.get("id")
+    if not raw_uid:
+        raise PermissionError("Discord user identity response was missing an ID.")
+    try:
+        user_id = int(raw_uid)
+    except (TypeError, ValueError) as exc:
+        raise PermissionError("Discord user identity response contained an invalid ID.") from exc
     username = str(user_data.get("global_name") or user_data.get("username") or user_id)
     avatar_hash = user_data.get("avatar")
     avatar_url = (
@@ -298,9 +304,15 @@ async def exchange_discord_oauth_code(
     for item in guilds_raw:
         if not isinstance(item, dict) or not item.get("id"):
             continue
-        gid = int(item["id"])
+        try:
+            gid = int(item["id"])
+        except (TypeError, ValueError):
+            continue
         icon = item.get("icon")
-        perms = int(item.get("permissions") or 0)
+        try:
+            perms = int(item.get("permissions") or 0)
+        except (TypeError, ValueError):
+            perms = 0
         claims.append(
             UserGuildClaim(
                 guild_id=gid,
