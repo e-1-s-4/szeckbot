@@ -1475,7 +1475,7 @@ if supports_components_v2():
             if guarded is None:
                 return
             member, guild_id = guarded
-            player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+            self.bot.players.get(guild_id, bot_index=self.bot_index)
             settings = await self.bot.settings_repo.get_settings(guild_id)
             perms = getattr(member, "guild_permissions", None)
             if not (

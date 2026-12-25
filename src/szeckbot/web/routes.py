@@ -635,10 +635,20 @@ class ApiRouter:
         )
         if request.query.get("format") == "json":
             resp = web.json_response({"url": url})
-        else:
-            resp = web.HTTPFound(location=url)
+            secure_cookie = self.bot.config.public_url.startswith("https://")
+            resp.set_cookie(
+                OAUTH_STATE_COOKIE_NAME,
+                state,
+                max_age=600,
+                httponly=True,
+                samesite="Lax",
+                secure=secure_cookie,
+                path="/",
+            )
+            return resp
+        redirect_resp = web.HTTPFound(location=url)
         secure_cookie = self.bot.config.public_url.startswith("https://")
-        resp.set_cookie(
+        redirect_resp.set_cookie(
             OAUTH_STATE_COOKIE_NAME,
             state,
             max_age=600,
@@ -647,7 +657,7 @@ class ApiRouter:
             secure=secure_cookie,
             path="/",
         )
-        return resp
+        raise redirect_resp
 
     async def auth_callback(self, request: web.Request) -> web.Response:
         self._check_limit(f"auth_cb:{_client_ip(request)}", limit=15, window=60.0)
@@ -699,7 +709,7 @@ class ApiRouter:
             secure=secure_cookie,
             path="/",
         )
-        return resp
+        raise resp
 
     async def auth_logout(self, request: web.Request) -> web.Response:
         token, is_bearer = _extract_token(request)
@@ -3081,9 +3091,7 @@ class ApiRouter:
         elif "idleFallbackValue" in body:
             updates["idle_fallback_value"] = str(body["idleFallbackValue"] or "").strip()[:160]
         if effective_fb_type in {"radio", "playlist"}:
-            effective_fb_value = updates.get(
-                "idle_fallback_value", settings.idle_fallback_value
-            )
+            effective_fb_value = updates.get("idle_fallback_value", settings.idle_fallback_value)
             if not str(effective_fb_value or "").strip():
                 return web.json_response(
                     {

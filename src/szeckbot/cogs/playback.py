@@ -1449,9 +1449,7 @@ class PlaybackCog(commands.Cog):
         if member.id == self.bot.user.id:
             existing_fn = getattr(self.bot.players, "get_existing", None)
             player = (
-                existing_fn(guild.id)
-                if callable(existing_fn)
-                else getattr(self.bot.players, "get")(guild.id)
+                existing_fn(guild.id) if callable(existing_fn) else self.bot.players.get(guild.id)
             )
             if player is None:
                 return
