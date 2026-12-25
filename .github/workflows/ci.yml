@@ -127,3 +127,14 @@ jobs:
 
       - name: Build Szeckbot Docker image
         run: docker build -t szeckbot:ci .
+
+      - name: Validate Compose configuration (default profile, no Lavalink secrets)
+        run: |
+          cp .env.example .env
+          docker compose config -q
+
+      - name: Validate Compose configuration (lavalink profile)
+        env:
+          LAVALINK_SERVER_PASSWORD: ci-lavalink-password
+          YT_CIPHER_PASSWORD: ci-cipher-password
+        run: docker compose --profile lavalink config -q
