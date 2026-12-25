@@ -693,3 +693,152 @@ export function buildDiscordFilterCommand(cfg: FilterConfig): string {
   if (cfg.echo) args.push("echo:True");
   return args.length > 0 ? `/filter custom ${args.join(" ")}` : "/filter preset name:off";
 }
+
+export type PresetCategory =
+  | "all"
+  | "bass"
+  | "speed"
+  | "spatial"
+  | "tone"
+  | "dynamics";
+
+export const PRESET_CATEGORIES: ReadonlyArray<{ id: PresetCategory; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "bass", label: "Bass & Club" },
+  { id: "speed", label: "Speed & Pitch" },
+  { id: "spatial", label: "Spatial & Mod" },
+  { id: "tone", label: "Tone & EQ" },
+  { id: "dynamics", label: "Voice & Dynamics" },
+];
+
+const PRESET_CATEGORY_MAP: Record<string, Exclude<PresetCategory, "all">> = {
+  off: "tone",
+  bassboost: "bass",
+  bassboost_high: "bass",
+  party: "bass",
+  electronic: "bass",
+  nightcore: "speed",
+  vaporwave: "speed",
+  daycore: "speed",
+  chipmunk: "speed",
+  slowed_reverb: "speed",
+  lofi: "speed",
+  "8d": "spatial",
+  tremolo: "spatial",
+  vibrato: "spatial",
+  echo: "spatial",
+  wide: "spatial",
+  mono: "spatial",
+  treble: "tone",
+  soft: "tone",
+  pop: "tone",
+  rock: "tone",
+  jazz: "tone",
+  classical: "tone",
+  vocal_boost: "dynamics",
+  compressor: "dynamics",
+  karaoke: "dynamics",
+  loudnorm: "dynamics",
+};
+
+export function getPresetCategory(key: string): Exclude<PresetCategory, "all"> {
+  return PRESET_CATEGORY_MAP[key] ?? "tone";
+}
+
+const SHARE_PREFIX = "szf1:";
+const MAX_SHARE_CODE_LENGTH = 2048;
+
+function toBase64Url(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof btoa === "function" ? btoa(binary) : Buffer.from(binary, "binary").toString("base64");
+  return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(b64url: string): string {
+  const padded = b64url.replace(/-/g, "+").replace(/_/g, "/");
+  const mod = padded.length % 4;
+  const full = mod === 0 ? padded : padded + "=".repeat(4 - mod);
+  const binary =
+    typeof atob === "function" ? atob(full) : Buffer.from(full, "base64").toString("binary");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Encode a FilterConfig into a compact, shareable URL-safe `szf1:` token. */
+export function encodeFilterPresetCode(cfg: FilterConfig): string {
+  const compact = {
+    v: 1,
+    k: String(cfg.key || "custom").slice(0, 32),
+    n: String(cfg.label || "Custom").slice(0, 50),
+    s: Number(clamp(cfg.speed, 0.5, 4.0, 1.0).toFixed(3)),
+    p: Number(clamp(cfg.pitch, 0.5, 2.0, 1.0).toFixed(3)),
+    b: Number(clamp(cfg.bass, -12.0, 15.0, 0.0).toFixed(1)),
+    t: Number(clamp(cfg.treble, -12.0, 15.0, 0.0).toFixed(1)),
+    ln: Boolean(cfg.loudnorm),
+    vb: Boolean(cfg.vocalBoost),
+    cp: Boolean(cfg.compressor),
+    sw: Number(clamp(cfg.stereoWidth, 0.0, 2.5, 1.0).toFixed(2)),
+    mn: Boolean(cfg.mono),
+    rv: Number(clamp(cfg.reverb, 0.0, 1.0, 0.0).toFixed(2)),
+    ec: Boolean(cfg.echo),
+    eq: EQ_BANDS.map((_, i) => Number(clamp(cfg.eqBands[i] ?? 0, -12.0, 12.0, 0.0).toFixed(1))),
+  };
+  return `${SHARE_PREFIX}${toBase64Url(JSON.stringify(compact))}`;
+}
+
+/** Decode and strictly validate a `szf1:` shareable filter preset token. */
+export function decodeFilterPresetCode(raw: string): FilterConfig | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith(SHARE_PREFIX) || trimmed.length > MAX_SHARE_CODE_LENGTH) {
+    return null;
+  }
+  const encoded = trimmed.slice(SHARE_PREFIX.length);
+  if (!encoded || !/^[A-Za-z0-9\-_]+$/.test(encoded)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fromBase64Url(encoded)) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || parsed.v !== 1) {
+      return null;
+    }
+    const rawEq = Array.isArray(parsed.eq) ? parsed.eq : [];
+    const eqBands = EQ_BANDS.map((_, i) => {
+      const val = typeof rawEq[i] === "number" ? rawEq[i] : 0;
+      return clamp(val, -12.0, 12.0, 0.0);
+    });
+    const rawKey = typeof parsed.k === "string" && parsed.k.trim() ? parsed.k.trim() : "custom";
+    const safeKey = rawKey.replace(/[^a-z0-9_-]/gi, "").slice(0, 32) || "custom";
+    const safeLabel =
+      typeof parsed.n === "string" && parsed.n.trim()
+        ? parsed.n.trim().slice(0, 50)
+        : "Imported Preset";
+
+    return {
+      key: safeKey,
+      label: safeLabel,
+      speed: clamp(typeof parsed.s === "number" ? parsed.s : 1.0, 0.5, 4.0, 1.0),
+      pitch: clamp(typeof parsed.p === "number" ? parsed.p : 1.0, 0.5, 2.0, 1.0),
+      bass: clamp(typeof parsed.b === "number" ? parsed.b : 0.0, -12.0, 15.0, 0.0),
+      treble: clamp(typeof parsed.t === "number" ? parsed.t : 0.0, -12.0, 15.0, 0.0),
+      loudnorm: Boolean(parsed.ln),
+      vocalBoost: Boolean(parsed.vb),
+      compressor: Boolean(parsed.cp),
+      stereoWidth: clamp(typeof parsed.sw === "number" ? parsed.sw : 1.0, 0.0, 2.5, 1.0),
+      mono: Boolean(parsed.mn),
+      reverb: clamp(typeof parsed.rv === "number" ? parsed.rv : 0.0, 0.0, 1.0, 0.0),
+      echo: Boolean(parsed.ec),
+      eqBands,
+    };
+  } catch {
+    return null;
+  }
+}
+

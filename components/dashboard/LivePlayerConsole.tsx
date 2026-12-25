@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
+import { motion } from "motion/react";
 import {
   ArrowDown,
   ArrowUp,
@@ -11,8 +12,10 @@ import {
   Disc3,
   GripVertical,
   Heart,
+  Keyboard,
   ListMusic,
   Lock,
+  Maximize2,
   Mic2,
   Pause,
   Play,
@@ -36,6 +39,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { KaraokeStageModal } from "@/components/dashboard/KaraokeStageModal";
 import {
   ApiClientOptions,
   AuthMePayload,
@@ -142,6 +146,8 @@ export function LivePlayerConsole({
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsTrackKey, setLyricsTrackKey] = useState<string>("");
+  const [karaokeOpen, setKaraokeOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   // Library state (Playlists + Favorites)
@@ -261,11 +267,26 @@ export function LivePlayerConsole({
         e.preventDefault();
         const nextVol = playerState.volume === 0 ? lastNonZeroVolumeRef.current || 80 : 0;
         void postAction(`/guilds/${selectedGuildId}/player/volume`, { volume: nextVol });
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        setSideTab("lyrics");
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        setSideTab("lyrics");
+        setKaraokeOpen((v) => !v);
+      } else if ((e.key === "u" || e.key === "U") && playerState.canUndo) {
+        e.preventDefault();
+        void postAction(`/guilds/${selectedGuildId}/queue/undo`);
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === "Escape" && shortcutsOpen) {
+        setShortcutsOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [auth?.authenticated, selectedGuildId, playerState, displayPosition, postAction]);
+  }, [auth?.authenticated, selectedGuildId, playerState, displayPosition, postAction, shortcutsOpen]);
 
   // Load favorites on sign-in
   const loadLibrary = useCallback(async () => {
@@ -1556,8 +1577,10 @@ export function LivePlayerConsole({
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button
+                        <motion.button
                           type="button"
+                          whileTap={{ scale: 0.88 }}
+                          transition={{ duration: 0.12 }}
                           disabled={actionBusy}
                           aria-label={
                             item.userUpvoted
@@ -1567,7 +1590,7 @@ export function LivePlayerConsole({
                           aria-pressed={Boolean(item.userUpvoted)}
                           title="Upvote to push this track up the queue"
                           onClick={() => void handleQueueVote(item.position)}
-                          className={`inline-flex h-8 items-center gap-1 rounded border px-2 font-mono text-[11px] tabular-nums disabled:opacity-45 cursor-pointer ${
+                          className={`inline-flex h-8 items-center gap-1 rounded border px-2 font-mono text-[11px] tabular-nums disabled:opacity-45 cursor-pointer transition-colors ${
                             item.userUpvoted
                               ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
                               : "border-white/10 bg-white/5 text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200"
@@ -1575,7 +1598,7 @@ export function LivePlayerConsole({
                         >
                           <ThumbsUp className="h-3 w-3" />
                           {(item.upvotes ?? 0) > 0 ? item.upvotes : ""}
-                        </button>
+                        </motion.button>
                         {canControl && (
                           <button
                             type="button"
@@ -1908,7 +1931,7 @@ export function LivePlayerConsole({
               {/* TAB: SYNCED LYRICS */}
               {sideTab === "lyrics" && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-200 truncate">
                       {lyrics
                         ? `${lyrics.title} — ${lyrics.artist}`
@@ -1916,15 +1939,36 @@ export function LivePlayerConsole({
                           ? current.title
                           : "No Track Active"}
                     </span>
-                    {current && (
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => void fetchLyricsForCurrent()}
-                        className="text-xs text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                        onClick={() => setShortcutsOpen(true)}
+                        aria-label="Keyboard shortcuts"
+                        title="Keyboard shortcuts (?)"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-slate-100 hover:bg-white/10 cursor-pointer"
                       >
-                        Refresh
+                        <Keyboard className="h-3.5 w-3.5" />
                       </button>
-                    )}
+                      {current && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setKaraokeOpen(true)}
+                            className="inline-flex items-center gap-1 rounded border border-indigo-400/30 bg-indigo-500/10 px-2 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+                          >
+                            <Maximize2 className="h-3 w-3" />
+                            Stage
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void fetchLyricsForCurrent()}
+                            className="text-xs text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                          >
+                            Refresh
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   {lyricsLoading ? (
@@ -2372,6 +2416,84 @@ export function LivePlayerConsole({
           </div>
         </div>
       </div>
+
+      <KaraokeStageModal
+        open={karaokeOpen}
+        onClose={() => setKaraokeOpen(false)}
+        title={lyrics?.title || current?.title || "Now Playing"}
+        artist={lyrics?.artist || current?.artist}
+        artworkUrl={current?.thumbnailUrl ?? null}
+        lyrics={lyrics}
+        loading={lyricsLoading}
+        activeLyricIndex={activeLyricIndex}
+        currentTime={displayPosition}
+        duration={current?.duration ?? null}
+        isLive={Boolean(current?.isLive)}
+        isPlaying={playerState?.state === "playing"}
+        canControl={canControl}
+        onSeek={(seconds) =>
+          selectedGuildId &&
+          void postAction(`/guilds/${selectedGuildId}/player/seek`, { seconds })
+        }
+        onTogglePlay={() =>
+          selectedGuildId &&
+          void postAction(
+            `/guilds/${selectedGuildId}/player/${playerState?.state === "playing" ? "pause" : "resume"}`,
+          )
+        }
+        onRefresh={() => void fetchLyricsForCurrent()}
+      />
+
+      {shortcutsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Keyboard shortcuts"
+          onClick={() => setShortcutsOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-lg border border-white/10 bg-[#121722] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <Keyboard className="h-4 w-4 text-indigo-400" />
+                DJ Keyboard Shortcuts
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                aria-label="Close shortcuts dialog"
+                className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <ul className="space-y-2 text-xs text-slate-300">
+              {[
+                ["Space", "Play / Pause"],
+                ["← / →", "Seek -10s / +10s"],
+                ["M", "Mute / Unmute"],
+                ["L", "Open Lyrics tab"],
+                ["F", "Toggle Full-screen Karaoke Stage"],
+                ["U", "Undo last queue action"],
+                ["?", "Show this guide"],
+              ].map(([key, desc]) => (
+                <li
+                  key={key}
+                  className="flex items-center justify-between border-b border-white/5 pb-1.5 last:border-b-0"
+                >
+                  <span>{desc}</span>
+                  <kbd className="rounded border border-white/15 bg-[#0D111A] px-2 py-0.5 font-mono text-[11px] text-indigo-200">
+                    {key}
+                  </kbd>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

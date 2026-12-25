@@ -305,6 +305,7 @@ export interface WrappedSummaryPayload {
   totalPlays: number;
   totalDurationSeconds: number;
   topProvider: string;
+  streakDays?: number;
   topTracks: RankedStatsEntry[];
   topArtists: RankedStatsEntry[];
 }

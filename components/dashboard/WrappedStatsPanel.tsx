@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { BarChart3, Clock, Disc3, Headphones, RefreshCw, Trophy, Users } from "lucide-react";
+import { BarChart3, Clock, Disc3, Flame, Headphones, RefreshCw, Trophy, Users } from "lucide-react";
 import {
   ApiClientOptions,
   AuthMePayload,
@@ -131,7 +131,7 @@ function WrappedCard({
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className={`grid gap-3 ${typeof data.streakDays === "number" ? "grid-cols-3" : "grid-cols-2"}`}>
         <div className="rounded-md border border-white/5 bg-[#0D111A] p-3 space-y-1">
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
             <Headphones className="h-3.5 w-3.5 text-indigo-400" />
@@ -150,6 +150,17 @@ function WrappedCard({
             {formatListeningTime(data.totalDurationSeconds)}
           </div>
         </div>
+        {typeof data.streakDays === "number" && (
+          <div className="rounded-md border border-white/5 bg-[#0D111A] p-3 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <Flame className="h-3.5 w-3.5 text-amber-400" />
+              <span>Day streak</span>
+            </div>
+            <div className="font-mono text-xl font-semibold text-slate-100 tabular-nums">
+              {data.streakDays} {data.streakDays === 1 ? "day" : "days"}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="space-y-4">

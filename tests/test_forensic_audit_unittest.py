@@ -474,6 +474,47 @@ class TestAuditSourceContracts(unittest.TestCase):
         ]
         self.assertEqual(offenders, [], msg=f"Hardcoded settings.locale found: {offenders}")
 
+    def test_guild_stats_exposes_streak_days(self) -> None:
+        routes_src = (ROOT / "src" / "szeckbot" / "web" / "routes.py").read_text(encoding="utf-8")
+        self.assertIn("get_user_streak_days(", routes_src)
+        self.assertIn('"streakDays": user_streak_days', routes_src)
+
+    def test_smart_dj_deterministic_overrides(self) -> None:
+        aiohttp_stub = types.ModuleType("aiohttp")
+        aiohttp_stub.ClientSession = type("ClientSession", (), {})
+        aiohttp_stub.ClientTimeout = type("ClientTimeout", (), {})
+        filters_stub = types.ModuleType("szeckbot.audio.filters")
+        filters_stub.FILTER_PRESETS = {"off": {}, "soft": {}, "bassboost": {}, "lofi": {}, "wide": {}}
+        ssrf_stub = types.ModuleType("szeckbot.security.ssrf")
+        ssrf_stub.SSRFError = Exception
+        ssrf_stub._verify_response_peer_ip = lambda _r: None
+        ssrf_stub.sanitize_input_text = lambda s, max_length=300: str(s or "").strip()[:max_length]
+        ssrf_stub.validate_http_url_async = lambda u: u
+
+        dj_mod = _load_file_module(
+            "szeckbot.providers.smart_dj",
+            "src/szeckbot/providers/smart_dj.py",
+            stubs={
+                "aiohttp": aiohttp_stub,
+                "szeckbot": types.ModuleType("szeckbot"),
+                "szeckbot.audio": types.ModuleType("szeckbot.audio"),
+                "szeckbot.audio.filters": filters_stub,
+                "szeckbot.security": types.ModuleType("szeckbot.security"),
+                "szeckbot.security.ssrf": ssrf_stub,
+            },
+        )
+        plan = dj_mod.plan_smart_dj_deterministic(
+            "study lofi beats", energy_override="high", era_override="90s"
+        )
+        self.assertEqual(plan.energy_level, "high")
+        self.assertEqual(plan.era_hint, "1990s")
+        self.assertTrue(any("1990s" in q for q in plan.search_queries))
+
+        empty_low = dj_mod.plan_smart_dj_deterministic("", energy_override="low", era_override="80s")
+        self.assertEqual(empty_low.energy_level, "low")
+        self.assertEqual(empty_low.era_hint, "1980s")
+        self.assertEqual(empty_low.suggested_filter, "soft")
+
 
 if __name__ == "__main__":
     unittest.main()

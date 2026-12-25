@@ -5,9 +5,12 @@ import {
   BookmarkPlus,
   Check,
   Copy,
+  Download,
   Radio,
   RefreshCw,
   RotateCcw,
+  Search,
+  Share2,
   Sliders,
   Trash2,
 } from "lucide-react";
@@ -21,10 +24,17 @@ import {
   BUILTIN_PRESETS,
   EQ_BANDS,
   FilterConfig,
+  PRESET_CATEGORIES,
+  PresetCategory,
   ZERO_EQ,
   buildDiscordFilterCommand,
   buildPreviewFiltergraph,
+  decodeFilterPresetCode,
+  encodeFilterPresetCode,
+  getPresetCategory,
 } from "@/lib/filter-engine";
+
+const LOCAL_PRESETS_KEY = "szeckbot_local_filter_presets_v1";
 
 interface FilterStudioProps {
   guildId?: string | null;
@@ -102,13 +112,54 @@ export function FilterStudio({
   );
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedGraph, setCopiedGraph] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
   const [savedPresets, setSavedPresets] = useState<UserFilterPreset[]>([]);
+  const [localPresets, setLocalPresets] = useState<UserFilterPreset[]>([]);
   const [presetName, setPresetName] = useState("");
+  const [presetSearch, setPresetSearch] = useState("");
+  const [presetCategory, setPresetCategory] = useState<PresetCategory>("all");
+  const [importCode, setImportCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const filtergraph = useMemo(() => buildPreviewFiltergraph(config), [config]);
   const discordCommand = useMemo(() => buildDiscordFilterCommand(config), [config]);
+  const filteredBuiltins = useMemo(() => {
+    const q = presetSearch.trim().toLowerCase();
+    return BUILTIN_PRESETS.filter((preset) => {
+      if (presetCategory !== "all" && getPresetCategory(preset.key) !== presetCategory) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      return (
+        preset.label.toLowerCase().includes(q) ||
+        preset.key.toLowerCase().includes(q) ||
+        (PRESET_DSP_NOTES[preset.key] ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [presetCategory, presetSearch]);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_PRESETS_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        setLocalPresets(
+          parsed.filter(
+            (item): item is UserFilterPreset =>
+              Boolean(item) && typeof item === "object" && typeof (item as UserFilterPreset).name === "string",
+          ),
+        );
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
 
   const loadPresets = useCallback(async () => {
     if (!authenticated) {
@@ -230,10 +281,45 @@ export function FilterStudio({
     }
   };
 
+  const persistLocalPresets = (next: UserFilterPreset[]) => {
+    setLocalPresets(next);
+    try {
+      window.localStorage.setItem(LOCAL_PRESETS_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota/storage errors
+    }
+  };
+
   const saveCustomPreset = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = presetName.trim();
-    if (!trimmed || !authenticated) {
+    if (!trimmed) {
+      return;
+    }
+    const presetPayload: UserFilterPreset = {
+      name: trimmed,
+      key: config.key,
+      speed: config.speed,
+      pitch: config.pitch,
+      bass: config.bass,
+      treble: config.treble,
+      loudnorm: config.loudnorm,
+      compressor: config.compressor,
+      stereoWidth: config.stereoWidth,
+      mono: config.mono,
+      vocalBoost: config.vocalBoost,
+      reverb: config.reverb,
+      echo: config.echo,
+      eqBands: [...config.eqBands],
+    };
+    if (!authenticated) {
+      const next = [
+        presetPayload,
+        ...localPresets.filter((p) => p.name.toLowerCase() !== trimmed.toLowerCase()),
+      ].slice(0, 25);
+      persistLocalPresets(next);
+      setPresetName("");
+      setFeedback({ kind: "ok", text: `Saved local preset '${trimmed}' in this browser.` });
       return;
     }
     setBusy(true);
@@ -243,22 +329,7 @@ export function FilterStudio({
         "/filter-presets",
         {
           method: "POST",
-          body: JSON.stringify({
-            name: trimmed,
-            key: config.key,
-            speed: config.speed,
-            pitch: config.pitch,
-            bass: config.bass,
-            treble: config.treble,
-            loudnorm: config.loudnorm,
-            compressor: config.compressor,
-            stereoWidth: config.stereoWidth,
-            mono: config.mono,
-            vocalBoost: config.vocalBoost,
-            reverb: config.reverb,
-            echo: config.echo,
-            eqBands: config.eqBands,
-          }),
+          body: JSON.stringify(presetPayload),
         },
         apiOpts,
       );
@@ -277,6 +348,7 @@ export function FilterStudio({
 
   const deleteSavedPreset = async (name: string) => {
     if (!authenticated) {
+      persistLocalPresets(localPresets.filter((p) => p.name !== name));
       return;
     }
     setBusy(true);
@@ -295,6 +367,34 @@ export function FilterStudio({
     } finally {
       setBusy(false);
     }
+  };
+
+  const copyShareCode = async () => {
+    const code = encodeFilterPresetCode(config);
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 1800);
+      setFeedback({ kind: "ok", text: "Copied shareable filter preset code (szf1:...)." });
+    } catch {
+      setImportCode(code);
+      setFeedback({ kind: "ok", text: "Clipboard unavailable — preset code placed in the import field." });
+    }
+  };
+
+  const handleImportCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const decoded = decodeFilterPresetCode(importCode);
+    if (!decoded) {
+      setFeedback({
+        kind: "err",
+        text: "Invalid preset code. Paste a valid code starting with szf1:.",
+      });
+      return;
+    }
+    setConfig(decoded);
+    setImportCode("");
+    setFeedback({ kind: "ok", text: `Imported preset '${decoded.label}'.` });
   };
 
   const updateEqBand = (index: number, value: number) => {
@@ -404,89 +504,161 @@ export function FilterStudio({
 
       {/* Presets row */}
       <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-4">
-        <div>
-          <div className="mb-2.5 text-xs font-medium uppercase tracking-wider text-slate-400">
-            Built-In Presets
+        <div className="space-y-3">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
+              Built-In Presets ({filteredBuiltins.length}/{BUILTIN_PRESETS.length})
+            </div>
+            <div className="relative w-full sm:w-56">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              <input
+                type="search"
+                value={presetSearch}
+                onChange={(e) => setPresetSearch(e.target.value)}
+                placeholder="Search presets..."
+                aria-label="Search built-in presets"
+                className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+              />
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {BUILTIN_PRESETS.map((preset) => {
-              const active = config.key === preset.key;
+
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter presets by category">
+            {PRESET_CATEGORIES.map((cat) => {
+              const active = presetCategory === cat.id;
               return (
                 <button
-                  key={preset.key}
+                  key={cat.id}
                   type="button"
-                  onClick={() => applyPreset(preset.key)}
-                  className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer border ${
+                  onClick={() => setPresetCategory(cat.id)}
+                  className={`min-h-[32px] rounded-md border px-2.5 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     active
-                      ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
-                      : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10"
+                      ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-100"
+                      : "border-white/10 bg-[#0D111A] text-slate-400 hover:text-slate-100"
                   }`}
                 >
-                  {preset.label}
+                  {cat.label}
                 </button>
               );
             })}
           </div>
+
+          {filteredBuiltins.length === 0 ? (
+            <p className="rounded-md border border-dashed border-white/10 bg-[#0D111A] px-3 py-4 text-center text-xs text-slate-500">
+              No presets match &ldquo;{presetSearch}&rdquo;.
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {filteredBuiltins.map((preset) => {
+                const active = config.key === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => applyPreset(preset.key)}
+                    className={`min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer border whitespace-nowrap shrink-0 ${
+                      active
+                        ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
+                        : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {PRESET_DSP_NOTES[config.key] && (
-            <p className="mt-2.5 font-mono text-[11px] text-slate-400">
+            <p className="font-mono text-[11px] text-slate-400">
               DSP Stage ({config.label}): {PRESET_DSP_NOTES[config.key]}
             </p>
           )}
         </div>
 
-        {authenticated && (
-          <div className="border-t border-white/10 pt-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                Your Saved Presets ({savedPresets.length})
-              </span>
-              <form onSubmit={(e) => void saveCustomPreset(e)} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={presetName}
-                  onChange={(e) => setPresetName(e.target.value)}
-                  maxLength={50}
-                  placeholder="Preset name..."
-                  className="h-9 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={busy || !presetName.trim()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
-                >
-                  <BookmarkPlus className="h-3.5 w-3.5 text-indigo-400" />
-                  Save Preset
-                </button>
-              </form>
-            </div>
-            {savedPresets.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {savedPresets.map((p) => (
-                  <div
-                    key={p.name}
-                    className="inline-flex items-center rounded-md border border-white/10 bg-[#0D111A]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => loadSavedPreset(p)}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-200 hover:text-indigo-300 cursor-pointer"
-                    >
-                      {p.name}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteSavedPreset(p.name)}
-                      aria-label={`Delete preset ${p.name}`}
-                      className="border-l border-white/10 px-2 py-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+        <div className="border-t border-white/10 pt-3.5 space-y-3">
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
+              {authenticated
+                ? `Your Saved Presets (${savedPresets.length})`
+                : `Browser Saved Presets (${localPresets.length})`}
+            </span>
+            <form onSubmit={(e) => void saveCustomPreset(e)} className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={presetName}
+                onChange={(e) => setPresetName(e.target.value)}
+                maxLength={50}
+                placeholder="Preset name..."
+                className="h-9 flex-1 sm:flex-none rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={busy || !presetName.trim()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5 text-indigo-400" />
+                Save Preset
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyShareCode()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {copiedShare ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Share2 className="h-3.5 w-3.5 text-indigo-400" />
+                )}
+                {copiedShare ? "Copied" : "Copy Share Code"}
+              </button>
+            </form>
           </div>
-        )}
+
+          <form onSubmit={handleImportCode} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={importCode}
+              onChange={(e) => setImportCode(e.target.value)}
+              placeholder="Paste share code (szf1:...) to import EQ & DSP settings"
+              aria-label="Import shareable preset code"
+              className="h-9 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 font-mono text-xs text-slate-200 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!importCode.trim()}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 text-emerald-400" />
+              Import Code
+            </button>
+          </form>
+
+          {(authenticated ? savedPresets : localPresets).length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {(authenticated ? savedPresets : localPresets).map((p) => (
+                <div
+                  key={p.name}
+                  className="inline-flex items-center rounded-md border border-white/10 bg-[#0D111A]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => loadSavedPreset(p)}
+                    className="px-3 py-1.5 text-xs font-medium text-slate-200 hover:text-indigo-300 cursor-pointer"
+                  >
+                    {p.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void deleteSavedPreset(p.name)}
+                    aria-label={`Delete preset ${p.name}`}
+                    className="border-l border-white/10 px-2 py-1.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 10-Band EQ Console + Response Curve */}

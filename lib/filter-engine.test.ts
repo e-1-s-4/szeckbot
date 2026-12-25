@@ -2,9 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BUILTIN_PRESETS,
+  PRESET_CATEGORIES,
   ZERO_EQ,
   buildDiscordFilterCommand,
   buildPreviewFiltergraph,
+  decodeFilterPresetCode,
+  encodeFilterPresetCode,
+  getPresetCategory,
   type FilterConfig,
 } from "./filter-engine.ts";
 
@@ -163,6 +167,48 @@ test("wide, echo, and party filtergraphs match Python DSP definitions", () => {
   assert.equal(buildDiscordFilterCommand(wide), "/filter preset name:wide");
   assert.equal(buildDiscordFilterCommand(echo), "/filter preset name:echo");
   assert.equal(buildDiscordFilterCommand(party), "/filter preset name:party");
+});
+
+test("encodeFilterPresetCode and decodeFilterPresetCode round-trip cleanly", () => {
+  const custom: FilterConfig = {
+    key: "custom",
+    label: "Late Night Warm",
+    speed: 0.92,
+    pitch: 0.98,
+    bass: 4.5,
+    treble: -1.5,
+    loudnorm: true,
+    vocalBoost: true,
+    compressor: false,
+    stereoWidth: 1.35,
+    mono: false,
+    reverb: 0.28,
+    echo: false,
+    eqBands: [4, 2.5, 1, 0, -1, 0.5, 1.5, 2, 1, 0],
+  };
+  const code = encodeFilterPresetCode(custom);
+  assert.ok(code.startsWith("szf1:"));
+  const decoded = decodeFilterPresetCode(`  ${code}  `);
+  assert.deepEqual(decoded, custom);
+});
+
+test("decodeFilterPresetCode rejects invalid, wrong-version, and oversized codes", () => {
+  assert.equal(decodeFilterPresetCode(""), null);
+  assert.equal(decodeFilterPresetCode("badprefix:abc"), null);
+  assert.equal(decodeFilterPresetCode("szf1:!!!invalid!!!"), null);
+  assert.equal(decodeFilterPresetCode(`szf1:${"a".repeat(2100)}`), null);
+  const wrongVersion = Buffer.from(JSON.stringify({ v: 99, k: "off" })).toString("base64url");
+  assert.equal(decodeFilterPresetCode(`szf1:${wrongVersion}`), null);
+});
+
+test("every built-in preset maps to a defined non-all category", () => {
+  const validCategories = new Set(
+    PRESET_CATEGORIES.map((c) => c.id).filter((id) => id !== "all"),
+  );
+  for (const preset of BUILTIN_PRESETS) {
+    const category = getPresetCategory(preset.key);
+    assert.ok(validCategories.has(category), `Unexpected category ${category} for ${preset.key}`);
+  }
 });
 
 

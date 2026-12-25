@@ -125,23 +125,48 @@ def _normalize_era(raw: str) -> str:
     return lowered
 
 
-def plan_smart_dj_deterministic(prompt: str) -> SmartDJPlan:
+def plan_smart_dj_deterministic(
+    prompt: str,
+    *,
+    energy_override: str | None = None,
+    era_override: str | None = None,
+) -> SmartDJPlan:
     """Parse a natural-language request into structured queries and filter profile offline."""
     clean = sanitize_input_text(prompt, max_length=300)
+    norm_energy_override = (
+        energy_override.strip().lower()
+        if isinstance(energy_override, str) and energy_override.strip().lower() in {"low", "medium", "high"}
+        else None
+    )
+    norm_era_override = (
+        _normalize_era(era_override.strip())
+        if isinstance(era_override, str) and _ERA_RE.fullmatch(era_override.strip())
+        else None
+    )
     if not clean:
+        energy = norm_energy_override or "medium"
+        era = norm_era_override
+        base_queries = (
+            ("chill indie electronic mix", "lofi chill beats", "late night grooves")
+            if energy == "low"
+            else ("high energy workout mix", "electronic club bangers", "upbeat pop hits")
+            if energy == "high"
+            else ("chill indie electronic mix", "lofi chill beats", "late night grooves")
+        )
+        queries = tuple(f"{q} {era}".strip() if era else q for q in base_queries)
         return SmartDJPlan(
             prompt="chill mix",
-            search_queries=("chill indie electronic mix", "lofi chill beats", "late night grooves"),
-            suggested_filter="off",
+            search_queries=queries,
+            suggested_filter="soft" if energy == "low" else ("bassboost" if energy == "high" else "off"),
             mood_label="Balanced Mix",
-            energy_level="medium",
-            era_hint=None,
+            energy_level=energy,
+            era_hint=era,
             used_llm=False,
         )
 
     lowered = clean.lower()
     era_match = _ERA_RE.search(lowered)
-    era_hint = _normalize_era(era_match.group(1)) if era_match else None
+    era_hint = norm_era_override or (_normalize_era(era_match.group(1)) if era_match else None)
 
     suggested_filter = "off"
     mood_label = "Custom Mix"
@@ -152,6 +177,9 @@ def plan_smart_dj_deterministic(prompt: str) -> SmartDJPlan:
             mood_label = label
             energy_level = energy
             break
+
+    if norm_energy_override is not None:
+        energy_level = norm_energy_override
 
     tokens = [
         tok
@@ -193,9 +221,13 @@ async def plan_smart_dj(
     endpoint: str = "",
     api_key: str = "",
     model: str = "",
+    energy_override: str | None = None,
+    era_override: str | None = None,
 ) -> SmartDJPlan:
     """Build a Smart DJ plan, optionally enhanced via an OpenAI-compatible JSON endpoint."""
-    fallback = plan_smart_dj_deterministic(prompt)
+    fallback = plan_smart_dj_deterministic(
+        prompt, energy_override=energy_override, era_override=era_override
+    )
     clean_endpoint = endpoint.strip()
     if not clean_endpoint or session is None:
         return fallback

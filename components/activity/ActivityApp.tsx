@@ -14,6 +14,7 @@ import {
   Headphones,
   Heart,
   ListMusic,
+  Maximize2,
   Mic2,
   Pause,
   Play,
@@ -38,6 +39,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { KaraokeStageModal } from "@/components/dashboard/KaraokeStageModal";
 import {
   ApiClientOptions,
   FavoriteItem,
@@ -295,6 +297,7 @@ export function ActivityApp() {
   // Lyrics & Karaoke
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [lyricsTrackUrl, setLyricsTrackUrl] = useState("");
+  const [karaokeOpen, setKaraokeOpen] = useState(false);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   // Library (Playlists & Favorites)
@@ -1434,6 +1437,13 @@ export function ActivityApp() {
         e.preventDefault();
         const nextVol = playerState.volume === 0 ? lastNonZeroVolumeRef.current || 80 : 0;
         void postAction(`/guilds/${selectedGuildId}/player/volume`, { volume: nextVol });
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        setActiveTab("lyrics");
+        setKaraokeOpen((v) => !v);
+      } else if ((e.key === "u" || e.key === "U") && playerState.canUndo) {
+        e.preventDefault();
+        void postAction(`/guilds/${selectedGuildId}/queue/undo`);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -2830,7 +2840,20 @@ export function ActivityApp() {
           )}
 
           {activeTab === "lyrics" && (
-            <div className="max-h-80 overflow-y-auto space-y-1 rounded border border-white/5 bg-[#0D111A] p-3">
+            <div className="space-y-2">
+              {current && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setKaraokeOpen(true)}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    Full-Screen Stage
+                  </button>
+                </div>
+              )}
+              <div className="max-h-80 overflow-y-auto space-y-1 rounded border border-white/5 bg-[#0D111A] p-3">
               {!lyrics ? (
                 <p className="py-8 text-center text-xs text-slate-500">
                   {current ? dict.activity.noLyrics : dict.activity.startForLyrics}
@@ -2868,6 +2891,7 @@ export function ActivityApp() {
                   {lyrics.plainLyrics}
                 </pre>
               )}
+              </div>
             </div>
           )}
 
@@ -3261,6 +3285,31 @@ export function ActivityApp() {
           )}
         </div>
       </div>
+
+      <KaraokeStageModal
+        open={karaokeOpen}
+        onClose={() => setKaraokeOpen(false)}
+        title={lyrics?.title || current?.title || "Now Playing"}
+        artist={lyrics?.artist || current?.artist}
+        artworkUrl={current?.thumbnailUrl ?? null}
+        lyrics={lyrics}
+        activeLyricIndex={activeLyricIndex}
+        currentTime={displayPosition}
+        duration={current?.duration ?? null}
+        isLive={Boolean(current?.isLive)}
+        isPlaying={playerState?.state === "playing"}
+        canControl={canControl}
+        onSeek={(seconds) =>
+          selectedGuildId &&
+          void postAction(`/guilds/${selectedGuildId}/player/seek`, { seconds })
+        }
+        onTogglePlay={() =>
+          selectedGuildId &&
+          void postAction(
+            `/guilds/${selectedGuildId}/player/${playerState?.state === "playing" ? "pause" : "resume"}`,
+          )
+        }
+      />
     </div>
   );
 }

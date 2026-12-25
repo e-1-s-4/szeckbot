@@ -1704,6 +1704,9 @@ class ApiRouter:
         user_wrapped, user_top_provider = await self.bot.history_repo.get_wrapped_summary(
             guild_id=gid, user_id=member.id, days=days, top_n=5
         )
+        user_streak_days = await self.bot.history_repo.get_user_streak_days(
+            member.id, guild_id=gid
+        )
         listener_rows = await self.bot.history_repo.get_guild_leaderboard(gid, limit=10)
         quiz_rows = await self.bot.quiz_repo.get_leaderboard(gid, limit=10)
 
@@ -1730,6 +1733,7 @@ class ApiRouter:
                     "totalPlays": user_wrapped.total_plays,
                     "totalDurationSeconds": user_wrapped.total_duration_seconds,
                     "topProvider": user_top_provider,
+                    "streakDays": user_streak_days,
                     "topTracks": [
                         {"label": e.label, "count": e.count} for e in user_wrapped.top_tracks
                     ],
