@@ -15,6 +15,7 @@ from szeckbot.audio.filters import (
     FilterProfile,
     clamp_extended_values,
     clamp_filter_values,
+    finite_float,
     normalize_eq_bands,
 )
 from szeckbot.audio.queue import QueuedTrack
@@ -125,6 +126,16 @@ class DiscoveryCog(commands.Cog):
         except ProviderError as exc:
             await interaction.followup.send(
                 embed=error_embed("Search Failed", str(exc)),
+                ephemeral=True,
+            )
+            return
+
+        if not results:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Results",
+                    f"No **{provider_source.title()}** results found for `{query}`.",
+                ),
                 ephemeral=True,
             )
             return
@@ -973,6 +984,16 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        if not results:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Results",
+                    f"No tracks found for the **{mood.name}** mood right now. Try another mood or `/search`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
@@ -1035,6 +1056,16 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        if not results:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Results",
+                    f"No tracks found for the **{decade.name}** decade right now. Try another decade or `/search`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
@@ -1338,8 +1369,8 @@ class FilterCog(
             extra = {}
 
         sw, rev = clamp_extended_values(
-            stereo_width=float(extra.get("stereo_width", 1.0)),  # type: ignore[arg-type]
-            reverb=float(extra.get("reverb", 0.0)),  # type: ignore[arg-type]
+            stereo_width=finite_float(extra.get("stereo_width"), 1.0),
+            reverb=finite_float(extra.get("reverb"), 0.0),
         )
         raw_eq = extra.get("eq_bands")
         eq = normalize_eq_bands(raw_eq if isinstance(raw_eq, list) else None)

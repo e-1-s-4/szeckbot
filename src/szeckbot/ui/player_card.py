@@ -1025,6 +1025,11 @@ if supports_components_v2():
                     embed=error_embed("No History", "No previous track in history."),
                     ephemeral=True,
                 )
+                return
+            await interaction.followup.send(
+                embed=success_embed("Playing Previous", f"Played **{prev.metadata.title}**."),
+                ephemeral=True,
+            )
 
         async def _on_pause_resume(self, interaction: discord.Interaction) -> None:
             guarded = await _guard_same_voice(interaction)
@@ -1085,7 +1090,11 @@ if supports_components_v2():
                 return
             if can_control_track(member, player, settings):
                 await interaction.response.defer()
-                await player.skip()
+                skipped = await player.skip()
+                title = skipped.metadata.title if skipped else "Track"
+                await interaction.followup.send(
+                    embed=info_embed("Skipped", f"Skipped **{title}**."), ephemeral=True
+                )
                 return
             vc = player.get_voice_client()
             vc_channel = getattr(vc, "channel", None) if vc is not None else None
@@ -1095,7 +1104,14 @@ if supports_components_v2():
             votes = len(player.vote_skips)
             if votes >= threshold:
                 await interaction.response.defer()
-                await player.skip()
+                skipped = await player.skip()
+                title = skipped.metadata.title if skipped else "Track"
+                await interaction.followup.send(
+                    embed=info_embed(
+                        "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
+                    ),
+                    ephemeral=True,
+                )
             else:
                 await interaction.response.send_message(
                     embed=info_embed(
@@ -1461,12 +1477,18 @@ if supports_components_v2():
             member, guild_id = guarded
             player = self.bot.players.get(guild_id, bot_index=self.bot_index)
             settings = await self.bot.settings_repo.get_settings(guild_id)
-            if not is_dj_or_admin(member, settings) and not can_control_track(
-                member, player, settings
+            perms = getattr(member, "guild_permissions", None)
+            if not (
+                perms
+                and (
+                    getattr(perms, "administrator", False) or getattr(perms, "manage_guild", False)
+                )
             ):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "DJ role required to toggle Auto-Mix."
+                        "Permission Required",
+                        "You need the **Manage Server** permission to change server "
+                        "Auto-Mix crossfade settings.",
                     ),
                     ephemeral=True,
                 )

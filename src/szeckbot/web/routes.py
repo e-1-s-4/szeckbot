@@ -22,6 +22,7 @@ from szeckbot.audio.filters import (
     FilterProfile,
     clamp_extended_values,
     clamp_filter_values,
+    finite_float,
     normalize_eq_bands,
 )
 from szeckbot.audio.queue import LoopMode, QueuedTrack
@@ -1587,17 +1588,28 @@ class ApiRouter:
 
     async def player_autoplay(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
-        if "enabled" in body:
-            await player.set_autoplay(bool(body["enabled"]))
-        elif "mode" not in body:
-            await player.set_autoplay(not player.autoplay)
-        if "mode" in body:
-            raw_mode = str(body["mode"] or "").strip().lower()
+        mode_present = "mode" in body
+        raw_mode = ""
+        if mode_present:
+            raw_mode = str(body.get("mode") or "").strip().lower()
             if raw_mode not in {"balanced", "discovery", "artist", "chill"}:
                 return web.json_response(
                     {"error": "mode must be one of: balanced, discovery, artist, chill."},
                     status=400,
                 )
+            perms = member.guild_permissions
+            if not (perms.administrator or perms.manage_guild):
+                return web.json_response(
+                    {
+                        "error": "Manage Server or Administrator permission is required to change the server autoplay mode."
+                    },
+                    status=403,
+                )
+        if "enabled" in body:
+            await player.set_autoplay(bool(body["enabled"]))
+        elif not mode_present:
+            await player.set_autoplay(not player.autoplay)
+        if mode_present:
             await self.bot.settings_repo.update_settings(gid, autoplay_mode=raw_mode)
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
@@ -1711,8 +1723,12 @@ class ApiRouter:
     async def player_filter(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
         preset_key = str(body.get("preset") or "").strip().lower()
-        if preset_key and preset_key in FILTER_PRESETS:
-            profile = FILTER_PRESETS[preset_key]
+        if preset_key:
+            profile = FILTER_PRESETS.get(preset_key)
+            if profile is None:
+                return web.json_response(
+                    {"error": f"Unknown audio filter preset: {preset_key}."}, status=400
+                )
         else:
             s, p, b, t = clamp_filter_values(
                 speed=_safe_float(body.get("speed"), "speed", default=1.0),
@@ -2819,10 +2835,10 @@ class ApiRouter:
                     "treble": p.treble,
                     "loudnorm": p.loudnorm,
                     "compressor": bool(extra.get("compressor", False)),
-                    "stereoWidth": float(extra.get("stereo_width", 1.0)),
+                    "stereoWidth": finite_float(extra.get("stereo_width"), 1.0),
                     "mono": bool(extra.get("mono", False)),
                     "vocalBoost": bool(extra.get("vocal_boost", False)),
-                    "reverb": float(extra.get("reverb", 0.0)),
+                    "reverb": finite_float(extra.get("reverb"), 0.0),
                     "echo": bool(extra.get("echo", False)),
                     "eqBands": list(normalize_eq_bands(extra.get("eq_bands"))),
                 }
@@ -3058,8 +3074,23 @@ class ApiRouter:
                     {"error": "idleFallbackType must be one of: none, radio, playlist."},
                     status=400,
                 )
-        if "idleFallbackValue" in body and updates.get("idle_fallback_type") != "none":
+        effective_fb_type = updates.get("idle_fallback_type", settings.idle_fallback_type)
+        if effective_fb_type == "none":
+            if "idleFallbackType" in body:
+                updates["idle_fallback_value"] = ""
+        elif "idleFallbackValue" in body:
             updates["idle_fallback_value"] = str(body["idleFallbackValue"] or "").strip()[:160]
+        if effective_fb_type in {"radio", "playlist"}:
+            effective_fb_value = updates.get(
+                "idle_fallback_value", settings.idle_fallback_value
+            )
+            if not str(effective_fb_value or "").strip():
+                return web.json_response(
+                    {
+                        "error": "idleFallbackValue is required when idle fallback is radio or playlist."
+                    },
+                    status=400,
+                )
         if "npControls" in body:
             raw_controls = str(body["npControls"] or "").strip()
             if not raw_controls or raw_controls.lower() in {"default", "reset", "all"}:

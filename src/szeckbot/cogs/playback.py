@@ -1016,7 +1016,7 @@ class PlaybackCog(commands.Cog):
         vc_chan = await ensure_same_voice(interaction)
         if vc_chan is None or interaction.guild is None:
             return
-        player = self.bot.players.for_interaction(interaction)
+        player = self.bot.players.for_voice(interaction.guild.id, vc_chan.id)
         await interaction.response.defer(ephemeral=True)
         try:
             async with player.lock:
@@ -1240,6 +1240,16 @@ class PlaybackCog(commands.Cog):
         if settings.request_channel_id != message.channel.id:
             return
 
+        cooldown = self.bot.cooldowns.check(message.guild.id, message.author.id, "play")
+        if not cooldown.allowed:
+            notice = await message.channel.send(
+                embed=error_embed("Slow Down", f"Try again in {cooldown.retry_after:.1f}s.")
+            )
+            with contextlib.suppress(Exception):
+                await message.delete()
+                await notice.delete(delay=6)
+            return
+
         query = message.content.strip()
         audio_att = message.attachments[0] if message.attachments else None
         if not query and audio_att is None:
@@ -1435,9 +1445,16 @@ class PlaybackCog(commands.Cog):
         if self.bot.user is None:
             return
         guild = member.guild
-        player = self.bot.players.get(guild.id)
 
         if member.id == self.bot.user.id:
+            existing_fn = getattr(self.bot.players, "get_existing", None)
+            player = (
+                existing_fn(guild.id)
+                if callable(existing_fn)
+                else getattr(self.bot.players, "get")(guild.id)
+            )
+            if player is None:
+                return
             if before.channel and not after.channel:
                 await player.handle_bot_disconnected()
             elif before.channel and after.channel and before.channel != after.channel:

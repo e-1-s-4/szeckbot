@@ -13,8 +13,9 @@ from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.audio.state import PlayerState
 from szeckbot.db.models import GuildSettings
 from szeckbot.db.repositories import TrackInput
+from szeckbot.i18n import resolve_locale, translate
 from szeckbot.providers.models import LyricsResult, TrackMetadata
-from szeckbot.security.moderation import check_blocked_content
+from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import (
     PRIMARY_COLOR,
     build_lyrics_embed,
@@ -292,6 +293,11 @@ class NowPlayingView(discord.ui.View):
                 embed=error_embed("No History", "No previous track in history."),
                 ephemeral=True,
             )
+            return
+        await interaction.followup.send(
+            embed=success_embed("Playing Previous", f"Played **{prev.metadata.title}**."),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Play / Pause",
@@ -368,7 +374,11 @@ class NowPlayingView(discord.ui.View):
 
         if can_control_track(member, player, settings):
             await interaction.response.defer()
-            await player.skip()
+            skipped = await player.skip()
+            title = skipped.metadata.title if skipped else "Track"
+            await interaction.followup.send(
+                embed=info_embed("Skipped", f"Skipped **{title}**."), ephemeral=True
+            )
             return
 
         vc = player.get_voice_client()
@@ -379,7 +389,14 @@ class NowPlayingView(discord.ui.View):
         votes = len(player.vote_skips)
         if votes >= threshold:
             await interaction.response.defer()
-            await player.skip()
+            skipped = await player.skip()
+            title = skipped.metadata.title if skipped else "Track"
+            await interaction.followup.send(
+                embed=info_embed(
+                    "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
+                ),
+                ephemeral=True,
+            )
         else:
             await interaction.response.send_message(
                 embed=info_embed(
@@ -816,6 +833,15 @@ class NowPlayingView(discord.ui.View):
         profile = FILTER_PRESETS.get(key, FILTER_PRESETS["off"])
         await interaction.response.defer()
         await player.apply_filter(profile)
+        await interaction.followup.send(
+            embed=success_embed(
+                "Audio Filter Updated",
+                f"Applied **{profile.label}**."
+                if profile.is_active
+                else "Cleared all audio effects (**Off**).",
+            ),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="All 27 Effects",
@@ -889,11 +915,12 @@ class NowPlayingView(discord.ui.View):
             )
             return
         meta = player.current.metadata
+        await interaction.response.defer(ephemeral=True)
         await skip_repo.record_dislike(
             guild_id=guild_id, track_key=meta.webpage_url, artist=meta.artist or ""
         )
         await player.skip()
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "Autoplay Updated",
                 f"Skipped and downweighted **{meta.title}**"
@@ -1252,11 +1279,12 @@ class SearchSelectView(discord.ui.View):
                     value=str(idx),
                 )
             )
-        select = _SearchSelect(
-            options=options,
-            max_values=min(5, len(options)),
-        )
-        self.add_item(select)
+        if options:
+            select = _SearchSelect(
+                options=options,
+                max_values=min(5, len(options)),
+            )
+            self.add_item(select)
 
     async def handle_selection(self, interaction: discord.Interaction, values: list[str]) -> None:
         if interaction.user.id != self.user_id:
@@ -1287,6 +1315,20 @@ class SearchSelectView(discord.ui.View):
         is_dj = isinstance(interaction.user, discord.Member) and is_dj_or_admin(
             interaction.user, settings
         )
+        if not is_text_channel_allowed(self.channel_id, settings):
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            await interaction.edit_original_response(
+                embed=error_embed(
+                    "Channel Restricted",
+                    translate(
+                        "channel_not_allowed",
+                        locale=resolve_locale(prefs.locale, settings.locale),
+                    ),
+                ),
+                view=None,
+            )
+            self.stop()
+            return
 
         if settings.dj_only_queue and not is_dj:
             await interaction.edit_original_response(

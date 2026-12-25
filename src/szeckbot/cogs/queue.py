@@ -29,6 +29,15 @@ if TYPE_CHECKING:
 
 MAX_QUEUE_IMPORT_BYTES = 512 * 1024  # 512 KiB
 MAX_QUEUE_IMPORT_TRACKS = 100
+MAX_TRACK_DURATION_SECONDS = 86_400
+
+
+def _parse_optional_duration(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 0 or value > MAX_TRACK_DURATION_SECONDS:
+        return None
+    return value
 
 
 def parse_queue_import_payload(raw_bytes: bytes) -> list[dict[str, Any]]:
@@ -57,9 +66,7 @@ def parse_queue_import_payload(raw_bytes: bytes) -> list[dict[str, Any]]:
                 "title": str(entry.get("title") or "Unknown Title").strip()[:200],
                 "artist": str(entry.get("artist") or "Unknown").strip()[:120],
                 "provider": str(entry.get("provider") or "youtube").strip()[:40],
-                "duration": entry.get("duration")
-                if isinstance(entry.get("duration"), int)
-                else None,
+                "duration": _parse_optional_duration(entry.get("duration")),
                 "thumbnail_url": (
                     str(entry["thumbnail_url"]).strip()[:500]
                     if entry.get("thumbnail_url")
@@ -471,9 +478,24 @@ class QueueCog(
     @app_commands.command(name="dedupe", description="Remove duplicate tracks from the queue")
     async def dedupe_cmd(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction)
-        if vc is None or interaction.guild is None:
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
             return
         player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required", "Only a DJ or active controller can dedupe the queue."
+                ),
+                ephemeral=True,
+            )
+            return
         async with player.lock:
             removed = player.queue.dedupe()
             player.schedule_preresolve()
@@ -487,10 +509,26 @@ class QueueCog(
     )
     async def leavecleanup_cmd(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
-        if vc is None or interaction.guild is None:
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required",
+                    "Only a DJ or active controller can clean up absent users' tracks.",
+                ),
+                ephemeral=True,
+            )
             return
         present_ids = {m.id for m in vc.members if not m.bot}
-        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             removed = player.queue.leave_cleanup(present_ids)
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
@@ -675,6 +713,12 @@ class QueueCog(
                 ephemeral=True,
             )
             return
+        if not isinstance(raw_tracks, list):
+            await interaction.response.send_message(
+                embed=error_embed("Corrupt Snapshot", "Stored snapshot data is not a track list."),
+                ephemeral=True,
+            )
+            return
 
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
@@ -720,7 +764,7 @@ class QueueCog(
             ):
                 skipped += 1
                 continue
-            dur = item.get("duration")
+            dur = _parse_optional_duration(item.get("duration"))
             if (
                 not is_dj
                 and settings.max_track_duration > 0
