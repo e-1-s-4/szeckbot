@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { BarChart3, Check, Clock, Copy, Disc3, Flame, Headphones, RefreshCw, Trophy, Users } from "lucide-react";
+import { BarChart3, Check, Clock, Copy, Disc3, Download, Flame, Headphones, RefreshCw, Trophy, Users } from "lucide-react";
 import {
   ApiClientOptions,
   AuthMePayload,
@@ -358,6 +358,76 @@ export function WrappedStatsPanel({
                   Copy recap
                 </>
               )}
+            </button>
+          )}
+          {stats && (
+            <button
+              type="button"
+              onClick={() => {
+                const guildName = guilds.find((g) => g.id === selectedGuildId)?.name ?? "Server";
+                const canvas = document.createElement("canvas");
+                canvas.width = 960;
+                canvas.height = 540;
+                const ctx = canvas.getContext("2d");
+                if (!ctx) return;
+                const grad = ctx.createLinearGradient(0, 0, 960, 540);
+                grad.addColorStop(0, "#0D111A");
+                grad.addColorStop(0.55, "#171E30");
+                grad.addColorStop(1, "#1E1B4B");
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, 960, 540);
+
+                ctx.fillStyle = "#818CF8";
+                ctx.font = "600 18px system-ui, -apple-system, sans-serif";
+                ctx.fillText(`SZECKBOT WRAPPED · ${periodLabel.toUpperCase()}`, 56, 68);
+
+                ctx.fillStyle = "#F8FAFC";
+                ctx.font = "700 44px system-ui, -apple-system, sans-serif";
+                ctx.fillText(guildName.slice(0, 28), 56, 128);
+
+                ctx.fillStyle = "#94A3B8";
+                ctx.font = "500 22px system-ui, -apple-system, sans-serif";
+                ctx.fillText(
+                  `${stats.guild.totalPlays.toLocaleString()} server plays  ·  ${formatListeningTime(stats.guild.totalDurationSeconds)} total listening`,
+                  56,
+                  172,
+                );
+
+                ctx.strokeStyle = "rgba(255,255,255,0.12)";
+                ctx.beginPath();
+                ctx.moveTo(56, 206);
+                ctx.lineTo(904, 206);
+                ctx.stroke();
+
+                const drawCol = (heading: string, items: RankedStatsEntry[], x: number) => {
+                  ctx.fillStyle = "#A5B4FC";
+                  ctx.font = "600 16px system-ui, -apple-system, sans-serif";
+                  ctx.fillText(heading, x, 248);
+                  if (!items.length) {
+                    ctx.fillStyle = "#64748B";
+                    ctx.font = "400 18px system-ui, -apple-system, sans-serif";
+                    ctx.fillText("No data yet", x, 292);
+                    return;
+                  }
+                  items.slice(0, 5).forEach((entry, idx) => {
+                    ctx.fillStyle = "#E2E8F0";
+                    ctx.font = "500 19px system-ui, -apple-system, sans-serif";
+                    ctx.fillText(`${idx + 1}. ${entry.label.slice(0, 30)}`, x, 292 + idx * 42);
+                  });
+                };
+
+                drawCol("TOP TRACKS", stats.guild.topTracks, 56);
+                drawCol("TOP ARTISTS", stats.guild.topArtists, 500);
+
+                const link = document.createElement("a");
+                link.download = `szeckbot-wrapped-${period}.png`;
+                link.href = canvas.toDataURL("image/png");
+                link.click();
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Save card
             </button>
           )}
           <button

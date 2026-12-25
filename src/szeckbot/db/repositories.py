@@ -1933,6 +1933,47 @@ class SkipSignalRepository:
         artists = {str(r["artist"]).strip().lower() for r in rows if r["artist"]}
         return urls, artists
 
+    async def list_dislikes(
+        self, guild_id: int, *, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """List explicit autoplay dislikes recorded for a guild, newest first."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT track_key, artist, created_at
+                FROM skip_signals
+                WHERE guild_id = ? AND signal_type = 'dislike'
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (guild_id, limit),
+            )
+            rows = await cur.fetchall()
+        results: list[dict[str, Any]] = []
+        for r in rows:
+            keys = set(r.keys())
+            results.append(
+                {
+                    "trackKey": str(r["track_key"]),
+                    "artist": str(r["artist"] or ""),
+                    "createdAt": str(r["created_at"]) if "created_at" in keys and r["created_at"] else "",
+                }
+            )
+        return results
+
+    async def clear_dislikes(self, guild_id: int) -> int:
+        """Delete all explicit autoplay dislike signals for a guild."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                DELETE FROM skip_signals
+                WHERE guild_id = ? AND signal_type = 'dislike'
+                """,
+                (guild_id,),
+            )
+            await self._db.conn.commit()
+            return int(cur.rowcount or 0)
+
 
 def _row_to_playlist(row: Any) -> PlaylistRecord:
     keys = set(row.keys())

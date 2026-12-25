@@ -242,6 +242,38 @@ export interface DislikeResponse {
   state: PlayerStatePayload;
 }
 
+export interface PlaylistTrackItem {
+  position: number;
+  title: string;
+  artist: string;
+  url: string;
+  duration: number | null;
+  provider: string;
+  thumbnailUrl: string | null;
+}
+
+export interface PlaylistDetailResponse {
+  playlist: PlaylistItem;
+  items: PlaylistTrackItem[];
+}
+
+export interface DislikedSignalItem {
+  trackKey: string;
+  artist: string;
+  createdAt: string;
+}
+
+export interface DislikesListResponse {
+  dislikes: DislikedSignalItem[];
+}
+
+export interface QueueBulkResponse {
+  ok: boolean;
+  action: "remove" | "move_top";
+  affected: number;
+  state: PlayerStatePayload;
+}
+
 export interface FavoriteItem {
   title: string;
   artist: string;
@@ -496,4 +528,49 @@ export function findActiveLyricIndex(
     }
   }
   return active;
+}
+
+const LYRIC_OFFSET_STORAGE_PREFIX = "szeckbot:lyric-offset:";
+
+export function clampLyricOffset(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const rounded = Math.round(value * 10) / 10;
+  return Math.max(-10, Math.min(10, rounded));
+}
+
+export function readStoredLyricOffset(trackKey: string | null | undefined): number {
+  if (typeof window === "undefined" || !trackKey) {
+    return 0;
+  }
+  try {
+    const raw = window.localStorage.getItem(`${LYRIC_OFFSET_STORAGE_PREFIX}${trackKey}`);
+    if (!raw) {
+      return 0;
+    }
+    return clampLyricOffset(Number.parseFloat(raw));
+  } catch {
+    return 0;
+  }
+}
+
+export function writeStoredLyricOffset(
+  trackKey: string | null | undefined,
+  offsetSeconds: number,
+): void {
+  if (typeof window === "undefined" || !trackKey) {
+    return;
+  }
+  try {
+    const safe = clampLyricOffset(offsetSeconds);
+    const key = `${LYRIC_OFFSET_STORAGE_PREFIX}${trackKey}`;
+    if (safe === 0) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, String(safe));
+    }
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
 }

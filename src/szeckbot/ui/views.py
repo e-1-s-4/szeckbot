@@ -55,6 +55,7 @@ DEFAULT_NP_CONTROLS: tuple[str, ...] = (
     "lyrics",
     "filters",
     "all_fx",
+    "dislike",
 )
 VALID_NP_CONTROLS: frozenset[str] = frozenset(DEFAULT_NP_CONTROLS)
 NP_CONTROL_ALIASES: dict[str, str] = {
@@ -74,6 +75,9 @@ NP_CONTROL_ALIASES: dict[str, str] = {
     "filter": "filters",
     "effects": "all_fx",
     "fx": "all_fx",
+    "less": "dislike",
+    "thumbs_down": "dislike",
+    "not_for_me": "dislike",
 }
 
 
@@ -120,6 +124,7 @@ class NowPlayingView(discord.ui.View):
             "lyrics": self.lyrics_btn,
             "filters": self.filter_select,
             "all_fx": self.all_effects_btn,
+            "dislike": self.dislike_btn,
         }
 
     def apply_custom_controls(self, raw_controls: str) -> None:
@@ -169,6 +174,7 @@ class NowPlayingView(discord.ui.View):
         self.seek_fwd_btn.disabled = not has_track or is_live
         self.favorite_btn.disabled = not has_track
         self.lyrics_btn.disabled = not has_track
+        self.dislike_btn.disabled = not has_track
 
         if player.state == PlayerState.PAUSED:
             self.pause_resume_btn.label = "Resume"
@@ -840,6 +846,59 @@ class NowPlayingView(discord.ui.View):
             embed=info_embed(
                 f"All {len(FILTER_PRESETS)} Audio Effects",
                 f"Apply any preset with `/filter preset <name>`:\n{names}",
+            ),
+            ephemeral=True,
+        )
+
+    @discord.ui.button(
+        label="Less like this",
+        emoji="👎",
+        style=discord.ButtonStyle.secondary,
+        custom_id="szeckbot:np:dislike",
+        row=4,
+    )
+    async def dislike_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
+    ) -> None:
+        guarded = await self._guard_player(interaction)
+        if guarded is None:
+            return
+        member, guild_id = guarded
+        player = self._get_player(interaction, guild_id)
+        settings = await self.bot.settings_repo.get_settings(guild_id)
+        if not can_control_track(member, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required",
+                    "Only a DJ or active requester can steer autoplay dislikes.",
+                ),
+                ephemeral=True,
+            )
+            return
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Idle", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        skip_repo = getattr(self.bot, "skip_signal_repo", None)
+        if skip_repo is None:
+            await interaction.response.send_message(
+                embed=error_embed("Unavailable", "Autoplay taste tracking is unavailable."),
+                ephemeral=True,
+            )
+            return
+        meta = player.current.metadata
+        await skip_repo.record_dislike(
+            guild_id=guild_id, track_key=meta.webpage_url, artist=meta.artist or ""
+        )
+        await player.skip()
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Autoplay Updated",
+                f"Skipped and downweighted **{meta.title}**"
+                + (f" ({meta.artist})" if meta.artist else "")
+                + " for future autoplay picks.",
             ),
             ephemeral=True,
         )

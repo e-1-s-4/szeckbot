@@ -194,6 +194,38 @@ class GuildQueue:
     def jump(self, index: int) -> QueuedTrack:
         return self.remove(index)
 
+    def remove_positions(self, positions: set[int]) -> list[QueuedTrack]:
+        """Remove multiple 1-based queue positions atomically with a single undo snapshot."""
+        valid = {p for p in positions if 1 <= p <= len(self._items)}
+        if not valid:
+            return []
+        self._push_undo(f"bulk remove ({len(valid)})")
+        removed: list[QueuedTrack] = []
+        kept: list[QueuedTrack] = []
+        for idx, item in enumerate(self._items, start=1):
+            if idx in valid:
+                removed.append(item)
+            else:
+                kept.append(item)
+        self._items = kept
+        return removed
+
+    def move_positions_to_top(self, positions: set[int]) -> int:
+        """Move selected 1-based positions to the front, preserving their relative order."""
+        valid = {p for p in positions if 1 <= p <= len(self._items)}
+        if not valid:
+            return 0
+        self._push_undo(f"move {len(valid)} to top")
+        selected: list[QueuedTrack] = []
+        rest: list[QueuedTrack] = []
+        for idx, item in enumerate(self._items, start=1):
+            if idx in valid:
+                selected.append(item)
+            else:
+                rest.append(item)
+        self._items = selected + rest
+        return len(selected)
+
     def toggle_upvote(self, position: int, user_id: int) -> tuple[QueuedTrack, bool, int]:
         """Toggle a listener's upvote on a queued track and stably sort higher-voted tracks up.
 

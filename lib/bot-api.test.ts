@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  clampLyricOffset,
   findActiveLyricIndex,
   resolveEffectiveSpeed,
   type FilterProfilePayload,
@@ -120,4 +121,13 @@ test("findActiveLyricIndex applies positive and negative timing offsets", () => 
   assert.equal(findActiveLyricIndex(lines, 10.2, -1.0), 0);
   // Non-finite offset degrades cleanly to 0
   assert.equal(findActiveLyricIndex(lines, 10.0, Number.NaN), 1);
+});
+
+test("clampLyricOffset bounds and rounds per-track lyric offsets", () => {
+  assert.equal(clampLyricOffset(0), 0);
+  assert.equal(clampLyricOffset(1.54), 1.5);
+  assert.equal(clampLyricOffset(-2.06), -2.1);
+  assert.equal(clampLyricOffset(25), 10);
+  assert.equal(clampLyricOffset(-99), -10);
+  assert.equal(clampLyricOffset(Number.NaN), 0);
 });

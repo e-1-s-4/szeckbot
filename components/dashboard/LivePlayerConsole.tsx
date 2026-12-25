@@ -20,6 +20,7 @@ import {
   Maximize2,
   Mic2,
   Pause,
+  Pencil,
   Play,
   Plus,
   Radio,
@@ -42,7 +43,9 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+import { DislikesManagerModal } from "@/components/dashboard/DislikesManagerModal";
 import { KaraokeStageModal } from "@/components/dashboard/KaraokeStageModal";
+import { PlaylistEditorModal } from "@/components/dashboard/PlaylistEditorModal";
 import {
   ApiClientOptions,
   AuthMePayload,
@@ -53,13 +56,17 @@ import {
   LyricsPayload,
   PlayerStatePayload,
   PlaylistItem,
+  QueueBulkResponse,
   QueueVoteResponse,
   RadioStationItem,
   SmartDjResponse,
   TrackItem,
   apiRequest,
+  clampLyricOffset,
   findActiveLyricIndex,
   formatDuration,
+  readStoredLyricOffset,
+  writeStoredLyricOffset,
 } from "@/lib/bot-api";
 import { BUILTIN_PRESETS } from "@/lib/filter-engine";
 
@@ -152,8 +159,13 @@ export function LivePlayerConsole({
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsTrackKey, setLyricsTrackKey] = useState<string>("");
   const [karaokeOpen, setKaraokeOpen] = useState(false);
-  const [lyricOffset, setLyricOffset] = useState(0);
+  const [lyricOffsetMap, setLyricOffsetMap] = useState<Record<string, number>>({});
   const [dislikedUrls, setDislikedUrls] = useState<Record<string, boolean>>({});
+  const [dislikesModalOpen, setDislikesModalOpen] = useState(false);
+  const [editingPlaylistName, setEditingPlaylistName] = useState<string | null>(null);
+  const [cloneShareCode, setCloneShareCode] = useState("");
+  const [queueChip, setQueueChip] = useState<"all" | "mine" | "autoplay" | "upvoted">("all");
+  const [selectedPositions, setSelectedPositions] = useState<number[]>([]);
   const [copiedShareCode, setCopiedShareCode] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
@@ -418,17 +430,38 @@ export function LivePlayerConsole({
     };
   }, [sideTab, selectedGuildId, selectedBotIndex, currentTrackUrl, lyricsTrackKey, apiOpts]);
 
-  // Active lyric index calculation (shared helper supports timing nudge offset)
+  // Active lyric index calculation (persisted per-track offset via localStorage)
+  const lyricOffset = currentTrackUrl
+    ? (lyricOffsetMap[currentTrackUrl] ?? readStoredLyricOffset(currentTrackUrl))
+    : 0;
+
   const activeLyricIndex = useMemo(
     () => findActiveLyricIndex(lyrics?.syncedLines, displayPosition, lyricOffset),
     [lyrics, displayPosition, lyricOffset],
   );
 
-  const adjustLyricOffset = useCallback((delta: number) => {
-    setLyricOffset((prev) => Math.max(-10, Math.min(10, Math.round((prev + delta) * 10) / 10)));
-  }, []);
+  const adjustLyricOffset = useCallback(
+    (delta: number) => {
+      if (!currentTrackUrl) {
+        return;
+      }
+      setLyricOffsetMap((prev) => {
+        const base = prev[currentTrackUrl] ?? readStoredLyricOffset(currentTrackUrl);
+        const next = clampLyricOffset(base + delta);
+        writeStoredLyricOffset(currentTrackUrl, next);
+        return { ...prev, [currentTrackUrl]: next };
+      });
+    },
+    [currentTrackUrl],
+  );
 
-  const resetLyricOffset = useCallback(() => setLyricOffset(0), []);
+  const resetLyricOffset = useCallback(() => {
+    if (!currentTrackUrl) {
+      return;
+    }
+    writeStoredLyricOffset(currentTrackUrl, 0);
+    setLyricOffsetMap((prev) => ({ ...prev, [currentTrackUrl]: 0 }));
+  }, [currentTrackUrl]);
 
   useEffect(() => {
     if (sideTab === "lyrics" && activeLyricRef.current) {
@@ -601,12 +634,12 @@ export function LivePlayerConsole({
     }
   };
 
-  const handleToggleDislike = async () => {
+  const handleToggleDislike = async (skipAfter = false) => {
     if (!selectedGuildId || !playerState?.current) {
       return;
     }
     const cur = playerState.current;
-    const isCurrentlyDisliked = Boolean(dislikedUrls[cur.webpageUrl]);
+    const isCurrentlyDisliked = Boolean(dislikedUrls[cur.webpageUrl]) && !skipAfter;
     try {
       const res = await apiRequest<DislikeResponse>(
         `/guilds/${selectedGuildId}/player/dislike?bot_index=${selectedBotIndex}`,
@@ -614,7 +647,7 @@ export function LivePlayerConsole({
           method: "POST",
           body: JSON.stringify({
             undo: isCurrentlyDisliked,
-            skip: false,
+            skip: skipAfter,
             botIndex: selectedBotIndex,
           }),
         },
@@ -626,12 +659,72 @@ export function LivePlayerConsole({
       }
       showNotice(
         "ok",
-        res.disliked
-          ? `Downweighted '${cur.title}' in autoplay.`
-          : `Removed dislike for '${cur.title}'.`,
+        skipAfter
+          ? `Skipped and downweighted '${cur.title}'.`
+          : res.disliked
+            ? `Downweighted '${cur.title}' in autoplay.`
+            : `Removed dislike for '${cur.title}'.`,
       );
     } catch (err) {
       showNotice("err", err instanceof Error ? err.message : "Could not update dislike.");
+    }
+  };
+
+  const handleBulkQueueAction = async (action: "remove" | "move_top") => {
+    if (!selectedGuildId || selectedPositions.length === 0) {
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await apiRequest<QueueBulkResponse>(
+        `/guilds/${selectedGuildId}/queue/bulk?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            action,
+            positions: selectedPositions,
+            botIndex: selectedBotIndex,
+          }),
+        },
+        apiOpts,
+      );
+      setSelectedPositions([]);
+      if (res.state) {
+        onStateUpdated(res.state);
+      }
+      showNotice(
+        "ok",
+        action === "remove"
+          ? `Removed ${res.affected} selected track${res.affected === 1 ? "" : "s"}.`
+          : `Moved ${res.affected} selected track${res.affected === 1 ? "" : "s"} to top.`,
+      );
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Bulk queue action failed.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleClonePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = cloneShareCode.trim().toUpperCase();
+    if (!selectedGuildId || !code) {
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; playlist: PlaylistItem }>(
+        `/guilds/${selectedGuildId}/playlists/clone`,
+        { method: "POST", body: JSON.stringify({ shareCode: code }) },
+        apiOpts,
+      );
+      setCloneShareCode("");
+      await loadLibrary();
+      showNotice("ok", `Cloned playlist '${res.playlist.name}' to your library.`);
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not clone playlist.");
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -880,14 +973,29 @@ export function LivePlayerConsole({
     0,
   );
   const normalizedQueueFilter = queueFilter.trim().toLowerCase();
-  const visibleQueue = normalizedQueueFilter
-    ? (playerState?.queue ?? []).filter(
-        (item) =>
-          item.title.toLowerCase().includes(normalizedQueueFilter) ||
-          item.artist.toLowerCase().includes(normalizedQueueFilter) ||
-          item.requesterName.toLowerCase().includes(normalizedQueueFilter),
-      )
-    : (playerState?.queue ?? []);
+  const isQueueFiltered = Boolean(normalizedQueueFilter) || queueChip !== "all";
+  const visibleQueue = (playerState?.queue ?? []).filter((item) => {
+    if (queueChip === "mine" && item.requesterId !== auth.user?.id) {
+      return false;
+    }
+    if (queueChip === "autoplay" && !item.requesterName.toLowerCase().startsWith("autoplay")) {
+      return false;
+    }
+    if (queueChip === "upvoted" && (item.upvotes ?? 0) <= 0) {
+      return false;
+    }
+    if (!normalizedQueueFilter) {
+      return true;
+    }
+    return (
+      item.title.toLowerCase().includes(normalizedQueueFilter) ||
+      item.artist.toLowerCase().includes(normalizedQueueFilter) ||
+      item.requesterName.toLowerCase().includes(normalizedQueueFilter)
+    );
+  });
+  const activeSelectedPositions = selectedPositions.filter(
+    (p) => p >= 1 && p <= (playerState?.queue.length ?? 0),
+  );
 
   return (
     <div className="space-y-5">
@@ -1051,27 +1159,39 @@ export function LivePlayerConsole({
                         />
                       </button>
                       {canControl && (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleDislike()}
-                          aria-label={
-                            dislikedUrls[current.webpageUrl]
-                              ? "Undo autoplay dislike"
-                              : "Less like this in autoplay"
-                          }
-                          title={
-                            dislikedUrls[current.webpageUrl]
-                              ? "Undo autoplay dislike"
-                              : "Less like this in autoplay"
-                          }
-                          className={`inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] hover:bg-white/10 cursor-pointer ${
-                            dislikedUrls[current.webpageUrl]
-                              ? "text-amber-300 border-amber-400/40 bg-amber-500/10"
-                              : "text-slate-400"
-                          }`}
-                        >
-                          <ThumbsDown className="h-4 w-4" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleDislike(false)}
+                            aria-label={
+                              dislikedUrls[current.webpageUrl]
+                                ? "Undo autoplay dislike"
+                                : "Less like this in autoplay"
+                            }
+                            title={
+                              dislikedUrls[current.webpageUrl]
+                                ? "Undo autoplay dislike"
+                                : "Less like this in autoplay"
+                            }
+                            className={`inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] hover:bg-white/10 cursor-pointer ${
+                              dislikedUrls[current.webpageUrl]
+                                ? "text-amber-300 border-amber-400/40 bg-amber-500/10"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            <ThumbsDown className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleDislike(true)}
+                            aria-label="Skip and downweight in autoplay"
+                            title="Skip and play less like this"
+                            className="inline-flex h-10 items-center gap-1 rounded-md border border-white/10 bg-[#0D111A] px-2 text-[11px] font-medium text-slate-300 hover:border-amber-400/40 hover:text-amber-200 hover:bg-amber-500/10 cursor-pointer"
+                          >
+                            <SkipForward className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">Skip &amp; Less</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   )}
@@ -1343,6 +1463,33 @@ export function LivePlayerConsole({
                   <Sparkles className="h-3.5 w-3.5" />
                   Autoplay
                 </button>
+                <select
+                  aria-label="Autoplay mode"
+                  disabled={!canControl || actionBusy}
+                  value={playerState?.autoplayMode ?? guildSettings?.autoplayMode ?? "balanced"}
+                  onChange={(e) =>
+                    selectedGuildId &&
+                    void postAction(`/guilds/${selectedGuildId}/player/autoplay`, {
+                      mode: e.target.value,
+                    })
+                  }
+                  className="h-10 rounded-md border border-white/10 bg-[#0D111A] px-2 text-xs text-slate-200 disabled:opacity-40 cursor-pointer focus:border-indigo-400 focus:outline-none"
+                >
+                  <option value="balanced">Balanced</option>
+                  <option value="discovery">Discovery</option>
+                  <option value="artist">Artist</option>
+                  <option value="chill">Chill</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setDislikesModalOpen(true)}
+                  title="Manage autoplay dislikes"
+                  aria-label="Manage autoplay dislikes"
+                  className="inline-flex h-10 items-center gap-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-amber-200 cursor-pointer"
+                >
+                  <ThumbsDown className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Taste</span>
+                </button>
               </div>
 
               {/* Volume */}
@@ -1582,32 +1729,93 @@ export function LivePlayerConsole({
             </div>
 
             {Boolean(playerState?.queue.length) && (
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
-                <input
-                  type="text"
-                  value={queueFilter}
-                  onChange={(e) => setQueueFilter(e.target.value)}
-                  placeholder="Filter queue by title, artist, or requester..."
-                  aria-label="Filter queue"
-                  className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                />
-                {queueFilter && (
-                  <button
-                    type="button"
-                    onClick={() => setQueueFilter("")}
-                    aria-label="Clear queue filter"
-                    className="absolute right-2 top-2 inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+              <div className="space-y-2">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                  <input
+                    type="text"
+                    value={queueFilter}
+                    onChange={(e) => setQueueFilter(e.target.value)}
+                    placeholder="Filter queue by title, artist, or requester..."
+                    aria-label="Filter queue"
+                    className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                  />
+                  {queueFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setQueueFilter("")}
+                      aria-label="Clear queue filter"
+                      className="absolute right-2 top-2 inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Smart queue filters">
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "mine", label: "My tracks" },
+                        { id: "autoplay", label: "Autoplay" },
+                        { id: "upvoted", label: "Upvoted" },
+                      ] as const
+                    ).map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setQueueChip(chip.id)}
+                        className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                          queueChip === chip.id
+                            ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-100"
+                            : "border-white/10 bg-[#0D111A] text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                  {isQueueFiltered && (
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {visibleQueue.length} of {playerState?.queue.length ?? 0}
+                    </span>
+                  )}
+                </div>
+                {activeSelectedPositions.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-400/35 bg-indigo-500/10 px-3 py-2 text-xs">
+                    <span className="font-medium text-indigo-100">
+                      {activeSelectedPositions.length} selected
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {canControl && (
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void handleBulkQueueAction("move_top")}
+                          className="rounded border border-indigo-400/40 bg-indigo-500/20 px-2 py-1 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-45 cursor-pointer"
+                        >
+                          Move to top
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => void handleBulkQueueAction("remove")}
+                        className="rounded border border-rose-400/40 bg-rose-500/15 px-2 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-45 cursor-pointer"
+                      >
+                        Remove selected
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPositions([])}
+                        className="rounded border border-white/10 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
-            )}
-            {Boolean(playerState?.queue.length) && normalizedQueueFilter && (
-              <p className="font-mono text-[11px] text-slate-400">
-                Showing {visibleQueue.length} of {playerState?.queue.length ?? 0} queued tracks
-              </p>
             )}
 
             {!playerState?.queue.length ? (
@@ -1616,7 +1824,7 @@ export function LivePlayerConsole({
               </div>
             ) : visibleQueue.length === 0 ? (
               <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-5 text-center text-xs text-slate-400">
-                No queued tracks match &ldquo;{queueFilter}&rdquo;.
+                No queued tracks match the active filter.
               </div>
             ) : (
               <ul className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
@@ -1629,10 +1837,10 @@ export function LivePlayerConsole({
                   return (
                     <li
                       key={`${item.trackId}-${item.position}`}
-                      draggable={canControl && !normalizedQueueFilter}
+                      draggable={canControl && !isQueueFiltered}
                       onDragStart={() => setDragFromPos(item.position)}
                       onDragOver={(e) => {
-                        if (canControl && !normalizedQueueFilter) {
+                        if (canControl && !isQueueFiltered) {
                           e.preventDefault();
                           setDragOverPos(item.position);
                         }
@@ -1644,7 +1852,7 @@ export function LivePlayerConsole({
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
-                        if (!normalizedQueueFilter) {
+                        if (!isQueueFiltered) {
                           void handleDropReorder(item.position);
                         } else {
                           setDragFromPos(null);
@@ -1663,7 +1871,22 @@ export function LivePlayerConsole({
                             : "border-white/5 bg-[#0D111A]"
                       }`}
                     >
-                      {canControl && !normalizedQueueFilter && (
+                      {(canControl || canRemove) && (
+                        <input
+                          type="checkbox"
+                          checked={selectedPositions.includes(item.position)}
+                          onChange={(e) =>
+                            setSelectedPositions((prev) =>
+                              e.target.checked
+                                ? [...prev, item.position]
+                                : prev.filter((p) => p !== item.position),
+                            )
+                          }
+                          aria-label={`Select queue track ${item.title}`}
+                          className="h-3.5 w-3.5 shrink-0 accent-indigo-500 cursor-pointer"
+                        />
+                      )}
+                      {canControl && !isQueueFiltered && (
                         <span
                           className="cursor-grab text-slate-500 hover:text-slate-300"
                           title="Drag to reorder"
@@ -2201,6 +2424,25 @@ export function LivePlayerConsole({
                     </label>
                   </form>
 
+                  <form onSubmit={(e) => void handleClonePlaylist(e)} className="border-t border-white/10 pt-3 flex gap-2">
+                    <input
+                      type="text"
+                      value={cloneShareCode}
+                      onChange={(e) => setCloneShareCode(e.target.value.toUpperCase())}
+                      maxLength={24}
+                      placeholder="Clone share code (SZK-XXXXXX)"
+                      aria-label="Playlist share code"
+                      className="h-8 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={actionBusy || !cloneShareCode.trim()}
+                      className="h-8 rounded-md border border-indigo-400/40 bg-indigo-500/15 px-3 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
+                    >
+                      Clone
+                    </button>
+                  </form>
+
                   <div className="border-t border-white/10 pt-3 space-y-2">
                     <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
                       Server Playlists ({playlists.length})
@@ -2260,6 +2502,15 @@ export function LivePlayerConsole({
                                 className="h-8 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
                               >
                                 Play
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPlaylistName(pl.name)}
+                                aria-label={`Edit playlist ${pl.name}`}
+                                title="View or edit playlist"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-300 hover:bg-white/10 hover:text-indigo-200 cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
                               </button>
                               {pl.isOwner && (
                                 <button
@@ -2611,6 +2862,34 @@ export function LivePlayerConsole({
         onAdjustOffset={adjustLyricOffset}
         onResetOffset={resetLyricOffset}
       />
+
+      {selectedGuildId && (
+        <>
+          <PlaylistEditorModal
+            open={Boolean(editingPlaylistName)}
+            onClose={() => setEditingPlaylistName(null)}
+            guildId={selectedGuildId}
+            playlistName={editingPlaylistName}
+            botIndex={selectedBotIndex}
+            hasCurrentTrack={Boolean(current)}
+            apiOpts={apiOpts}
+            onChanged={() => void loadLibrary()}
+            onPlay={(name) =>
+              void postAction(
+                `/guilds/${selectedGuildId}/playlists/${encodeURIComponent(name)}/play`,
+                targetVcId ? { voiceChannelId: targetVcId } : undefined,
+              )
+            }
+          />
+          <DislikesManagerModal
+            open={dislikesModalOpen}
+            onClose={() => setDislikesModalOpen(false)}
+            guildId={selectedGuildId}
+            isDj={Boolean(playerState?.permissions.isDj)}
+            apiOpts={apiOpts}
+          />
+        </>
+      )}
 
       {shortcutsOpen && (
         <div

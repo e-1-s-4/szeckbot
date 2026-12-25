@@ -285,6 +285,10 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/player/loop", self.player_loop)
         app.router.add_post("/api/guilds/{guild_id}/player/autoplay", self.player_autoplay)
         app.router.add_post("/api/guilds/{guild_id}/player/dislike", self.player_dislike)
+        app.router.add_get("/api/guilds/{guild_id}/autoplay/dislikes", self.autoplay_dislikes_list)
+        app.router.add_delete(
+            "/api/guilds/{guild_id}/autoplay/dislikes", self.autoplay_dislikes_remove
+        )
         app.router.add_post("/api/guilds/{guild_id}/player/filter", self.player_filter)
 
         app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
@@ -293,6 +297,7 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/queue/shuffle", self.queue_shuffle)
         app.router.add_post("/api/guilds/{guild_id}/queue/reverse", self.queue_reverse)
         app.router.add_post("/api/guilds/{guild_id}/queue/dedupe", self.queue_dedupe)
+        app.router.add_post("/api/guilds/{guild_id}/queue/bulk", self.queue_bulk)
         app.router.add_post("/api/guilds/{guild_id}/queue/undo", self.queue_undo)
         app.router.add_post("/api/guilds/{guild_id}/queue/clear", self.queue_clear)
         app.router.add_delete("/api/guilds/{guild_id}/queue/{pos}", self.queue_remove)
@@ -301,7 +306,20 @@ class ApiRouter:
 
         app.router.add_get("/api/guilds/{guild_id}/playlists", self.playlists_list)
         app.router.add_post("/api/guilds/{guild_id}/playlists", self.playlists_create)
+        app.router.add_post("/api/guilds/{guild_id}/playlists/clone", self.playlists_clone)
+        app.router.add_get("/api/guilds/{guild_id}/playlists/{name}", self.playlists_detail)
+        app.router.add_patch("/api/guilds/{guild_id}/playlists/{name}", self.playlists_update)
         app.router.add_post("/api/guilds/{guild_id}/playlists/{name}/play", self.playlists_play)
+        app.router.add_post("/api/guilds/{guild_id}/playlists/{name}/share", self.playlists_share)
+        app.router.add_post(
+            "/api/guilds/{guild_id}/playlists/{name}/items", self.playlists_add_item
+        )
+        app.router.add_post(
+            "/api/guilds/{guild_id}/playlists/{name}/items/reorder", self.playlists_reorder_item
+        )
+        app.router.add_delete(
+            "/api/guilds/{guild_id}/playlists/{name}/items/{pos}", self.playlists_remove_item
+        )
         app.router.add_delete("/api/guilds/{guild_id}/playlists/{name}", self.playlists_delete)
 
         app.router.add_get("/api/favorites", self.favorites_list)
@@ -1544,8 +1562,18 @@ class ApiRouter:
 
     async def player_autoplay(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
-        enabled = bool(body.get("enabled", not player.autoplay))
-        await player.set_autoplay(enabled)
+        if "enabled" in body:
+            await player.set_autoplay(bool(body["enabled"]))
+        elif "mode" not in body:
+            await player.set_autoplay(not player.autoplay)
+        if "mode" in body:
+            raw_mode = str(body["mode"] or "").strip().lower()
+            if raw_mode not in {"balanced", "discovery", "artist", "chill"}:
+                return web.json_response(
+                    {"error": "mode must be one of: balanced, discovery, artist, chill."},
+                    status=400,
+                )
+            await self.bot.settings_repo.update_settings(gid, autoplay_mode=raw_mode)
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
@@ -1553,6 +1581,69 @@ class ApiRouter:
                 "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
             }
         )
+
+    async def autoplay_dislikes_list(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        skip_repo = getattr(self.bot, "skip_signal_repo", None)
+        if skip_repo is None:
+            return web.json_response({"dislikes": []})
+        list_fn = getattr(skip_repo, "list_dislikes", None)
+        dislikes = await list_fn(gid, limit=50) if callable(list_fn) else []
+        return web.json_response({"dislikes": dislikes})
+
+    async def autoplay_dislikes_remove(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        if not is_dj_or_admin(member, settings):
+            return web.json_response(
+                {"error": "Only DJs or admins can manage server autoplay dislikes."},
+                status=403,
+            )
+
+        skip_repo = getattr(self.bot, "skip_signal_repo", None)
+        if skip_repo is None:
+            return web.json_response({"error": "Dislike tracking unavailable."}, status=503)
+
+        if bool(body.get("clearAll", False)):
+            clear_fn = getattr(skip_repo, "clear_dislikes", None)
+            cleared = await clear_fn(gid) if callable(clear_fn) else 0
+            return web.json_response({"ok": True, "cleared": cleared, "dislikes": []})
+
+        track_key = str(body.get("trackKey") or request.query.get("trackKey") or "").strip()
+        if not track_key:
+            return web.json_response({"error": "Missing trackKey."}, status=400)
+        removed = await skip_repo.remove_dislike(guild_id=gid, track_key=track_key)
+        list_fn = getattr(skip_repo, "list_dislikes", None)
+        dislikes = await list_fn(gid, limit=50) if callable(list_fn) else []
+        return web.json_response({"ok": True, "removed": removed, "dislikes": dislikes})
 
     async def player_dislike(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, body = await self._control_guard(request)
@@ -1889,6 +1980,77 @@ class ApiRouter:
             }
         )
 
+    async def queue_bulk(self, request: web.Request) -> web.Response:
+        sess = self._require_session(request, mutation=True)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        body = await _json_body(request)
+        bidx = _bot_index_param(request, body)
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            _, member, _, _ = await authorize_guild_member_async(
+                self.bot, sess, gid, player=player, settings=settings
+            )
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+
+        action = str(body.get("action") or "").strip().lower()
+        raw_positions = body.get("positions")
+        if action not in {"remove", "move_top"}:
+            return web.json_response({"error": "action must be 'remove' or 'move_top'."}, status=400)
+        if not isinstance(raw_positions, list) or not raw_positions:
+            return web.json_response({"error": "positions must be a non-empty array."}, status=400)
+
+        pos_set: set[int] = set()
+        for raw_p in raw_positions[:200]:
+            pos_val = _safe_int(raw_p, "positions")
+            if pos_val >= 1:
+                pos_set.add(pos_val)
+        if not pos_set:
+            return web.json_response({"error": "No valid queue positions supplied."}, status=400)
+
+        is_dj = is_dj_or_admin(member, settings)
+        if action == "move_top" and not can_control_track(member, player, settings):
+            return web.json_response(
+                {"error": "Only a DJ or active requester can reorder the queue."}, status=403
+            )
+
+        async with player.lock:
+            valid = {p for p in pos_set if 1 <= p <= len(player.queue)}
+            if not valid:
+                return web.json_response({"error": "Selected positions are out of range."}, status=400)
+            if action == "remove":
+                if not is_dj:
+                    for p in valid:
+                        if player.queue.items[p - 1].requester_id != member.id:
+                            return web.json_response(
+                                {
+                                    "error": "You can only bulk-remove tracks you requested unless you are a DJ."
+                                },
+                                status=403,
+                            )
+                removed = player.queue.remove_positions(valid)
+                affected = len(removed)
+            else:
+                affected = player.queue.move_positions_to_top(valid)
+            player.schedule_preresolve()
+
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "action": action,
+                "affected": affected,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
     async def queue_clear(self, request: web.Request) -> web.Response:
         _, gid, bidx, member, player, _ = await self._control_guard(request)
         async with player.lock:
@@ -2160,6 +2322,261 @@ class ApiRouter:
                 {"error": "Playlist not found or not owned by you."}, status=404
             )
         return web.json_response({"ok": True})
+
+    async def _playlist_auth(self, request: web.Request, *, mutation: bool = False):
+        sess = self._require_session(request, mutation=mutation)
+        gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
+        try:
+            settings = await self.bot.settings_repo.get_settings(gid)
+            await authorize_guild_member_async(self.bot, sess, gid, settings=settings)
+        except PermissionError as exc:
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        except LookupError as exc:
+            raise web.HTTPNotFound(
+                text=json.dumps({"error": str(exc)}), content_type="application/json"
+            ) from exc
+        return sess, gid
+
+    async def playlists_detail(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=False)
+        name = request.match_info["name"]
+        pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
+        if pl is None:
+            return web.json_response({"error": f"Playlist '{name}' not found."}, status=404)
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        return web.json_response(
+            {
+                "playlist": {
+                    "id": pl.id,
+                    "name": pl.name,
+                    "ownerId": str(pl.owner_id),
+                    "isOwner": pl.owner_id == sess.user_id,
+                    "visibility": pl.visibility,
+                    "itemCount": len(items),
+                    "voteScore": pl.vote_score,
+                    "shareCode": pl.share_code,
+                },
+                "items": [
+                    {
+                        "position": it.position,
+                        "title": it.title,
+                        "artist": it.artist,
+                        "url": it.url,
+                        "duration": it.duration,
+                        "provider": it.provider,
+                        "thumbnailUrl": it.thumbnail_url,
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    async def playlists_update(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        name = request.match_info["name"]
+        body = await _json_body(request)
+        current_name = name
+        updated = None
+        try:
+            if "newName" in body:
+                new_name = str(body["newName"] or "").strip()[:60]
+                updated = await self.bot.playlist_repo.rename_playlist(
+                    gid, sess.user_id, current_name, new_name
+                )
+                current_name = updated.name
+            if "visibility" in body:
+                vis = str(body["visibility"] or "").strip().lower()
+                updated = await self.bot.playlist_repo.set_visibility(
+                    gid, sess.user_id, current_name, vis
+                )
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        if updated is None:
+            return web.json_response({"error": "No valid playlist updates provided."}, status=400)
+        return web.json_response(
+            {
+                "ok": True,
+                "playlist": {
+                    "id": updated.id,
+                    "name": updated.name,
+                    "ownerId": str(updated.owner_id),
+                    "isOwner": True,
+                    "visibility": updated.visibility,
+                    "itemCount": updated.item_count,
+                    "voteScore": updated.vote_score,
+                    "shareCode": updated.share_code,
+                },
+            }
+        )
+
+    async def playlists_add_item(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        name = request.match_info["name"]
+        body = await _json_body(request)
+        pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
+        if pl is None or pl.owner_id != sess.user_id:
+            return web.json_response(
+                {"error": "Playlist not found or not owned by you."}, status=404
+            )
+        track_in: TrackInput | None = None
+        if bool(body.get("fromCurrent", False)):
+            bidx = _bot_index_param(request, body)
+            player = self.bot.players.get(gid, bot_index=bidx)
+            if player.current is None:
+                return web.json_response({"error": "No track is currently playing."}, status=400)
+            m = player.current.metadata
+            track_in = TrackInput(
+                title=m.title,
+                url=m.webpage_url,
+                artist=m.artist,
+                duration=m.duration,
+                thumbnail_url=m.thumbnail_url,
+                provider=m.provider,
+            )
+        else:
+            raw_url = str(body.get("url") or "").strip()
+            raw_title = str(body.get("title") or "").strip()[:160]
+            if not raw_url or not raw_title:
+                return web.json_response({"error": "Both url and title are required."}, status=400)
+            from urllib.parse import urlsplit
+
+            parsed = urlsplit(raw_url)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+                return web.json_response({"error": "Track URL must be http or https."}, status=400)
+            raw_dur = body.get("duration")
+            duration_val = _safe_int(raw_dur, "duration") if raw_dur is not None else None
+            track_in = TrackInput(
+                title=raw_title,
+                url=raw_url[:500],
+                artist=str(body.get("artist") or "Unknown").strip()[:120],
+                duration=duration_val if duration_val and duration_val > 0 else None,
+                thumbnail_url=None,
+                provider=str(body.get("provider") or "direct").strip()[:32],
+            )
+        added = await self.bot.playlist_repo.add_items(pl.id, sess.user_id, [track_in])
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        return web.json_response(
+            {
+                "ok": True,
+                "added": added,
+                "items": [
+                    {
+                        "position": it.position,
+                        "title": it.title,
+                        "artist": it.artist,
+                        "url": it.url,
+                        "duration": it.duration,
+                        "provider": it.provider,
+                        "thumbnailUrl": it.thumbnail_url,
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    async def playlists_remove_item(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        name = request.match_info["name"]
+        pos = _parse_int_param(request.match_info["pos"], "pos")
+        pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
+        if pl is None or pl.owner_id != sess.user_id:
+            return web.json_response(
+                {"error": "Playlist not found or not owned by you."}, status=404
+            )
+        removed = await self.bot.playlist_repo.remove_item(pl.id, pos)
+        if removed is None:
+            return web.json_response({"error": "Playlist item position not found."}, status=404)
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        return web.json_response(
+            {
+                "ok": True,
+                "removedTitle": removed.title,
+                "items": [
+                    {
+                        "position": it.position,
+                        "title": it.title,
+                        "artist": it.artist,
+                        "url": it.url,
+                        "duration": it.duration,
+                        "provider": it.provider,
+                        "thumbnailUrl": it.thumbnail_url,
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    async def playlists_reorder_item(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        name = request.match_info["name"]
+        body = await _json_body(request)
+        from_pos = _safe_int(body.get("fromPos"), "fromPos")
+        to_pos = _safe_int(body.get("toPos"), "toPos")
+        pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
+        if pl is None or pl.owner_id != sess.user_id:
+            return web.json_response(
+                {"error": "Playlist not found or not owned by you."}, status=404
+            )
+        ok = await self.bot.playlist_repo.move_item(pl.id, from_pos, to_pos)
+        if not ok:
+            return web.json_response({"error": "Position out of range."}, status=400)
+        items = await self.bot.playlist_repo.get_items(pl.id)
+        return web.json_response(
+            {
+                "ok": True,
+                "items": [
+                    {
+                        "position": it.position,
+                        "title": it.title,
+                        "artist": it.artist,
+                        "url": it.url,
+                        "duration": it.duration,
+                        "provider": it.provider,
+                        "thumbnailUrl": it.thumbnail_url,
+                    }
+                    for it in items
+                ],
+            }
+        )
+
+    async def playlists_share(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        name = request.match_info["name"]
+        try:
+            code = await self.bot.playlist_repo.generate_share_code(gid, sess.user_id, name)
+            return web.json_response({"ok": True, "shareCode": code})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+
+    async def playlists_clone(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        body = await _json_body(request)
+        code = str(body.get("shareCode") or "").strip().upper()
+        if not code:
+            return web.json_response({"error": "Missing shareCode."}, status=400)
+        try:
+            cloned = await self.bot.playlist_repo.clone_by_share_code(
+                code, target_guild_id=gid, new_owner_id=sess.user_id
+            )
+            return web.json_response(
+                {
+                    "ok": True,
+                    "playlist": {
+                        "id": cloned.id,
+                        "name": cloned.name,
+                        "ownerId": str(cloned.owner_id),
+                        "isOwner": True,
+                        "visibility": cloned.visibility,
+                        "itemCount": cloned.item_count,
+                        "voteScore": cloned.vote_score,
+                        "shareCode": cloned.share_code,
+                    },
+                }
+            )
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
 
     async def favorites_list(self, request: web.Request) -> web.Response:
         sess = self._require_session(request)
