@@ -227,6 +227,7 @@ class MetadataResolver:
         if collection_info is not None:
             kind, item_id = collection_info
             embed_url = f"https://open.spotify.com/embed/{kind}/{item_id}"
+            embed_status: int | None = None
             try:
                 status, _, body = await safe_fetch_bytes(
                     session,
@@ -236,6 +237,7 @@ class MetadataResolver:
                     max_bytes=1024 * 1024,
                     allowed_hosts={"open.spotify.com"},
                 )
+                embed_status = status
                 if status == 200:
                     collection = _extract_spotify_embed_tracks(
                         body.decode("utf-8", errors="ignore"),
@@ -246,6 +248,20 @@ class MetadataResolver:
                         return collection
             except Exception as exc:
                 logger.debug("Spotify embed collection lookup failed: %s", exc)
+
+            # Never fall through to oEmbed/OG tags for collections — that would return only the
+            # playlist/album title and queue a single unrelated song instead of its tracks.
+            if embed_status in {401, 403, 404}:
+                raise TrackNotFoundError(
+                    f"Spotify {kind} could not be read (HTTP {embed_status}). It may be private, "
+                    "editorial, or restricted under Spotify's 2026 access limits. Make the playlist "
+                    "public, share individual track links, or search songs by title."
+                )
+            raise TrackNotFoundError(
+                f"Could not read tracks from this Spotify {kind}. Spotify restricts automated access "
+                "to private, editorial, and some public collections. Try sharing individual track "
+                "links, searching songs by title, or importing a JSON/text list."
+            )
 
         oembed_url = f"https://open.spotify.com/oembed?url={quote(url, safe='')}"
         headers = {"User-Agent": self._user_agent}

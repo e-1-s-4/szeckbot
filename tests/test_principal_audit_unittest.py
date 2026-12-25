@@ -167,11 +167,15 @@ class TestWebSocketOverlaySafety(unittest.TestCase):
         auth_mod.authorize_guild_member_async = AsyncMock()
         auth_mod.resolve_member_role = lambda member, settings: "listener"
         auth_mod.is_origin_allowed = lambda *args, **kwargs: True
+        providers_models_mod = types.ModuleType("szeckbot.providers.models")
+        providers_models_mod.TrackMetadata = type("TrackMetadata", (), {})
         stubs = {
             "discord": discord_mod,
             "aiohttp": aiohttp_mod,
             "aiohttp.web": aiohttp_web,
             "szeckbot": types.ModuleType("szeckbot"),
+            "szeckbot.providers": types.ModuleType("szeckbot.providers"),
+            "szeckbot.providers.models": providers_models_mod,
             "szeckbot.utils": types.ModuleType("szeckbot.utils"),
             "szeckbot.utils.permissions": perms_mod,
             "szeckbot.web": types.ModuleType("szeckbot.web"),

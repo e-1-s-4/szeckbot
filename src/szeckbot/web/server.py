@@ -44,16 +44,7 @@ def create_web_app(
     allowed_origins = _allowed_origins_set(bot)
     has_client_id = bool(bot.config.discord_client_id)
 
-    @web.middleware
-    async def security_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
-        origin = request.headers.get("Origin", "")
-        origin_ok = _origin_is_allowed(origin, allowed_origins, has_client_id=has_client_id)
-
-        if request.method == "OPTIONS":
-            resp: web.StreamResponse = web.Response(status=204)
-        else:
-            resp = await handler(request)
-
+    def _apply_security_headers(resp: web.StreamResponse, *, origin: str, origin_ok: bool) -> None:
         if origin_ok:
             resp.headers["Access-Control-Allow-Origin"] = origin
             resp.headers["Vary"] = "Origin"
@@ -64,9 +55,30 @@ def create_web_app(
             resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
+
+    @web.middleware
+    async def security_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
+        origin = request.headers.get("Origin", "")
+        origin_ok = _origin_is_allowed(origin, allowed_origins, has_client_id=has_client_id)
+
+        if request.method == "OPTIONS":
+            resp: web.StreamResponse = web.Response(status=204)
+            _apply_security_headers(resp, origin=origin, origin_ok=origin_ok)
+            return resp
+
+        try:
+            resp = await handler(request)
+        except web.HTTPException as exc:
+            _apply_security_headers(exc, origin=origin, origin_ok=origin_ok)
+            raise
+
+        _apply_security_headers(resp, origin=origin, origin_ok=origin_ok)
         return resp
 
-    app = web.Application(middlewares=[security_middleware])
+    app = web.Application(
+        middlewares=[security_middleware],
+        client_max_size=1024 * 1024,
+    )
     router = ApiRouter(bot=bot, sessions=sess_mgr, ws_hub=hub)
     router.register(app)
     app.router.add_get("/ws", hub.handle_ws)

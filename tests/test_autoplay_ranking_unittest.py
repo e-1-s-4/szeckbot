@@ -42,7 +42,9 @@ class TestAutoplayRanker(unittest.TestCase):
         self.assertEqual(self.ranker.normalize_artist_key("Tame Impala Official"), "tame impala")
         self.assertEqual(self.ranker.normalize_artist_key("Unknown Artist"), "")
         self.assertEqual(
-            self.ranker.normalize_title_key("Instant Crush (Official Video) ft. Julian Casablancas"),
+            self.ranker.normalize_title_key(
+                "Instant Crush (Official Video) ft. Julian Casablancas"
+            ),
             "instant crush",
         )
         self.assertEqual(
@@ -65,7 +67,9 @@ class TestAutoplayRanker(unittest.TestCase):
 
     def test_deduplicates_recent_session_titles(self) -> None:
         tracks = [
-            FakeTrack("1", "Midnight City (Official Audio)", "M83", "https://example.com/new-upload"),
+            FakeTrack(
+                "1", "Midnight City (Official Audio)", "M83", "https://example.com/new-upload"
+            ),
             FakeTrack("2", "Wait", "M83", "https://example.com/wait"),
         ]
         ranked = self.ranker.rank_autoplay_candidates(

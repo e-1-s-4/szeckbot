@@ -109,29 +109,45 @@ class DirectStreamProvider:
     ) -> tuple[bool, bool]:
         headers = {"User-Agent": self._user_agent}
         timeout = aiohttp.ClientTimeout(total=6.0)
-        current = url
-        for _ in range(4):
-            try:
-                async with session.head(
-                    current, headers=headers, timeout=timeout, allow_redirects=False
-                ) as resp:
-                    _verify_response_peer_ip(resp)
-                    if resp.status in {301, 302, 303, 307, 308}:
-                        location = resp.headers.get("Location")
-                        if not location:
-                            return False, False
-                        from urllib.parse import urljoin
+        for method in ("head", "get"):
+            current = url
+            retry_with_get = False
+            req_headers = dict(headers)
+            if method == "get":
+                req_headers["Range"] = "bytes=0-0"
+            for _ in range(4):
+                try:
+                    req_fn = session.head if method == "head" else session.get
+                    async with req_fn(
+                        current, headers=req_headers, timeout=timeout, allow_redirects=False
+                    ) as resp:
+                        _verify_response_peer_ip(resp)
+                        if resp.status in {301, 302, 303, 307, 308}:
+                            location = resp.headers.get("Location")
+                            if not location:
+                                return False, False
+                            from urllib.parse import urljoin
 
-                        current = await validate_http_url_async(urljoin(current, location))
-                        continue
-                    ct = (resp.headers.get("Content-Type") or "").lower()
-                    is_audio = ct.startswith("audio/") or ct in {
-                        "application/ogg",
-                        "application/vnd.apple.mpegurl",
-                        "application/x-mpegurl",
-                    }
-                    is_live = "icy-name" in {k.lower() for k in resp.headers} or "mpegurl" in ct
-                    return is_audio, is_live
-            except Exception:
-                return False, False
+                            current = await validate_http_url_async(urljoin(current, location))
+                            continue
+                        if method == "head" and resp.status in {400, 403, 405, 501}:
+                            retry_with_get = True
+                            break
+                        if resp.status >= 400:
+                            return False, False
+                        ct = (resp.headers.get("Content-Type") or "").lower()
+                        is_audio = ct.startswith("audio/") or ct in {
+                            "application/ogg",
+                            "application/vnd.apple.mpegurl",
+                            "application/x-mpegurl",
+                        }
+                        is_live = "icy-name" in {k.lower() for k in resp.headers} or "mpegurl" in ct
+                        return is_audio, is_live
+                except Exception:
+                    if method == "head":
+                        retry_with_get = True
+                        break
+                    return False, False
+            if not retry_with_get:
+                break
         return False, False

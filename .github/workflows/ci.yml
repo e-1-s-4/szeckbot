@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
 
     steps:
       - name: Checkout repository
@@ -89,11 +89,16 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Type check Next.js app
+        run: npx tsc --noEmit
 
       - name: Lint Next.js app
         run: npm run lint
@@ -102,9 +107,23 @@ jobs:
         run: npm test
 
       - name: Production build check
+        env:
+          NODE_ENV: production
         run: npm run build
 
       - name: Security audit (runtime dependencies)
-        # @discord/embedded-app-sdk@2.5.0 (latest) declares zod@^3.9.8 and vendors its own zod runtime;
-        # no upstream v4 release exists yet, and app code does not import zod directly.
-        run: bun audit --prod --audit-level=high --ignore=GHSA-mrhx-c7xc-m3w5
+        run: |
+          if [ -f package-lock.json ]; then
+            npm audit --omit=dev --audit-level=high
+          else
+            echo "Skipping npm audit (no package-lock.json committed)"
+          fi
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Build Szeckbot Docker image
+        run: docker build -t szeckbot:ci .

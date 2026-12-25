@@ -61,7 +61,13 @@ def is_origin_allowed(
     # Reject malformed hosts or default-unexpected ports while allowing 443.
     if parsed.port is not None and parsed.port != 443:
         return False
-    return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host))
+    if ".." in host:
+        return False
+    labels = host.split(".")
+    return all(
+        1 <= len(label) <= 63 and bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label))
+        for label in labels
+    )
 
 
 @dataclass(frozen=True, slots=True)

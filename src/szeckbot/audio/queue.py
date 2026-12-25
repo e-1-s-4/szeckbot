@@ -282,9 +282,7 @@ class GuildQueue:
             ordered: list[QueuedTrack] = []
             while remaining:
                 last_artist = (
-                    _normalized_artist_key(ordered[-1].metadata.artist)
-                    if ordered
-                    else prev_artist
+                    _normalized_artist_key(ordered[-1].metadata.artist) if ordered else prev_artist
                 )
                 best_idx = 0
                 best_weight = -1
@@ -305,7 +303,9 @@ class GuildQueue:
             return ordered
 
         ordered_fresh = _spread_artists(fresh)
-        seam_artist = _normalized_artist_key(ordered_fresh[-1].metadata.artist) if ordered_fresh else ""
+        seam_artist = (
+            _normalized_artist_key(ordered_fresh[-1].metadata.artist) if ordered_fresh else ""
+        )
         ordered_repeats = _spread_artists(repeats, prev_artist=seam_artist)
         self._items = ordered_fresh + ordered_repeats
 

@@ -194,19 +194,20 @@ class TestRound2RoutesAndDiscordControls(unittest.TestCase):
                 and isinstance(node.value, (ast.Tuple, ast.List))
             ):
                 default_controls = [
-                    str(elt.value)
-                    for elt in node.value.elts
-                    if isinstance(elt, ast.Constant)
+                    str(elt.value) for elt in node.value.elts if isinstance(elt, ast.Constant)
                 ]
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id == "DEFAULT_NP_CONTROLS":
-                        if isinstance(node.value, (ast.Tuple, ast.List)):
-                            default_controls = [
-                                str(elt.value)
-                                for elt in node.value.elts
-                                if isinstance(elt, ast.Constant)
-                            ]
+                    if (
+                        isinstance(target, ast.Name)
+                        and target.id == "DEFAULT_NP_CONTROLS"
+                        and isinstance(node.value, (ast.Tuple, ast.List))
+                    ):
+                        default_controls = [
+                            str(elt.value)
+                            for elt in node.value.elts
+                            if isinstance(elt, ast.Constant)
+                        ]
         self.assertIn("dislike", default_controls)
         self.assertLessEqual(len(default_controls), 25)
         self.assertIn("async def dislike_btn(", src)

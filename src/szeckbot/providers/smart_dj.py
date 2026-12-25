@@ -23,7 +23,18 @@ _ERA_RE = re.compile(r"\b((?:19[5-9]0|20[0-2]0)s|[5-9]0s|00s)\b", re.IGNORECASE)
 
 _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
     (
-        ("lofi", "lo-fi", "study", "homework", "coding", "focus", "rain", "chill", "relaxing", "relax"),
+        (
+            "lofi",
+            "lo-fi",
+            "study",
+            "homework",
+            "coding",
+            "focus",
+            "rain",
+            "chill",
+            "relaxing",
+            "relax",
+        ),
         "lofi",
         "Focus / Lo-Fi",
         "chill",
@@ -47,7 +58,15 @@ _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
         "high",
     ),
     (
-        ("vaporwave", "retrowave", "synthwave", "80s synth", "aesthetic", "nostalgia", "night drive"),
+        (
+            "vaporwave",
+            "retrowave",
+            "synthwave",
+            "80s synth",
+            "aesthetic",
+            "nostalgia",
+            "night drive",
+        ),
         "vaporwave",
         "Synth / Vaporwave",
         "medium",
@@ -106,6 +125,7 @@ _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
 def _keyword_matches(text: str, keyword: str) -> bool:
     escaped = re.escape(keyword)
     return re.search(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", text) is not None
+
 
 _FILLER_WORDS = frozenset(
     {

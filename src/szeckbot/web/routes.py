@@ -191,7 +191,7 @@ def _bot_index_param(request: web.Request, body: dict[str, Any] | None = None) -
     raw: Any = request.query.get("bot_index")
     if raw is None and body is not None:
         raw = body.get("botIndex", body.get("bot_index"))
-    if raw is None:
+    if raw is None or isinstance(raw, (bool, float)):
         return 0
     try:
         idx = int(raw)
@@ -248,7 +248,11 @@ class ApiRouter:
             preferred = "soundcloud"
         registry = getattr(self.bot, "provider_registry", None)
         if registry is None:
-            return preferred if preferred in {"youtube", "soundcloud", "bandcamp", "radio"} else "youtube"
+            return (
+                preferred
+                if preferred in {"youtube", "soundcloud", "bandcamp", "radio"}
+                else "youtube"
+            )
         enabled_csv = str(getattr(settings, "enabled_sources", "") or "")
         disabled_csv = str(getattr(settings, "disabled_sources", "") or "")
         for cand in (preferred, "soundcloud", "youtube", "bandcamp", "radio"):
@@ -2003,7 +2007,9 @@ class ApiRouter:
         action = str(body.get("action") or "").strip().lower()
         raw_positions = body.get("positions")
         if action not in {"remove", "move_top"}:
-            return web.json_response({"error": "action must be 'remove' or 'move_top'."}, status=400)
+            return web.json_response(
+                {"error": "action must be 'remove' or 'move_top'."}, status=400
+            )
         if not isinstance(raw_positions, list) or not raw_positions:
             return web.json_response({"error": "positions must be a non-empty array."}, status=400)
 
@@ -2024,7 +2030,9 @@ class ApiRouter:
         async with player.lock:
             valid = {p for p in pos_set if 1 <= p <= len(player.queue)}
             if not valid:
-                return web.json_response({"error": "Selected positions are out of range."}, status=400)
+                return web.json_response(
+                    {"error": "Selected positions are out of range."}, status=400
+                )
             if action == "remove":
                 if not is_dj:
                     for p in valid:
@@ -2323,7 +2331,9 @@ class ApiRouter:
             )
         return web.json_response({"ok": True})
 
-    async def _playlist_auth(self, request: web.Request, *, mutation: bool = False):
+    async def _playlist_auth(
+        self, request: web.Request, *, mutation: bool = False
+    ) -> tuple[WebSession, int]:
         sess = self._require_session(request, mutation=mutation)
         gid = _parse_int_param(request.match_info["guild_id"], "guild_id")
         try:

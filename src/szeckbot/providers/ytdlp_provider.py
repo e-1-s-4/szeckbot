@@ -126,6 +126,35 @@ def _classify_ytdlp_error(exc: Exception) -> Exception:
         return BotCheckError(
             "YouTube blocked this server IP with a bot check. Falling back to SoundCloud when allowed, or set SZECKBOT_YTDLP_COOKIES_FILE."
         )
+    if "po token" in lower or "gvs po token" in lower:
+        return ProviderTemporaryError(
+            "YouTube requires a valid PO token for this stream. Falling back to SoundCloud when allowed, or update yt-dlp + yt-dlp-ejs and cookies."
+        )
+    if (
+        "sabr" in lower
+        or "only images are available" in lower
+        or "requested format is not available" in lower
+    ):
+        return TrackUnavailableError(
+            "YouTube returned SABR-only or no playable audio formats for this video. "
+            "Ensure yt-dlp, yt-dlp-ejs, and Deno >= 2.3.0 are up to date (or retry via SoundCloud)."
+        )
+    if (
+        "no supported javascript runtime" in lower
+        or "challenge solver script" in lower
+        or "yt-dlp-ejs" in lower
+    ):
+        return ProviderTemporaryError(
+            "YouTube JS challenge solver is unavailable. Install Deno >= 2.3.0 and yt-dlp-ejs (pip install -U 'yt-dlp[default]' yt-dlp-ejs)."
+        )
+    if (
+        "not available in your country" in lower
+        or "geo-restricted" in lower
+        or "geo restricted" in lower
+    ):
+        return TrackUnavailableError(
+            "This track is blocked in the bot server's region. Try searching an alternate upload or SoundCloud."
+        )
     if "sign in" in lower or "age" in lower or "confirm your age" in lower:
         return AgeRestrictedError("This track is age-restricted or requires sign-in.")
     if any(
@@ -607,13 +636,14 @@ class YtDlpProvider:
                 raise last_exc
             raise TrackNotFoundError(f"No playable match found for '{query}'.")
 
-        best_track = max(
-            candidates,
-            key=lambda c: score_candidate_match(title, artist, c, target_duration=target_duration),
-        )
-        best_score = score_candidate_match(
-            title, artist, best_track, target_duration=target_duration
-        )
+        scored = [
+            (
+                score_candidate_match(title, artist, c, target_duration=target_duration),
+                c,
+            )
+            for c in candidates
+        ]
+        best_score, best_track = max(scored, key=lambda pair: pair[0])
         logger.debug(
             "Matched query '%s' -> '%s' (provider=%s score=%.1f)",
             query,

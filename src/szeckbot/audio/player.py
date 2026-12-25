@@ -1846,14 +1846,10 @@ class GuildPlayer:
                     from szeckbot.providers.autoplay_ranker import choose_autoplay_candidate
 
                     recent_titles = [
-                        str(e.get("title") or "")
-                        for e in self.session_log[-30:]
-                        if e.get("title")
+                        str(e.get("title") or "") for e in self.session_log[-30:] if e.get("title")
                     ]
                     recent_artists = [
-                        str(e.get("artist") or "")
-                        for e in self.session_log[-5:]
-                        if e.get("artist")
+                        str(e.get("artist") or "") for e in self.session_log[-5:] if e.get("artist")
                     ]
                     preferred_artists: set[str] = {
                         str(e.get("artist") or "")

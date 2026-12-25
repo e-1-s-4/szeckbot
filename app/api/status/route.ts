@@ -203,10 +203,21 @@ export async function GET(req: NextRequest) {
   const publicOptIn = (process.env.SZECKBOT_PUBLIC_STATUS || "").toLowerCase() === "true";
   const authorized = (publicOptIn && isLoopbackHost(req)) || (await isAuthenticatedSession(req));
 
+  const readAppVersion = (): string => {
+    try {
+      const toml = fs.readFileSync(path.join(cwd, "pyproject.toml"), "utf-8");
+      const m = toml.match(/^\s*version\s*=\s*"([^"]+)"/m);
+      return m?.[1]?.trim() || "2.0.0";
+    } catch {
+      return "2.0.0";
+    }
+  };
+  const appVersion = readAppVersion();
+
   if (!authorized) {
     return NextResponse.json(
       {
-        appVersion: "2.0.0",
+        appVersion,
         checkedAt: new Date().toISOString(),
         restricted: true,
         env: null,
@@ -243,7 +254,7 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json(
     {
-      appVersion: "2.0.0",
+      appVersion,
       checkedAt: new Date().toISOString(),
       restricted: false,
       env: {

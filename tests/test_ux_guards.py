@@ -161,7 +161,13 @@ async def test_all_cogs_load_and_persistent_view_registers(bot_config: BotConfig
         }.issubset(cmd_names)
 
         view = NowPlayingView(bot)
-        assert len(view.children) == 16
+        assert len(view.children) == 17
+        row_counts: dict[int, int] = {}
+        for item in view.children:
+            row = item.row if item.row is not None else 0
+            assert 0 <= row <= 4
+            row_counts[row] = row_counts.get(row, 0) + 1
+        assert all(count <= 5 for count in row_counts.values())
         filter_select = next(
             item
             for item in view.children

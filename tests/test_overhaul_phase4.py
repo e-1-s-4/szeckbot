@@ -339,7 +339,13 @@ def test_parse_np_controls_and_view_layout() -> None:
 
     fake_bot = MagicMock()
     view = NowPlayingView(fake_bot)
-    assert len(view.children) == 16  # Default persistent layout unchanged
+    assert len(view.children) == 17  # 14 buttons + filter select + all_fx + dislike
+    default_row_counts: dict[int, int] = {}
+    for c in view.children:
+        r = c.row if c.row is not None else 0
+        assert 0 <= r <= 4
+        default_row_counts[r] = default_row_counts.get(r, 0) + 1
+    assert all(count <= 5 for count in default_row_counts.values())
 
     view.apply_custom_controls("prev,pause_resume,skip,loop,shuffle,queue,favorite,filters")
     custom_ids = [getattr(c, "custom_id", None) for c in view.children]

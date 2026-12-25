@@ -5,12 +5,12 @@ from __future__ import annotations
 import random
 import re
 from collections.abc import Iterable, Sequence
-from typing import Any, TypeVar
+from typing import Any
 
-T = TypeVar("T")
-
-_TOPIC_SUFFIX_RE = re.compile(r"\s*[-–—]\s*topic\s*$", re.IGNORECASE)
-_ARTIST_NOISE_RE = re.compile(r"\b(?:official(?:\s+(?:channel|music|audio))?|vevo)\b", re.IGNORECASE)
+_TOPIC_SUFFIX_RE = re.compile(r"\s*[-\u2013\u2014]\s*topic\s*$", re.IGNORECASE)
+_ARTIST_NOISE_RE = re.compile(
+    r"\b(?:official(?:\s+(?:channel|music|audio))?|vevo)\b", re.IGNORECASE
+)
 _BRACKET_NOISE_RE = re.compile(
     r"[\(\[\{][^)\]\}]*\b("
     r"official|video|audio|lyric|lyrics|visualizer|hd|4k|mv|remaster(?:ed)?|"
@@ -54,7 +54,7 @@ def _attr(item: Any, name: str) -> str:
     return str(val or "").strip()
 
 
-def rank_autoplay_candidates(
+def rank_autoplay_candidates[T](
     candidates: Sequence[T],
     *,
     seed_artist: str = "",
@@ -159,7 +159,7 @@ def rank_autoplay_candidates(
     return [entry[2] for entry in scored]
 
 
-def choose_autoplay_candidate(
+def choose_autoplay_candidate[T](
     candidates: Sequence[T],
     *,
     seed_artist: str = "",
@@ -197,9 +197,11 @@ def choose_autoplay_candidate(
         if (normalize_artist_key(_attr(c, "artist")) not in skipped_norm)
         and (normalize_title_key(_attr(c, "title")) not in recent_titles_norm)
     ]
-    pool = clean_pool if clean_pool else [
-        c for c in ranked if normalize_artist_key(_attr(c, "artist")) not in skipped_norm
-    ]
+    pool = (
+        clean_pool
+        if clean_pool
+        else [c for c in ranked if normalize_artist_key(_attr(c, "artist")) not in skipped_norm]
+    )
     if not pool:
         pool = ranked
 

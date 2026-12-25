@@ -419,20 +419,52 @@ def ensure_opus_loaded() -> tuple[bool, str]:
     return False, "libopus not found; install system libopus (e.g. libopus0)"
 
 
-def check_davey_support() -> tuple[bool, str]:
-    """Verify davey (DAVE E2EE voice library) and PyNaCl are importable."""
+def _parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
+    match = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", raw or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def check_davey_compatibility() -> tuple[str, str]:
+    """Verify davey + PyNaCl availability and warn on davey>=0.2.0 with unpatched discord.py<2.8."""
     try:
         davey = importlib.import_module("davey")
     except Exception as exc:
-        return False, f"davey import failed ({exc}); install discord.py[voice]>=2.7.1"
+        return "fail", f"davey import failed ({exc}); install discord.py[voice]>=2.7.1"
 
     try:
         importlib.import_module("nacl")
     except Exception as exc:
-        return False, f"PyNaCl import failed ({exc}); install discord.py[voice]>=2.7.1"
+        return "fail", f"PyNaCl import failed ({exc}); install discord.py[voice]>=2.7.1"
 
-    version = getattr(davey, "__version__", "installed")
-    return True, f"davey {version} + PyNaCl ready (DAVE E2EE enabled)"
+    version = str(getattr(davey, "__version__", "installed"))
+    davey_ver = _parse_semver_tuple(version)
+    discord_ver: tuple[int, int, int] | None = None
+    try:
+        discord_mod = importlib.import_module("discord")
+        discord_ver = _parse_semver_tuple(str(getattr(discord_mod, "__version__", "")))
+    except Exception:
+        discord_ver = None
+
+    if (
+        davey_ver is not None
+        and davey_ver >= (0, 2, 0)
+        and (discord_ver is None or discord_ver < (2, 8, 0))
+    ):
+        return (
+            "warn",
+            f"davey {version} with discord.py can cause silent audio on joins/transitions "
+            "(Rapptz/discord.py PR #10548); pin davey>=0.1.7,<0.2 or verify the runtime compat patch.",
+        )
+
+    return "ok", f"davey {version} + PyNaCl ready (DAVE E2EE enabled)"
+
+
+def check_davey_support() -> tuple[bool, str]:
+    """Verify davey (DAVE E2EE voice library) and PyNaCl are importable."""
+    status, detail = check_davey_compatibility()
+    return status != "fail", detail
 
 
 def check_ffmpeg_binary() -> tuple[bool, str]:
@@ -599,14 +631,15 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         )
     )
 
-    davey_ok, davey_detail = check_davey_support()
+    davey_status, davey_detail = check_davey_compatibility()
+    if davey_status == "fail" and not ffmpeg_required:
+        davey_status = "warn"
+        davey_detail = f"{davey_detail} (handled remotely by Lavalink v4.2.0+)"
     checks.append(
         DiagnosticCheck(
             name="dave_e2ee",
-            status="ok" if davey_ok else ("fail" if ffmpeg_required else "warn"),
-            detail=davey_detail
-            if davey_ok or ffmpeg_required
-            else f"{davey_detail} (handled remotely by Lavalink v4.2.0+)",
+            status=davey_status,
+            detail=davey_detail,
             required=ffmpeg_required,
         )
     )
@@ -664,11 +697,19 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
 
 
 def check_ytdlp_runtime() -> tuple[str, str]:
-    """Check whether yt-dlp is importable or available on PATH."""
+    """Check whether yt-dlp and yt-dlp-ejs (external JS solver scripts) are available."""
     try:
         mod = importlib.import_module("yt_dlp")
         ver = getattr(getattr(mod, "version", None), "__version__", "unknown")
-        return "ok", f"yt-dlp {ver} installed"
+        try:
+            importlib.import_module("yt_dlp_ejs")
+        except Exception:
+            return (
+                "warn",
+                f"yt-dlp {ver} installed, but yt-dlp-ejs is missing "
+                "(install 'yt-dlp[default]' and 'yt-dlp-ejs' for YouTube JS challenges)",
+            )
+        return "ok", f"yt-dlp {ver} + yt-dlp-ejs installed"
     except Exception:
         exe = shutil.which("yt-dlp")
         if exe:

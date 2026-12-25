@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import struct
+import sys
+import types
+from collections.abc import Iterator
 from typing import Any
 
+import pytest
 from discord.gateway import DiscordVoiceWebSocket
 from discord.voice_state import VoiceConnectionState
 
-from szeckbot.audio.dave_compat import apply_dave_transition, install_davey_compat_patch
+from szeckbot.audio.dave_compat import (
+    _PATCH_ATTR,
+    apply_dave_transition,
+    install_davey_compat_patch,
+)
 
 
 class FakeDaveSession:
@@ -88,7 +96,46 @@ async def _noop() -> None:
     return None
 
 
-def test_install_davey_compat_patch_idempotent() -> None:
+@pytest.fixture
+def fake_davey_02() -> Iterator[None]:
+    orig_exec = VoiceConnectionState._execute_transition
+    orig_msg = DiscordVoiceWebSocket.received_message
+    orig_bin = DiscordVoiceWebSocket.received_binary_message
+    prev_attr = getattr(VoiceConnectionState, _PATCH_ATTR, None)
+    prev_mod = sys.modules.get("davey")
+
+    fake_mod = types.ModuleType("davey")
+    fake_mod.__version__ = "0.2.1"  # type: ignore[attr-defined]
+    fake_mod.DaveSession = FakeDaveSession  # type: ignore[attr-defined]
+    sys.modules["davey"] = fake_mod
+    if hasattr(VoiceConnectionState, _PATCH_ATTR):
+        delattr(VoiceConnectionState, _PATCH_ATTR)
+    try:
+        yield
+    finally:
+        VoiceConnectionState._execute_transition = orig_exec  # type: ignore[method-assign]
+        DiscordVoiceWebSocket.received_message = orig_msg  # type: ignore[method-assign]
+        DiscordVoiceWebSocket.received_binary_message = orig_bin  # type: ignore[method-assign]
+        if prev_attr is None:
+            if hasattr(VoiceConnectionState, _PATCH_ATTR):
+                delattr(VoiceConnectionState, _PATCH_ATTR)
+        else:
+            setattr(VoiceConnectionState, _PATCH_ATTR, prev_attr)
+        if prev_mod is None:
+            sys.modules.pop("davey", None)
+        else:
+            sys.modules["davey"] = prev_mod
+
+
+def test_install_davey_compat_patch_skipped_on_pinned_017() -> None:
+    import davey  # type: ignore[import-not-found]
+
+    version = str(getattr(davey, "__version__", ""))
+    assert version.startswith("0.1."), f"Expected pinned davey 0.1.x, got {version!r}"
+    assert install_davey_compat_patch() is False
+
+
+def test_install_davey_compat_patch_idempotent(fake_davey_02: None) -> None:
     assert install_davey_compat_patch() is True
     first_exec = VoiceConnectionState._execute_transition
     first_bin = DiscordVoiceWebSocket.received_binary_message
@@ -103,7 +150,9 @@ def test_apply_dave_transition_noop_for_legacy_session() -> None:
     apply_dave_transition(None, 0, 1, execute_now=True)
 
 
-async def test_mls_welcome_transition_zero_prepares_and_executes_immediately() -> None:
+async def test_mls_welcome_transition_zero_prepares_and_executes_immediately(
+    fake_davey_02: None,
+) -> None:
     assert install_davey_compat_patch() is True
     session = FakeDaveSession()
     state = FakeVoiceState(session)
@@ -122,7 +171,9 @@ async def test_mls_welcome_transition_zero_prepares_and_executes_immediately() -
     assert ready_sent == []
 
 
-async def test_mls_welcome_nonzero_prepares_then_executes_on_gateway_command() -> None:
+async def test_mls_welcome_nonzero_prepares_then_executes_on_gateway_command(
+    fake_davey_02: None,
+) -> None:
     assert install_davey_compat_patch() is True
     session = FakeDaveSession()
     state = FakeVoiceState(session)
@@ -146,7 +197,7 @@ async def test_mls_welcome_nonzero_prepares_then_executes_on_gateway_command() -
     assert state.dave_pending_transitions == {}
 
 
-async def test_mls_commit_nonzero_and_error_recovery() -> None:
+async def test_mls_commit_nonzero_and_error_recovery(fake_davey_02: None) -> None:
     assert install_davey_compat_patch() is True
     session = FakeDaveSession()
     state = FakeVoiceState(session)
@@ -172,7 +223,9 @@ async def test_mls_commit_nonzero_and_error_recovery() -> None:
     assert bad_ready == []
 
 
-async def test_dave_prepare_transition_op_calls_prepare_and_unknown_execute_is_safe() -> None:
+async def test_dave_prepare_transition_op_calls_prepare_and_unknown_execute_is_safe(
+    fake_davey_02: None,
+) -> None:
     assert install_davey_compat_patch() is True
     session = FakeDaveSession()
     state = FakeVoiceState(session)

@@ -325,8 +325,11 @@ class TestSafeIntValidation(unittest.TestCase):
             self.skipTest("aiohttp not installed")
 
         if not hasattr(web, "HTTPBadRequest"):
+
             class _HTTPBadRequest(Exception):
-                def __init__(self, *, text: str = "", content_type: str = "", **_kw: object) -> None:
+                def __init__(
+                    self, *, text: str = "", content_type: str = "", **_kw: object
+                ) -> None:
                     super().__init__(text)
 
             web.HTTPBadRequest = _HTTPBadRequest

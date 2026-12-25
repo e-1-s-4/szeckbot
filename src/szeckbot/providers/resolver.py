@@ -588,35 +588,26 @@ class MediaResolver:
                     raise TrackUnavailableError(
                         "Neither YouTube nor SoundCloud is enabled to play this metadata track."
                     )
-                if sc_allowed and (
-                    not yt_allowed or self._ytdlp.default_search_source == "soundcloud"
-                ):
-                    resolved = await self._resolve_soundcloud_alternative(
-                        title=track.title,
-                        artist="" if track.artist == "Unknown" else track.artist,
-                        target_duration=track.duration,
-                    )
-                else:
-                    search_kwargs: dict[str, Any] = {
-                        "title": track.title,
-                        "artist": "" if track.artist == "Unknown" else track.artist,
-                        "target_duration": track.duration,
-                        "fallback_to_soundcloud": sc_allowed,
-                    }
-                    if allowed_list and len(allowed_list) < 2:
-                        search_kwargs["allowed_sources"] = allowed_list
-                    best = await self._ytdlp.search_best_match(**search_kwargs)
-                    try:
-                        resolved = await self._ytdlp.resolve_stream(best)
-                    except BotCheckError:
-                        if best.provider == "youtube" and sc_allowed:
-                            resolved = await self._resolve_soundcloud_alternative(
-                                title=track.title,
-                                artist="" if track.artist == "Unknown" else track.artist,
-                                target_duration=track.duration,
-                            )
-                        else:
-                            raise
+                search_kwargs: dict[str, Any] = {
+                    "title": track.title,
+                    "artist": "" if track.artist == "Unknown" else track.artist,
+                    "target_duration": track.duration,
+                    "fallback_to_soundcloud": sc_allowed,
+                }
+                if allowed_list and len(allowed_list) < 2:
+                    search_kwargs["allowed_sources"] = allowed_list
+                best = await self._ytdlp.search_best_match(**search_kwargs)
+                try:
+                    resolved = await self._ytdlp.resolve_stream(best)
+                except BotCheckError:
+                    if best.provider == "youtube" and sc_allowed:
+                        resolved = await self._resolve_soundcloud_alternative(
+                            title=track.title,
+                            artist="" if track.artist == "Unknown" else track.artist,
+                            target_duration=track.duration,
+                        )
+                    else:
+                        raise
                 if track.thumbnail_url and not resolved.thumbnail_url:
                     resolved.thumbnail_url = track.thumbnail_url
                 return resolved

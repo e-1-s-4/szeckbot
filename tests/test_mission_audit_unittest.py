@@ -53,6 +53,7 @@ def _ensure_minimal_stubs() -> None:
         web_mod.Response = object
         web_mod.WebSocketResponse = object
         web_mod.Application = object
+
         class _HTTPException(Exception):
             def __init__(self, *, text: str = "", content_type: str = "", **_kw: object) -> None:
                 super().__init__(text)
