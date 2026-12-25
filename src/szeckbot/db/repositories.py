@@ -15,6 +15,7 @@ from szeckbot.db.models import (
     GuildSessionRecord,
     GuildSettings,
     HistoryRecord,
+    LastFmAccount,
     PlaylistItemRecord,
     PlaylistRecord,
     QueueSnapshotRecord,
@@ -23,6 +24,7 @@ from szeckbot.db.models import (
     SoundboardClipRecord,
     UserPreferences,
 )
+from szeckbot.security.secretbox import decrypt_secret, derive_encryption_key, encrypt_secret
 
 MAX_PLAYLISTS_PER_USER = 50
 MAX_ITEMS_PER_PLAYLIST = 500
@@ -1485,6 +1487,87 @@ class QueueSnapshotRepository:
             return cur.rowcount > 0
 
 
+class LastFmRepository:
+    """Stores per-user Last.fm session keys encrypted at rest."""
+
+    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+        self._db = db
+        self._key = (
+            derive_encryption_key(encryption_secret, context="szeckbot-lastfm-v1")
+            if encryption_secret and encryption_secret.strip()
+            else None
+        )
+
+    @property
+    def can_store(self) -> bool:
+        return self._key is not None
+
+    async def link_account(self, user_id: int, username: str, session_key: str) -> bool:
+        if self._key is None:
+            raise ValueError(
+                "Last.fm session-key encryption is not configured; set SZECKBOT_SESSION_SECRET."
+            )
+        clean_username = _clip(username, 64)
+        clean_key = (session_key or "").strip()
+        if not clean_username or not clean_key:
+            raise ValueError("Last.fm username and session key are required.")
+        encrypted = encrypt_secret(self._key, clean_key)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO lastfm_accounts (user_id, username, session_key_encrypted, linked_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    session_key_encrypted = excluded.session_key_encrypted,
+                    linked_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, clean_username, encrypted),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def get_account(self, user_id: int) -> LastFmAccount | None:
+        if self._key is None:
+            return None
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, username, session_key_encrypted, linked_at "
+                "FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        decrypted = decrypt_secret(self._key, str(row["session_key_encrypted"]))
+        if decrypted is None:
+            return None
+        return LastFmAccount(
+            user_id=int(row["user_id"]),
+            username=str(row["username"]),
+            session_key=decrypted,
+            linked_at=str(row["linked_at"]),
+        )
+
+    async def get_username(self, user_id: int) -> str | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT username FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return str(row["username"]) if row is not None else None
+
+    async def unlink_account(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
 class UserPreferencesRepository:
     """Per-user playback/UX preferences and privacy controls."""
 
@@ -1590,6 +1673,12 @@ class UserPreferencesRepository:
             )
             presets = [dict(r) for r in await preset_cur.fetchall()]
 
+            lastfm_cur = await self._db.conn.execute(
+                "SELECT username FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            lastfm_row = await lastfm_cur.fetchone()
+
         return {
             "user_id": user_id,
             "preferences": {
@@ -1603,6 +1692,7 @@ class UserPreferencesRepository:
             "playlists": pls,
             "recent_history": hist,
             "filter_presets": presets,
+            "lastfm_username": str(lastfm_row["username"]) if lastfm_row is not None else None,
         }
 
     async def delete_user_data(self, user_id: int) -> dict[str, int]:
@@ -1616,6 +1706,7 @@ class UserPreferencesRepository:
                 ("playlist_votes", "user_id"),
                 ("quiz_scores", "user_id"),
                 ("user_preferences", "user_id"),
+                ("lastfm_accounts", "user_id"),
             ):
                 cur = await self._db.conn.execute(
                     f"DELETE FROM {tbl} WHERE {col} = ?",  # noqa: S608

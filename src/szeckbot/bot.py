@@ -28,6 +28,7 @@ from szeckbot.db import (
     FavoritesRepository,
     FilterPresetRepository,
     HistoryRepository,
+    LastFmRepository,
     PlaylistRepository,
     QueueSnapshotRepository,
     QuizRepository,
@@ -72,6 +73,7 @@ COGS = (
     "szeckbot.cogs.social",
     "szeckbot.cogs.settings",
     "szeckbot.cogs.utility",
+    "szeckbot.cogs.lastfm",
 )
 
 
@@ -114,6 +116,10 @@ class Szeckbot(commands.AutoShardedBot):
         self.soundboard_repo = SoundboardRepository(self.db)
         self.quiz_repo = QuizRepository(self.db)
         self.skip_signal_repo = SkipSignalRepository(self.db)
+        self.lastfm_repo = LastFmRepository(
+            self.db,
+            encryption_secret=config.session_secret or config.discord_token,
+        )
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)

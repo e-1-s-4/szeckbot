@@ -178,6 +178,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Upload and trigger short server soundboard clips (<= 1 MiB, <= 10s, disabled until admin enables).",
   },
   {
+    command: "/lastfm link|unlink|status",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Link your Last.fm account with encrypted session-key storage for Now Playing updates and scrobbling.",
+  },
+  {
     command: "/dj <prompt> [apply_filter]",
     category: "Discovery & Radio",
     permission: "Everyone",

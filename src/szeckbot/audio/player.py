@@ -26,6 +26,7 @@ from szeckbot.audio.lavalink import LavalinkVoiceClient
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
 from szeckbot.audio.state import ALLOWED_TRANSITIONS, PlayerState, PlayerStateError
 from szeckbot.db.models import GuildSettings
+from szeckbot.providers.lastfm import is_scrobble_eligible
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.providers.sponsorblock import extract_youtube_video_id
 
@@ -213,6 +214,9 @@ class GuildPlayer:
         self._base_position: float = 0.0
         self._started_monotonic: float | None = None
         self._track_wall_started: float | None = None
+        self._lastfm_play_key: str | None = None
+        self._lastfm_started_unix: int | None = None
+        self._lastfm_scrobbled: bool = True
         self._pending_filter_reapply: bool = False
         self._active_backend: str = "ffmpeg"
         self._active_opus_passthrough: bool = False
@@ -272,6 +276,120 @@ class GuildPlayer:
             "entries": entries,
             "reason": reason,
         }
+
+    async def _send_lastfm_now_playing(self, track: QueuedTrack) -> None:
+        """Send a Last.fm Now Playing update for the requesting user's linked account."""
+        client = getattr(self.bot, "lastfm_client", None)
+        repo = getattr(self.bot, "lastfm_repo", None)
+        if client is None or repo is None or not getattr(client, "configured", False):
+            return
+        meta = track.metadata
+        artist = (meta.artist or "").strip()
+        title = (meta.title or "").strip()
+        if not title or not artist or artist.lower() == "unknown":
+            return
+        requester_id = int(track.requester_id or 0)
+        bot_user = getattr(self.bot, "user", None)
+        bot_user_id = getattr(bot_user, "id", None)
+        if not requester_id or requester_id == bot_user_id:
+            return
+        try:
+            account = await repo.get_account(requester_id)
+            if account is None:
+                return
+            http_session = getattr(self.bot, "http_session", None)
+            if http_session is None:
+                return
+            result = await client.update_now_playing(
+                http_session,
+                session_key=account.session_key,
+                artist=artist,
+                track=title,
+                duration_seconds=meta.duration,
+                album=meta.album,
+            )
+            if not result.ok:
+                logger.debug(
+                    "Last.fm Now Playing update skipped for guild %s: %s",
+                    self.guild_id,
+                    result.message,
+                )
+        except Exception as exc:
+            logger.debug(
+                "Last.fm Now Playing update failed for guild %s: %s",
+                self.guild_id,
+                type(exc).__name__,
+            )
+
+    async def _scrobble_lastfm_track(
+        self, track: QueuedTrack, played_seconds: float, started_at_unix: int | None
+    ) -> None:
+        client = getattr(self.bot, "lastfm_client", None)
+        repo = getattr(self.bot, "lastfm_repo", None)
+        if client is None or repo is None or not getattr(client, "configured", False):
+            return
+        meta = track.metadata
+        if not is_scrobble_eligible(duration_seconds=meta.duration, played_seconds=played_seconds):
+            return
+        artist = (meta.artist or "").strip()
+        title = (meta.title or "").strip()
+        if not title or not artist or artist.lower() == "unknown":
+            return
+        requester_id = int(track.requester_id or 0)
+        bot_user = getattr(self.bot, "user", None)
+        bot_user_id = getattr(bot_user, "id", None)
+        if not requester_id or requester_id == bot_user_id:
+            return
+        try:
+            account = await repo.get_account(requester_id)
+            if account is None:
+                return
+            http_session = getattr(self.bot, "http_session", None)
+            if http_session is None:
+                return
+            result = await client.scrobble(
+                http_session,
+                session_key=account.session_key,
+                artist=artist,
+                track=title,
+                started_at_unix=started_at_unix,
+                duration_seconds=meta.duration,
+                album=meta.album,
+            )
+            if not result.ok:
+                logger.debug(
+                    "Last.fm scrobble failed for guild %s: %s",
+                    self.guild_id,
+                    result.message,
+                )
+        except Exception as exc:
+            logger.debug(
+                "Last.fm scrobble failed for guild %s: %s",
+                self.guild_id,
+                type(exc).__name__,
+            )
+
+    def _finalize_lastfm_track_locked(self, played_seconds: float | None = None) -> None:
+        """Schedule at most one Last.fm scrobble for the track that just left playback."""
+        track = self.current
+        if track is None or self._lastfm_scrobbled:
+            return
+        play_key = track.metadata.track_id or track.metadata.webpage_url
+        if self._lastfm_play_key != play_key:
+            return
+        played = self.playback_position() if played_seconds is None else max(0.0, played_seconds)
+        started_unix = self._lastfm_started_unix
+        self._lastfm_scrobbled = True
+        self._lastfm_play_key = None
+        self._lastfm_started_unix = None
+        if not is_scrobble_eligible(
+            duration_seconds=track.metadata.duration, played_seconds=played
+        ):
+            return
+        self.bot.track_task(
+            self._scrobble_lastfm_track(track, played, started_unix),
+            name=f"lastfm_scrobble:{self.guild_id}",
+        )
 
     async def _try_unsuppress_stage(self, vc: Any) -> None:
         """Attempt to promote the bot to Speaker on Stage channels safely."""
@@ -819,6 +937,7 @@ class GuildPlayer:
 
     async def stop(self, *, disconnect: bool = False) -> None:
         async with self.lock:
+            self._finalize_lastfm_track_locked()
             self._stop_playback_locked()
             self.queue.clear()
             self.loop_mode = LoopMode.OFF
@@ -906,6 +1025,9 @@ class GuildPlayer:
         self._base_position = 0.0
         self._started_monotonic = None
         self._track_wall_started = None
+        self._lastfm_play_key = None
+        self._lastfm_started_unix = None
+        self._lastfm_scrobbled = True
         self._pending_filter_reapply = False
         self._lavalink_active_encoded = None
         self._lavalink_active_provider = None
@@ -1046,6 +1168,8 @@ class GuildPlayer:
         force_lavalink_bridge: bool = False,
         announce_track: bool = False,
     ) -> bool:
+        if record_history and self.current is not None and self.current is not track:
+            self._finalize_lastfm_track_locked()
         self._generation += 1
         active_gen = self._generation
         self._pending_filter_reapply = False
@@ -1546,6 +1670,14 @@ class GuildPlayer:
                 name=f"history:{self.guild_id}",
             )
 
+            self._lastfm_play_key = ready_meta.track_id or ready_meta.webpage_url
+            self._lastfm_started_unix = int(time.time())
+            self._lastfm_scrobbled = False
+            self.bot.track_task(
+                self._send_lastfm_now_playing(track),
+                name=f"lastfm_now_playing:{self.guild_id}",
+            )
+
         if settings.sponsorblock and self.bot.config.sponsorblock_enabled:
             self._schedule_sponsorblock_locked(track, start_seconds)
 
@@ -1778,6 +1910,7 @@ class GuildPlayer:
 
             if self.sleep_after_current:
                 self.sleep_after_current = False
+                self._finalize_lastfm_track_locked()
                 if self.session_tracks_played > 0 or self.session_log:
                     self.last_session_recap = self.snapshot_session_recap(reason="Sleep timer")
                 self._clear_ffmpeg_sticky()
@@ -1816,6 +1949,7 @@ class GuildPlayer:
             await self._advance_locked(reason="error" if ffmpeg_failed else "ended")
 
     async def _advance_locked(self, *, reason: str, record_previous: bool = True) -> None:
+        self._finalize_lastfm_track_locked()
         settings = await self.sync_defaults()
         loop_for_pop = (
             LoopMode.OFF

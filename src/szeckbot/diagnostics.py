@@ -693,6 +693,23 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         )
     )
 
+    lastfm_key = getattr(config, "lastfm_api_key", "")
+    lastfm_secret = getattr(config, "lastfm_api_secret", "")
+    if lastfm_key or lastfm_secret:
+        configured = bool(lastfm_key and lastfm_secret)
+        checks.append(
+            DiagnosticCheck(
+                name="lastfm",
+                status="ok" if configured else "warn",
+                detail=(
+                    "Last.fm API credentials configured (per-user linking via /lastfm link)"
+                    if configured
+                    else "Both SZECKBOT_LASTFM_API_KEY and SZECKBOT_LASTFM_API_SECRET are required"
+                ),
+                required=False,
+            )
+        )
+
     return PreflightReport(checks=checks)
 
 

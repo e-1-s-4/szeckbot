@@ -228,4 +228,11 @@ CREATE TABLE IF NOT EXISTS skip_signals (
 
 CREATE INDEX IF NOT EXISTS idx_skip_signals_guild
     ON skip_signals (guild_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS lastfm_accounts (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL,
+    session_key_encrypted TEXT NOT NULL,
+    linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
