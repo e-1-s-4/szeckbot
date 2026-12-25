@@ -231,6 +231,15 @@ export interface PlaylistItem {
   visibility: "private" | "shared";
   itemCount: number;
   voteScore: number;
+  shareCode?: string | null;
+}
+
+export interface DislikeResponse {
+  ok: boolean;
+  disliked: boolean;
+  added?: boolean;
+  removed?: boolean;
+  state: PlayerStatePayload;
 }
 
 export interface FavoriteItem {
@@ -348,6 +357,10 @@ export interface GuildSettingsPayload {
   auditChannelId?: string | null;
   soundboardEnabled?: boolean;
   locale?: string;
+  idleFallbackType?: string;
+  idleFallbackValue?: string;
+  npControls?: string;
+  ttsEnabled?: boolean;
 }
 
 export interface ApiClientOptions {
@@ -457,4 +470,30 @@ export function resolveWebSocketUrl(rawWsUrl?: string | null, bearerToken?: stri
     return `${target}${sep}token=${encodeURIComponent(bearerToken)}`;
   }
   return target;
+}
+
+/**
+ * Find the currently active synced lyric line index for a given playback position.
+ * Supports an optional user timing offset (seconds): positive advances lyrics earlier,
+ * negative delays lyrics later.
+ */
+export function findActiveLyricIndex(
+  lines: ReadonlyArray<{ time: number; text: string }> | null | undefined,
+  currentTime: number,
+  offsetSeconds = 0,
+): number {
+  if (!lines || lines.length === 0 || !Number.isFinite(currentTime)) {
+    return -1;
+  }
+  const safeOffset = Number.isFinite(offsetSeconds) ? offsetSeconds : 0;
+  const target = currentTime + 0.35 + safeOffset;
+  let active = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].time <= target) {
+      active = i;
+    } else {
+      break;
+    }
+  }
+  return active;
 }

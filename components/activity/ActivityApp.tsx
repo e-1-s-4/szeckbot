@@ -29,6 +29,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  ThumbsDown,
   ThumbsUp,
   Timer,
   Trash2,
@@ -42,6 +43,7 @@ import {
 import { KaraokeStageModal } from "@/components/dashboard/KaraokeStageModal";
 import {
   ApiClientOptions,
+  DislikeResponse,
   FavoriteItem,
   GuildSummary,
   LyricsPayload,
@@ -55,6 +57,7 @@ import {
   SmartDjResponse,
   TrackItem,
   apiRequest,
+  findActiveLyricIndex,
   formatDuration,
   resolveEffectiveSpeed,
   resolveWebSocketUrl,
@@ -298,6 +301,8 @@ export function ActivityApp() {
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [lyricsTrackUrl, setLyricsTrackUrl] = useState("");
   const [karaokeOpen, setKaraokeOpen] = useState(false);
+  const [lyricOffset, setLyricOffset] = useState(0);
+  const [dislikedUrls, setDislikedUrls] = useState<Record<string, boolean>>({});
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
   // Library (Playlists & Favorites)
@@ -829,18 +834,16 @@ export function ActivityApp() {
     };
   }, [activeTab, selectedGuildId, selectedBotIndex, currentTrackUrl, lyricsTrackUrl, apiOpts]);
 
-  const activeLyricIndex = useMemo(() => {
-    const lines = lyrics?.syncedLines ?? [];
-    let idx = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].time <= displayPosition + 0.35) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    return idx;
-  }, [lyrics, displayPosition]);
+  const activeLyricIndex = useMemo(
+    () => findActiveLyricIndex(lyrics?.syncedLines, displayPosition, lyricOffset),
+    [lyrics, displayPosition, lyricOffset],
+  );
+
+  const adjustLyricOffset = useCallback((delta: number) => {
+    setLyricOffset((prev) => Math.max(-10, Math.min(10, Math.round((prev + delta) * 10) / 10)));
+  }, []);
+
+  const resetLyricOffset = useCallback(() => setLyricOffset(0), []);
 
   useEffect(() => {
     if (activeTab === "lyrics" && activeLyricRef.current) {
@@ -1680,6 +1683,39 @@ export function ActivityApp() {
     }
   };
 
+  const handleToggleDislike = async () => {
+    if (!selectedGuildId || !playerState?.current) {
+      return;
+    }
+    const cur = playerState.current;
+    const isCurrentlyDisliked = Boolean(dislikedUrls[cur.webpageUrl]);
+    try {
+      const res = await apiRequest<DislikeResponse>(
+        `/guilds/${selectedGuildId}/player/dislike?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            undo: isCurrentlyDisliked,
+            skip: false,
+            botIndex: selectedBotIndex,
+          }),
+        },
+        apiOpts,
+      );
+      setDislikedUrls((prev) => ({ ...prev, [cur.webpageUrl]: res.disliked }));
+      if (res.state) {
+        setPlayerState(res.state);
+      }
+      setNotice(
+        res.disliked
+          ? `Downweighted '${cur.title}' in autoplay`
+          : `Removed dislike for '${cur.title}'`,
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Dislike update failed.");
+    }
+  };
+
   if (booting) {
     return (
       <div className="flex min-h-screen items-center justify-center p-6 text-sm text-slate-400">
@@ -1881,16 +1917,41 @@ export function ActivityApp() {
                 </p>
               </div>
               {current && (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleFav()}
-                  aria-label={isCurrentFavorited ? "Remove from favorites" : "Favorite track"}
-                  className={`inline-flex h-9 w-9 items-center justify-center rounded border border-white/10 bg-[#0D111A] hover:text-rose-400 cursor-pointer ${
-                    isCurrentFavorited ? "text-rose-400" : "text-slate-300"
-                  }`}
-                >
-                  <Heart className={`h-4 w-4 ${isCurrentFavorited ? "fill-rose-400" : ""}`} />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleFav()}
+                    aria-label={isCurrentFavorited ? "Remove from favorites" : "Favorite track"}
+                    className={`inline-flex h-9 w-9 items-center justify-center rounded border border-white/10 bg-[#0D111A] hover:text-rose-400 cursor-pointer ${
+                      isCurrentFavorited ? "text-rose-400" : "text-slate-300"
+                    }`}
+                  >
+                    <Heart className={`h-4 w-4 ${isCurrentFavorited ? "fill-rose-400" : ""}`} />
+                  </button>
+                  {canControl && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleDislike()}
+                      aria-label={
+                        dislikedUrls[current.webpageUrl]
+                          ? "Undo autoplay dislike"
+                          : "Less like this in autoplay"
+                      }
+                      title={
+                        dislikedUrls[current.webpageUrl]
+                          ? "Undo autoplay dislike"
+                          : "Less like this in autoplay"
+                      }
+                      className={`inline-flex h-9 w-9 items-center justify-center rounded border border-white/10 bg-[#0D111A] hover:text-amber-300 cursor-pointer ${
+                        dislikedUrls[current.webpageUrl]
+                          ? "text-amber-300 border-amber-400/40 bg-amber-500/10"
+                          : "text-slate-300"
+                      }`}
+                    >
+                      <ThumbsDown className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -1899,6 +1960,42 @@ export function ActivityApp() {
                 {current.provider.toUpperCase()} · {formatDuration(shownPosition)} /{" "}
                 {current.isLive ? "LIVE" : formatDuration(duration)} · req. {current.requesterName}
               </p>
+            )}
+            {current?.chapters && current.chapters.length > 0 && !current.isLive && (
+              <div
+                className="flex items-center gap-1.5 overflow-x-auto pt-1"
+                aria-label="Track chapters"
+              >
+                {current.chapters.map((ch, idx) => {
+                  const activeCh =
+                    shownPosition >= ch.startTime &&
+                    (ch.endTime ? shownPosition < ch.endTime : idx === current.chapters!.length - 1);
+                  return (
+                    <button
+                      key={`${ch.startTime}-${idx}`}
+                      type="button"
+                      disabled={!canControl}
+                      onClick={() =>
+                        selectedGuildId &&
+                        canControl &&
+                        void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+                          seconds: Math.floor(ch.startTime),
+                        })
+                      }
+                      className={`shrink-0 rounded border px-2 py-0.5 text-[10px] whitespace-nowrap transition-colors ${
+                        activeCh
+                          ? "border-indigo-400/50 bg-indigo-500/20 text-indigo-100"
+                          : "border-white/10 bg-[#0D111A] text-slate-400 hover:text-slate-200"
+                      } ${canControl ? "cursor-pointer" : "cursor-default opacity-75"}`}
+                    >
+                      <span className="font-mono mr-1 opacity-75">
+                        {formatDuration(ch.startTime)}
+                      </span>
+                      {ch.title}
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
@@ -2216,7 +2313,7 @@ export function ActivityApp() {
 
       {/* Activity Tabs */}
       <div className="rounded-lg border border-white/10 bg-[#121722] overflow-hidden">
-        <div className="flex border-b border-white/10">
+        <div className="flex border-b border-white/10 overflow-x-auto">
           {(
             [
               {
@@ -2242,7 +2339,7 @@ export function ActivityApp() {
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`flex flex-1 min-h-[42px] items-center justify-center gap-1.5 border-b-2 px-2 py-2 text-xs font-medium cursor-pointer ${
+                className={`flex flex-1 min-h-[42px] shrink-0 whitespace-nowrap items-center justify-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium cursor-pointer ${
                   active
                     ? "border-indigo-400 bg-white/[0.03] text-indigo-200"
                     : "border-transparent text-slate-400 hover:text-slate-200"
@@ -2611,6 +2708,11 @@ export function ActivityApp() {
                   )}
                 </div>
               )}
+              {Boolean(playerState?.queue.length) && normalizedQueueFilter && (
+                <p className="font-mono text-[11px] text-slate-400">
+                  Showing {visibleQueue.length} of {playerState?.queue.length ?? 0} queued tracks
+                </p>
+              )}
 
               {!playerState?.queue.length ? (
                 <p className="py-5 text-center text-xs text-slate-500">
@@ -2842,7 +2944,35 @@ export function ActivityApp() {
           {activeTab === "lyrics" && (
             <div className="space-y-2">
               {current && (
-                <div className="flex justify-end">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {Boolean(lyrics?.syncedLines?.length) ? (
+                    <div className="inline-flex items-center gap-1 rounded border border-white/10 bg-[#0D111A] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => adjustLyricOffset(-0.5)}
+                        className="rounded px-2 py-1 font-mono text-slate-300 hover:bg-white/10 cursor-pointer"
+                      >
+                        −0.5s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={resetLyricOffset}
+                        title="Reset lyrics timing offset"
+                        className="rounded px-1.5 py-1 font-mono text-indigo-200 tabular-nums hover:bg-white/10 cursor-pointer"
+                      >
+                        {lyricOffset > 0 ? `+${lyricOffset.toFixed(1)}s` : `${lyricOffset.toFixed(1)}s`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => adjustLyricOffset(0.5)}
+                        className="rounded px-2 py-1 font-mono text-slate-300 hover:bg-white/10 cursor-pointer"
+                      >
+                        +0.5s
+                      </button>
+                    </div>
+                  ) : (
+                    <span />
+                  )}
                   <button
                     type="button"
                     onClick={() => setKaraokeOpen(true)}
@@ -3309,6 +3439,9 @@ export function ActivityApp() {
             `/guilds/${selectedGuildId}/player/${playerState?.state === "playing" ? "pause" : "resume"}`,
           )
         }
+        offsetSeconds={lyricOffset}
+        onAdjustOffset={adjustLyricOffset}
+        onResetOffset={resetLyricOffset}
       />
     </div>
   );

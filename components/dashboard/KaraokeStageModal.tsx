@@ -22,6 +22,9 @@ interface KaraokeStageModalProps {
   onSeek?: (seconds: number) => void;
   onTogglePlay?: () => void;
   onRefresh?: () => void;
+  offsetSeconds?: number;
+  onAdjustOffset?: (delta: number) => void;
+  onResetOffset?: () => void;
 }
 
 type FontScale = "sm" | "md" | "lg";
@@ -49,6 +52,9 @@ export function KaraokeStageModal({
   onSeek,
   onTogglePlay,
   onRefresh,
+  offsetSeconds = 0,
+  onAdjustOffset,
+  onResetOffset,
 }: KaraokeStageModalProps) {
   const [fontScale, setFontScale] = useState<FontScale>("md");
   const [autoScroll, setAutoScroll] = useState(true);
@@ -62,11 +68,31 @@ export function KaraokeStageModal({
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+        return;
+      }
+      if (!canControl) {
+        return;
+      }
+      if (e.code === "Space" && onTogglePlay) {
+        e.preventDefault();
+        onTogglePlay();
+      } else if (e.key === "ArrowLeft" && onSeek && !isLive) {
+        e.preventDefault();
+        onSeek(Math.max(0, Math.floor(currentTime - 5)));
+      } else if (e.key === "ArrowRight" && onSeek && !isLive) {
+        e.preventDefault();
+        const maxDur = duration && duration > 0 ? duration : currentTime + 5;
+        onSeek(Math.min(Math.floor(maxDur), Math.floor(currentTime + 5)));
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, canControl, onTogglePlay, onSeek, isLive, currentTime, duration]);
 
   useEffect(() => {
     if (open && autoScroll && activeRef.current) {
@@ -134,9 +160,9 @@ export function KaraokeStageModal({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 shrink-0">
               <div
-                className="hidden sm:flex items-center rounded-md border border-white/10 bg-white/5 p-0.5"
+                className="flex items-center rounded-md border border-white/10 bg-white/5 p-0.5"
                 role="group"
                 aria-label="Lyrics text size"
               >
@@ -145,7 +171,7 @@ export function KaraokeStageModal({
                     key={size}
                     type="button"
                     onClick={() => setFontScale(size)}
-                    className={`min-h-[32px] px-2.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    className={`min-h-[30px] px-2 text-[11px] sm:text-xs font-medium rounded transition-colors cursor-pointer ${
                       fontScale === size
                         ? "bg-indigo-500/30 text-indigo-100"
                         : "text-slate-400 hover:text-slate-100"
@@ -155,6 +181,38 @@ export function KaraokeStageModal({
                   </button>
                 ))}
               </div>
+              {onAdjustOffset && lyrics?.syncedLines?.length ? (
+                <div
+                  className="flex items-center rounded-md border border-white/10 bg-white/5 p-0.5"
+                  role="group"
+                  aria-label="Lyrics timing offset"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onAdjustOffset(-0.5)}
+                    title="Delay lyrics by 0.5 seconds"
+                    className="min-h-[30px] px-2 text-[11px] font-mono text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    −0.5s
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onResetOffset?.()}
+                    title="Reset lyrics timing offset"
+                    className="min-h-[30px] px-1.5 text-[11px] font-mono text-indigo-200 tabular-nums cursor-pointer"
+                  >
+                    {offsetSeconds > 0 ? `+${offsetSeconds.toFixed(1)}s` : `${offsetSeconds.toFixed(1)}s`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onAdjustOffset(0.5)}
+                    title="Advance lyrics by 0.5 seconds"
+                    className="min-h-[30px] px-2 text-[11px] font-mono text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    +0.5s
+                  </button>
+                </div>
+              ) : null}
               <button
                 type="button"
                 onClick={() => setAutoScroll((v) => !v)}
@@ -164,8 +222,20 @@ export function KaraokeStageModal({
                     : "border-white/10 bg-white/5 text-slate-400 hover:text-slate-100"
                 }`}
               >
-                {autoScroll ? "Auto-scroll On" : "Auto-scroll Off"}
+                {autoScroll ? "Auto-scroll" : "Scroll paused"}
               </button>
+              {!autoScroll && activeLyricIndex >= 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoScroll(true);
+                    activeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  }}
+                  className="min-h-[36px] rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2.5 text-xs font-medium text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap cursor-pointer"
+                >
+                  Sync
+                </button>
+              )}
               {onRefresh && (
                 <button
                   type="button"

@@ -1839,16 +1839,60 @@ class GuildPlayer:
                 related = await self.bot.media_resolver.get_related_tracks(
                     self.current.metadata,
                     exclude_urls=recent_urls | skipped_urls,
-                    limit=6,
+                    limit=10,
                     mode=autoplay_mode,
                 )
                 if related:
-                    preferred = [
-                        t
-                        for t in related
-                        if (t.artist or "").strip().lower() not in skipped_artists
+                    from szeckbot.providers.autoplay_ranker import choose_autoplay_candidate
+
+                    recent_titles = [
+                        str(e.get("title") or "")
+                        for e in self.session_log[-30:]
+                        if e.get("title")
                     ]
-                    chosen = preferred[0] if preferred else related[0]
+                    recent_artists = [
+                        str(e.get("artist") or "")
+                        for e in self.session_log[-5:]
+                        if e.get("artist")
+                    ]
+                    preferred_artists: set[str] = {
+                        str(e.get("artist") or "")
+                        for e in self.session_log[-25:]
+                        if e.get("status") == "played" and e.get("artist")
+                    }
+                    get_guild_stats = getattr(self.bot.history_repo, "get_guild_stats", None)
+                    if callable(get_guild_stats):
+                        try:
+                            stats = await get_guild_stats(self.guild_id, top_n=8)
+                            for entry in getattr(stats, "top_artists", ()):
+                                label = str(getattr(entry, "label", "") or "").strip()
+                                if label:
+                                    preferred_artists.add(label)
+                        except Exception as stats_exc:
+                            logger.debug(
+                                "Autoplay taste stats unavailable for guild %s: %s",
+                                self.guild_id,
+                                stats_exc,
+                            )
+                    exclude_ids = (
+                        {self.current.metadata.track_id}
+                        if getattr(self.current.metadata, "track_id", "")
+                        else set()
+                    )
+                    chosen = choose_autoplay_candidate(
+                        related,
+                        seed_artist=self.current.metadata.artist or "",
+                        mode=autoplay_mode,
+                        exclude_urls=recent_urls | skipped_urls,
+                        exclude_track_ids=exclude_ids,
+                        skipped_artists=skipped_artists,
+                        recent_titles=recent_titles,
+                        recent_artists=recent_artists,
+                        preferred_artists=preferred_artists,
+                        top_k=3,
+                    )
+                    if chosen is None:
+                        chosen = related[0]
                     next_track = QueuedTrack(
                         metadata=chosen,
                         requester_id=self.bot.user.id if self.bot.user else 0,

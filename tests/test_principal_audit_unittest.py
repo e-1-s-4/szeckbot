@@ -166,6 +166,7 @@ class TestWebSocketOverlaySafety(unittest.TestCase):
         auth_mod.WebSession = type("WebSession", (), {})
         auth_mod.authorize_guild_member_async = AsyncMock()
         auth_mod.resolve_member_role = lambda member, settings: "listener"
+        auth_mod.is_origin_allowed = lambda *args, **kwargs: True
         stubs = {
             "discord": discord_mod,
             "aiohttp": aiohttp_mod,

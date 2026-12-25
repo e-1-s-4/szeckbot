@@ -1565,6 +1565,7 @@ class ApiRouter:
         undo = bool(body.get("undo", False))
         if undo:
             removed = await skip_repo.remove_dislike(guild_id=gid, track_key=meta.webpage_url)
+            await self.ws_hub.broadcast_state(gid, bot_index=bidx)
             return web.json_response(
                 {
                     "ok": True,
@@ -1581,7 +1582,7 @@ class ApiRouter:
         should_skip = bool(body.get("skip", False))
         if should_skip:
             await player.skip()
-            await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
                 "ok": True,
@@ -1976,6 +1977,7 @@ class ApiRouter:
                         "visibility": pl.visibility,
                         "itemCount": pl.item_count,
                         "voteScore": pl.vote_score,
+                        "shareCode": pl.share_code,
                     }
                     for pl in pls
                 ]
@@ -2531,13 +2533,14 @@ class ApiRouter:
             )
         if "autoplayDefault" in body:
             updates["autoplay_default"] = bool(body["autoplayDefault"])
-        if "autoplayMode" in body and str(body["autoplayMode"]) in {
-            "balanced",
-            "discovery",
-            "artist",
-            "chill",
-        }:
-            updates["autoplay_mode"] = str(body["autoplayMode"])
+        if "autoplayMode" in body:
+            raw_mode = str(body["autoplayMode"] or "").strip().lower()
+            if raw_mode not in {"balanced", "discovery", "artist", "chill"}:
+                return web.json_response(
+                    {"error": "autoplayMode must be one of: balanced, discovery, artist, chill."},
+                    status=400,
+                )
+            updates["autoplay_mode"] = raw_mode
         if "crossfadeSeconds" in body:
             updates["crossfade_seconds"] = round(
                 max(0.0, min(5.0, _safe_float(body["crossfadeSeconds"], "crossfadeSeconds"))), 1
@@ -2587,8 +2590,14 @@ class ApiRouter:
                 updates["audit_channel_id"] = audit_cid
         if "soundboardEnabled" in body:
             updates["soundboard_enabled"] = bool(body["soundboardEnabled"])
-        if "locale" in body and str(body["locale"]) in {"en", "es", "pt-BR", "fr", "de"}:
-            updates["locale"] = str(body["locale"])
+        if "locale" in body:
+            raw_locale = str(body["locale"] or "").strip()
+            if raw_locale not in {"en", "es", "pt-BR", "fr", "de"}:
+                return web.json_response(
+                    {"error": "locale must be one of: en, es, pt-BR, fr, de."},
+                    status=400,
+                )
+            updates["locale"] = raw_locale
         if "idleFallbackType" in body:
             fb_type = str(body["idleFallbackType"] or "").strip().lower()
             if fb_type in {"", "off", "none"}:
@@ -2596,6 +2605,11 @@ class ApiRouter:
                 updates["idle_fallback_value"] = ""
             elif fb_type in {"radio", "playlist"}:
                 updates["idle_fallback_type"] = fb_type
+            else:
+                return web.json_response(
+                    {"error": "idleFallbackType must be one of: none, radio, playlist."},
+                    status=400,
+                )
         if "idleFallbackValue" in body and updates.get("idle_fallback_type") != "none":
             updates["idle_fallback_value"] = str(body["idleFallbackValue"] or "").strip()[:160]
         if "npControls" in body:

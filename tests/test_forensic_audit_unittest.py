@@ -319,7 +319,17 @@ class TestDiagnosticsChecks(unittest.TestCase):
 
 class TestSafeIntValidation(unittest.TestCase):
     def test_safe_int_rejects_bool_float_and_non_integer_strings(self) -> None:
-        from aiohttp import web
+        try:
+            from aiohttp import web
+        except ModuleNotFoundError:
+            self.skipTest("aiohttp not installed")
+
+        if not hasattr(web, "HTTPBadRequest"):
+            class _HTTPBadRequest(Exception):
+                def __init__(self, *, text: str = "", content_type: str = "", **_kw: object) -> None:
+                    super().__init__(text)
+
+            web.HTTPBadRequest = _HTTPBadRequest
 
         from szeckbot.web.routes import _safe_int
 

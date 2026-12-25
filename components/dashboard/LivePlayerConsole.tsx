@@ -8,6 +8,8 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bot,
+  Check,
+  Copy,
   CopyMinus,
   Disc3,
   GripVertical,
@@ -31,6 +33,7 @@ import {
   Sliders,
   Sparkles,
   Square,
+  ThumbsDown,
   ThumbsUp,
   Trash2,
   Undo2,
@@ -43,6 +46,7 @@ import { KaraokeStageModal } from "@/components/dashboard/KaraokeStageModal";
 import {
   ApiClientOptions,
   AuthMePayload,
+  DislikeResponse,
   FavoriteItem,
   GuildSettingsPayload,
   GuildSummary,
@@ -54,6 +58,7 @@ import {
   SmartDjResponse,
   TrackItem,
   apiRequest,
+  findActiveLyricIndex,
   formatDuration,
 } from "@/lib/bot-api";
 import { BUILTIN_PRESETS } from "@/lib/filter-engine";
@@ -147,6 +152,9 @@ export function LivePlayerConsole({
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsTrackKey, setLyricsTrackKey] = useState<string>("");
   const [karaokeOpen, setKaraokeOpen] = useState(false);
+  const [lyricOffset, setLyricOffset] = useState(0);
+  const [dislikedUrls, setDislikedUrls] = useState<Record<string, boolean>>({});
+  const [copiedShareCode, setCopiedShareCode] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const activeLyricRef = useRef<HTMLButtonElement | null>(null);
 
@@ -410,22 +418,17 @@ export function LivePlayerConsole({
     };
   }, [sideTab, selectedGuildId, selectedBotIndex, currentTrackUrl, lyricsTrackKey, apiOpts]);
 
-  // Active lyric index calculation
-  const activeLyricIndex = useMemo(() => {
-    const lines = lyrics?.syncedLines ?? [];
-    if (!lines.length) {
-      return -1;
-    }
-    let idx = -1;
-    for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].time <= displayPosition + 0.35) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    return idx;
-  }, [lyrics, displayPosition]);
+  // Active lyric index calculation (shared helper supports timing nudge offset)
+  const activeLyricIndex = useMemo(
+    () => findActiveLyricIndex(lyrics?.syncedLines, displayPosition, lyricOffset),
+    [lyrics, displayPosition, lyricOffset],
+  );
+
+  const adjustLyricOffset = useCallback((delta: number) => {
+    setLyricOffset((prev) => Math.max(-10, Math.min(10, Math.round((prev + delta) * 10) / 10)));
+  }, []);
+
+  const resetLyricOffset = useCallback(() => setLyricOffset(0), []);
 
   useEffect(() => {
     if (sideTab === "lyrics" && activeLyricRef.current) {
@@ -595,6 +598,40 @@ export function LivePlayerConsole({
       );
     } catch (err) {
       showNotice("err", err instanceof Error ? err.message : "Could not toggle favorite.");
+    }
+  };
+
+  const handleToggleDislike = async () => {
+    if (!selectedGuildId || !playerState?.current) {
+      return;
+    }
+    const cur = playerState.current;
+    const isCurrentlyDisliked = Boolean(dislikedUrls[cur.webpageUrl]);
+    try {
+      const res = await apiRequest<DislikeResponse>(
+        `/guilds/${selectedGuildId}/player/dislike?bot_index=${selectedBotIndex}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            undo: isCurrentlyDisliked,
+            skip: false,
+            botIndex: selectedBotIndex,
+          }),
+        },
+        apiOpts,
+      );
+      setDislikedUrls((prev) => ({ ...prev, [cur.webpageUrl]: res.disliked }));
+      if (res.state) {
+        onStateUpdated(res.state);
+      }
+      showNotice(
+        "ok",
+        res.disliked
+          ? `Downweighted '${cur.title}' in autoplay.`
+          : `Removed dislike for '${cur.title}'.`,
+      );
+    } catch (err) {
+      showNotice("err", err instanceof Error ? err.message : "Could not update dislike.");
     }
   };
 
@@ -999,18 +1036,44 @@ export function LivePlayerConsole({
                     </p>
                   </div>
                   {current && (
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleFavorite()}
-                      aria-label="Toggle favorite"
-                      className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] hover:bg-white/10 cursor-pointer ${
-                        isCurrentFavorited ? "text-rose-400" : "text-slate-400"
-                      }`}
-                    >
-                      <Heart
-                        className={`h-4 w-4 ${isCurrentFavorited ? "fill-rose-400" : ""}`}
-                      />
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleFavorite()}
+                        aria-label="Toggle favorite"
+                        title={isCurrentFavorited ? "Remove from favorites" : "Save to favorites"}
+                        className={`inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] hover:bg-white/10 cursor-pointer ${
+                          isCurrentFavorited ? "text-rose-400" : "text-slate-400"
+                        }`}
+                      >
+                        <Heart
+                          className={`h-4 w-4 ${isCurrentFavorited ? "fill-rose-400" : ""}`}
+                        />
+                      </button>
+                      {canControl && (
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleDislike()}
+                          aria-label={
+                            dislikedUrls[current.webpageUrl]
+                              ? "Undo autoplay dislike"
+                              : "Less like this in autoplay"
+                          }
+                          title={
+                            dislikedUrls[current.webpageUrl]
+                              ? "Undo autoplay dislike"
+                              : "Less like this in autoplay"
+                          }
+                          className={`inline-flex h-10 w-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] hover:bg-white/10 cursor-pointer ${
+                            dislikedUrls[current.webpageUrl]
+                              ? "text-amber-300 border-amber-400/40 bg-amber-500/10"
+                              : "text-slate-400"
+                          }`}
+                        >
+                          <ThumbsDown className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -1130,6 +1193,42 @@ export function LivePlayerConsole({
                 <span>{formatDuration(effectivePos)}</span>
                 <span>{current?.isLive ? "LIVE" : formatDuration(duration)}</span>
               </div>
+              {current?.chapters && current.chapters.length > 0 && !current.isLive && (
+                <div
+                  className="flex items-center gap-1.5 overflow-x-auto pt-1 pb-0.5"
+                  aria-label="Track chapters"
+                >
+                  {current.chapters.map((ch, idx) => {
+                    const activeCh =
+                      effectivePos >= ch.startTime &&
+                      (ch.endTime ? effectivePos < ch.endTime : idx === current.chapters!.length - 1);
+                    return (
+                      <button
+                        key={`${ch.startTime}-${idx}`}
+                        type="button"
+                        disabled={!canControl}
+                        onClick={() =>
+                          selectedGuildId &&
+                          canControl &&
+                          void postAction(`/guilds/${selectedGuildId}/player/seek`, {
+                            seconds: Math.floor(ch.startTime),
+                          })
+                        }
+                        className={`shrink-0 rounded border px-2 py-1 text-[11px] transition-colors whitespace-nowrap ${
+                          activeCh
+                            ? "border-indigo-400/50 bg-indigo-500/20 text-indigo-100"
+                            : "border-white/10 bg-[#0D111A] text-slate-400 hover:text-slate-200 hover:bg-white/5"
+                        } ${canControl ? "cursor-pointer" : "cursor-default opacity-75"}`}
+                      >
+                        <span className="font-mono text-[10px] mr-1 opacity-75">
+                          {formatDuration(ch.startTime)}
+                        </span>
+                        <span>{ch.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Transport + Volume Row */}
@@ -1504,6 +1603,11 @@ export function LivePlayerConsole({
                   </button>
                 )}
               </div>
+            )}
+            {Boolean(playerState?.queue.length) && normalizedQueueFilter && (
+              <p className="font-mono text-[11px] text-slate-400">
+                Showing {visibleQueue.length} of {playerState?.queue.length ?? 0} queued tracks
+              </p>
             )}
 
             {!playerState?.queue.length ? (
@@ -1971,6 +2075,36 @@ export function LivePlayerConsole({
                     </div>
                   </div>
 
+                  {Boolean(lyrics?.syncedLines?.length) && (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                      <span>Sync offset</span>
+                      <div className="inline-flex items-center gap-1 rounded border border-white/10 bg-[#0D111A] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => adjustLyricOffset(-0.5)}
+                          className="rounded px-2 py-0.5 font-mono text-slate-300 hover:bg-white/10 cursor-pointer"
+                        >
+                          −0.5s
+                        </button>
+                        <button
+                          type="button"
+                          onClick={resetLyricOffset}
+                          title="Reset timing offset"
+                          className="rounded px-1.5 py-0.5 font-mono text-indigo-200 tabular-nums hover:bg-white/10 cursor-pointer"
+                        >
+                          {lyricOffset > 0 ? `+${lyricOffset.toFixed(1)}s` : `${lyricOffset.toFixed(1)}s`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => adjustLyricOffset(0.5)}
+                          className="rounded px-2 py-0.5 font-mono text-slate-300 hover:bg-white/10 cursor-pointer"
+                        >
+                          +0.5s
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {lyricsLoading ? (
                     <p className="py-8 text-center text-xs text-slate-400">
                       Fetching lyrics from LRCLIB...
@@ -2082,8 +2216,34 @@ export function LivePlayerConsole({
                           >
                             <div className="min-w-0">
                               <div className="truncate font-medium text-slate-200">{pl.name}</div>
-                              <div className="font-mono text-[11px] text-slate-500">
-                                {pl.itemCount} tracks · {pl.visibility}
+                              <div className="font-mono text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                                <span>
+                                  {pl.itemCount} tracks · {pl.visibility}
+                                </span>
+                                {pl.shareCode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!pl.shareCode) return;
+                                      navigator.clipboard
+                                        ?.writeText(pl.shareCode)
+                                        .then(() => {
+                                          setCopiedShareCode(pl.shareCode ?? null);
+                                          window.setTimeout(() => setCopiedShareCode(null), 1800);
+                                        })
+                                        .catch(() => undefined);
+                                    }}
+                                    title="Copy playlist share code"
+                                    className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] text-indigo-200 hover:bg-white/10 cursor-pointer"
+                                  >
+                                    {copiedShareCode === pl.shareCode ? (
+                                      <Check className="h-2.5 w-2.5 text-emerald-400" />
+                                    ) : (
+                                      <Copy className="h-2.5 w-2.5" />
+                                    )}
+                                    {pl.shareCode}
+                                  </button>
+                                )}
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -2447,6 +2607,9 @@ export function LivePlayerConsole({
           )
         }
         onRefresh={() => void fetchLyricsForCurrent()}
+        offsetSeconds={lyricOffset}
+        onAdjustOffset={adjustLyricOffset}
+        onResetOffset={resetLyricOffset}
       />
 
       {shortcutsOpen && (

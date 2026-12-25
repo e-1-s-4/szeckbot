@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveEffectiveSpeed, type FilterProfilePayload } from "./bot-api.ts";
+import {
+  findActiveLyricIndex,
+  resolveEffectiveSpeed,
+  type FilterProfilePayload,
+} from "./bot-api.ts";
 
 function makeProfile(overrides: Partial<FilterProfilePayload> = {}): FilterProfilePayload {
   return {
@@ -85,4 +89,35 @@ test("resolveEffectiveSpeed clamps non-finite and out-of-range values", () => {
     resolveEffectiveSpeed({ effectiveSpeed: 0.1, filterProfile: makeProfile() }),
     0.5,
   );
+});
+
+test("findActiveLyricIndex handles empty arrays, lead time, and boundaries", () => {
+  assert.equal(findActiveLyricIndex([], 10), -1);
+  assert.equal(findActiveLyricIndex(null, 10), -1);
+  assert.equal(findActiveLyricIndex([{ time: 5, text: "A" }], Number.NaN), -1);
+
+  const lines = [
+    { time: 4.0, text: "First" },
+    { time: 10.0, text: "Second" },
+    { time: 18.0, text: "Third" },
+  ];
+  assert.equal(findActiveLyricIndex(lines, 1.0), -1);
+  // Lead window (+0.35s) activates 4.0 line at 3.7s
+  assert.equal(findActiveLyricIndex(lines, 3.7), 0);
+  assert.equal(findActiveLyricIndex(lines, 9.5), 0);
+  assert.equal(findActiveLyricIndex(lines, 10.0), 1);
+  assert.equal(findActiveLyricIndex(lines, 99.0), 2);
+});
+
+test("findActiveLyricIndex applies positive and negative timing offsets", () => {
+  const lines = [
+    { time: 5.0, text: "One" },
+    { time: 10.0, text: "Two" },
+  ];
+  // Positive offset brings the next line in earlier
+  assert.equal(findActiveLyricIndex(lines, 8.8, 1.0), 1);
+  // Negative offset delays the transition
+  assert.equal(findActiveLyricIndex(lines, 10.2, -1.0), 0);
+  // Non-finite offset degrades cleanly to 0
+  assert.equal(findActiveLyricIndex(lines, 10.0, Number.NaN), 1);
 });

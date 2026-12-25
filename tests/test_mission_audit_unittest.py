@@ -53,6 +53,17 @@ def _ensure_minimal_stubs() -> None:
         web_mod.Response = object
         web_mod.WebSocketResponse = object
         web_mod.Application = object
+        class _HTTPException(Exception):
+            def __init__(self, *, text: str = "", content_type: str = "", **_kw: object) -> None:
+                super().__init__(text)
+                self.text = text
+                self.content_type = content_type
+
+        web_mod.HTTPException = _HTTPException
+        web_mod.HTTPBadRequest = type("HTTPBadRequest", (_HTTPException,), {})
+        web_mod.HTTPUnauthorized = type("HTTPUnauthorized", (_HTTPException,), {})
+        web_mod.HTTPForbidden = type("HTTPForbidden", (_HTTPException,), {})
+        web_mod.HTTPNotFound = type("HTTPNotFound", (_HTTPException,), {})
         web_mod.middleware = lambda fn: fn
         aiohttp_mod.abc = abc_mod
         aiohttp_mod.typedefs = typedefs_mod

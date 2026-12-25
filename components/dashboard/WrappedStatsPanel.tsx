@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { BarChart3, Clock, Disc3, Flame, Headphones, RefreshCw, Trophy, Users } from "lucide-react";
+import { BarChart3, Check, Clock, Copy, Disc3, Flame, Headphones, RefreshCw, Trophy, Users } from "lucide-react";
 import {
   ApiClientOptions,
   AuthMePayload,
@@ -194,6 +194,7 @@ export function WrappedStatsPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [copiedRecap, setCopiedRecap] = useState(false);
 
   useEffect(() => {
     if (!auth?.authenticated || !selectedGuildId) {
@@ -323,15 +324,52 @@ export function WrappedStatsPanel({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={loading}
-          onClick={() => setRefreshTick((n) => n + 1)}
-          className="inline-flex h-9 items-center gap-1.5 self-start lg:self-end rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50 cursor-pointer"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-end">
+          {stats && (
+            <button
+              type="button"
+              onClick={() => {
+                const guildName = guilds.find((g) => g.id === selectedGuildId)?.name ?? "Server";
+                const topTrack = stats.guild.topTracks[0]?.label ?? "—";
+                const topArtist = stats.guild.topArtists[0]?.label ?? "—";
+                const myTopTrack = stats.personal.topTracks[0]?.label ?? "—";
+                const lines = [
+                  `${guildName} Wrapped (${periodLabel})`,
+                  `Server: ${stats.guild.totalPlays.toLocaleString()} plays · ${formatListeningTime(stats.guild.totalDurationSeconds)}`,
+                  `Top track: ${topTrack}`,
+                  `Top artist: ${topArtist}`,
+                  `My plays: ${stats.personal.totalPlays.toLocaleString()} (${formatListeningTime(stats.personal.totalDurationSeconds)}) · Favorite: ${myTopTrack}`,
+                ];
+                navigator.clipboard?.writeText(lines.join("\n")).then(() => {
+                  setCopiedRecap(true);
+                  window.setTimeout(() => setCopiedRecap(false), 2000);
+                }).catch(() => undefined);
+              }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+            >
+              {copiedRecap ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy recap
+                </>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => setRefreshTick((n) => n + 1)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {error && (
