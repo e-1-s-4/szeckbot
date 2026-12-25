@@ -60,7 +60,6 @@ async function proxyRequest(
     "content-type",
     "accept",
     "range",
-    "x-forwarded-for",
   ]) {
     const val = req.headers.get(key);
     if (val) {

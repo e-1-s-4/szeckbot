@@ -775,7 +775,7 @@ class YtDlpProvider:
 
         if (
             not self._youtube_disabled
-            and norm_mode in {"balanced", "discovery"}
+            and norm_mode in {"balanced", "discovery", "chill"}
             and track.provider == "youtube"
             and track.track_id
             and len(track.track_id) == 11
@@ -788,10 +788,13 @@ class YtDlpProvider:
             except Exception as exc:
                 logger.debug("YouTube Mix autoplay fallback triggered: %s", exc)
 
-        if len(candidates) < limit or norm_mode == "artist":
+        if len(candidates) < limit or norm_mode in {"artist", "chill"}:
             artist_clean = normalize_artist_name(track.artist)
             if norm_mode == "artist" and artist_clean != "Unknown":
                 search_query = f"{artist_clean} top songs"
+            elif norm_mode == "chill":
+                seed = artist_clean if artist_clean != "Unknown" else track.title
+                search_query = f"{seed} chill acoustic lofi"
             else:
                 query_parts = [p for p in (artist_clean, track.title) if p and p != "Unknown"]
                 search_query = " ".join(query_parts) or track.title

@@ -60,6 +60,7 @@ from szeckbot.web.auth import (
     authorize_guild_member_async,
     build_discord_authorize_url,
     exchange_discord_oauth_code,
+    is_origin_allowed,
     resolve_guild_member,
     resolve_member_role,
 )
@@ -237,13 +238,25 @@ class ApiRouter:
             self.bot.config.public_url.rstrip("/"),
             *(o.rstrip("/") for o in self.bot.config.cors_origins if o.strip()),
         }
-        if clean in allowed:
-            return True
-        return bool(
-            self.bot.config.discord_client_id
-            and clean.startswith("https://")
-            and clean.endswith(".discordsays.com")
+        return is_origin_allowed(
+            clean, allowed, has_client_id=bool(self.bot.config.discord_client_id)
         )
+
+    def _default_search_source_for_guild(self, settings: Any) -> str:
+        preferred = str(getattr(self.bot.config, "default_search_source", "youtube") or "youtube")
+        if getattr(self.bot.config, "disable_youtube", False) and preferred == "youtube":
+            preferred = "soundcloud"
+        registry = getattr(self.bot, "provider_registry", None)
+        if registry is None:
+            return preferred if preferred in {"youtube", "soundcloud", "bandcamp", "radio"} else "youtube"
+        enabled_csv = str(getattr(settings, "enabled_sources", "") or "")
+        disabled_csv = str(getattr(settings, "disabled_sources", "") or "")
+        for cand in (preferred, "soundcloud", "youtube", "bandcamp", "radio"):
+            if registry.is_source_allowed(
+                cand, enabled_sources_csv=enabled_csv, disabled_sources_csv=disabled_csv
+            ):
+                return cand
+        return preferred
 
     def register(self, app: web.Application) -> None:
         app.router.add_get("/api/health", self.health)
@@ -669,6 +682,12 @@ class ApiRouter:
         token, is_bearer = _extract_token(request)
         sess = self.sessions.get_session_from_token(token)
         if sess is not None and not is_bearer:
+            origin = request.headers.get("Origin", "")
+            if origin and not self._allowed_origin(origin):
+                raise web.HTTPForbidden(
+                    text=json.dumps({"error": "Origin not allowed."}),
+                    content_type="application/json",
+                )
             csrf = request.headers.get("X-CSRF-Token", "").strip()
             if not csrf or not hmac.compare_digest(csrf, sess.csrf_token):
                 raise web.HTTPForbidden(
@@ -1086,9 +1105,10 @@ class ApiRouter:
                 )
             return web.json_response({"results": [serialize_track(resolved)]})
 
-        source = request.query.get("source", "youtube").strip().lower()
+        default_source = self._default_search_source_for_guild(settings)
+        source = request.query.get("source", default_source).strip().lower()
         if source not in {"youtube", "soundcloud", "bandcamp", "radio"}:
-            source = "youtube"
+            source = default_source
         try:
             results = await self.bot.media_resolver.search_tracks(
                 query,
@@ -1545,7 +1565,16 @@ class ApiRouter:
         undo = bool(body.get("undo", False))
         if undo:
             removed = await skip_repo.remove_dislike(guild_id=gid, track_key=meta.webpage_url)
-            return web.json_response({"ok": True, "disliked": False, "removed": removed})
+            return web.json_response(
+                {
+                    "ok": True,
+                    "disliked": False,
+                    "removed": removed,
+                    "state": await serialize_player_state(
+                        self.bot, gid, bot_index=bidx, member=member
+                    ),
+                }
+            )
         added = await skip_repo.record_dislike(
             guild_id=gid, track_key=meta.webpage_url, artist=meta.artist or ""
         )
@@ -2461,7 +2490,7 @@ class ApiRouter:
         body = await _json_body(request)
         try:
             settings = await self.bot.settings_repo.get_settings(gid)
-            _, member, _, _ = await authorize_guild_member_async(
+            guild, member, _, _ = await authorize_guild_member_async(
                 self.bot, sess, gid, settings=settings
             )
         except PermissionError as exc:
@@ -2506,6 +2535,7 @@ class ApiRouter:
             "balanced",
             "discovery",
             "artist",
+            "chill",
         }:
             updates["autoplay_mode"] = str(body["autoplayMode"])
         if "crossfadeSeconds" in body:
@@ -2523,9 +2553,17 @@ class ApiRouter:
         if "djOnlyQueue" in body:
             updates["dj_only_queue"] = bool(body["djOnlyQueue"])
         if "enabledSources" in body:
-            updates["enabled_sources"] = str(body["enabledSources"])[:250]
+            tokens = [
+                re.sub(r"[^a-z0-9_-]", "", part.strip().lower())
+                for part in str(body["enabledSources"] or "").split(",")
+            ]
+            updates["enabled_sources"] = ",".join(dict.fromkeys(t for t in tokens if t))[:250]
         if "disabledSources" in body:
-            updates["disabled_sources"] = str(body["disabledSources"])[:250]
+            tokens_d = [
+                re.sub(r"[^a-z0-9_-]", "", part.strip().lower())
+                for part in str(body["disabledSources"] or "").split(",")
+            ]
+            updates["disabled_sources"] = ",".join(dict.fromkeys(t for t in tokens_d if t))[:250]
         if "allowedTextChannelIds" in body:
             parsed_chans = parse_allowed_channel_ids(str(body["allowedTextChannelIds"] or ""))
             updates["allowed_text_channel_ids"] = ",".join(str(cid) for cid in sorted(parsed_chans))
@@ -2534,7 +2572,19 @@ class ApiRouter:
             updates["blocked_words_json"] = json.dumps(clean_words)
         if "auditChannelId" in body:
             raw_audit = str(body["auditChannelId"] or "").strip()
-            updates["audit_channel_id"] = int(raw_audit) if raw_audit.isdigit() else None
+            if not raw_audit:
+                updates["audit_channel_id"] = None
+            elif not raw_audit.isdigit():
+                return web.json_response(
+                    {"error": "auditChannelId must be a valid numeric channel ID."}, status=400
+                )
+            else:
+                audit_cid = int(raw_audit)
+                if guild.get_channel(audit_cid) is None:
+                    return web.json_response(
+                        {"error": "Audit channel does not exist in this server."}, status=400
+                    )
+                updates["audit_channel_id"] = audit_cid
         if "soundboardEnabled" in body:
             updates["soundboard_enabled"] = bool(body["soundboardEnabled"])
         if "locale" in body and str(body["locale"]) in {"en", "es", "pt-BR", "fr", "de"}:
@@ -2785,7 +2835,7 @@ class ApiRouter:
                 hits = await self.bot.media_resolver.search_tracks(
                     q,
                     limit=3,
-                    source="youtube",
+                    source=self._default_search_source_for_guild(settings),
                     guild_id=gid,
                     enabled_sources_csv=settings.enabled_sources,
                     disabled_sources_csv=settings.disabled_sources,

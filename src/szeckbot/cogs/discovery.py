@@ -432,6 +432,23 @@ class DiscoveryCog(commands.Cog):
         user_queued = player.queue.count_for_requester(interaction.user.id)
         chosen: list[QueuedTrack] = []
         seen_urls: set[str] = set()
+        preferred_source = str(
+            getattr(self.bot.config, "default_search_source", "youtube") or "youtube"
+        ).lower()
+        if getattr(self.bot.config, "disable_youtube", False) and preferred_source == "youtube":
+            preferred_source = "soundcloud"
+        registry = getattr(self.bot, "provider_registry", None)
+        dj_source = preferred_source
+        if registry is not None:
+            for cand in (preferred_source, "soundcloud", "youtube", "bandcamp", "radio"):
+                if registry.is_source_allowed(
+                    cand,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
+                ):
+                    dj_source = cand
+                    break
+
         for q in plan.search_queries:
             if not is_dj and len(player.queue) + len(chosen) >= settings.max_queue_size:
                 break
@@ -445,7 +462,7 @@ class DiscoveryCog(commands.Cog):
                 hits = await self.bot.media_resolver.search_tracks(
                     q,
                     limit=3,
-                    source="youtube",
+                    source=dj_source,
                     guild_id=interaction.guild.id,
                     enabled_sources_csv=settings.enabled_sources,
                     disabled_sources_csv=settings.disabled_sources,

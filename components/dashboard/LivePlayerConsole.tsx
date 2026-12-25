@@ -2252,7 +2252,11 @@ export function LivePlayerConsole({
                             onChange={(e) =>
                               setGuildSettings({
                                 ...guildSettings,
-                                autoplayMode: e.target.value as "balanced" | "discovery" | "artist",
+                                autoplayMode: e.target.value as
+                                  | "balanced"
+                                  | "discovery"
+                                  | "artist"
+                                  | "chill",
                               })
                             }
                             className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2 text-slate-100"
@@ -2260,6 +2264,7 @@ export function LivePlayerConsole({
                             <option value="balanced">Balanced</option>
                             <option value="discovery">Discovery</option>
                             <option value="artist">Artist Focus</option>
+                            <option value="chill">Chill</option>
                           </select>
                         </label>
                         <label className="space-y-1">

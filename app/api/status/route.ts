@@ -120,12 +120,19 @@ conn.close()
 
 function isLoopbackHost(req: NextRequest): boolean {
   const host = (req.headers.get("host") || "").split(":")[0].trim().toLowerCase();
-  const forwarded = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim();
   const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
   if (!localHosts.has(host)) {
     return false;
   }
-  return !forwarded || localHosts.has(forwarded);
+  const forwardedRaw = req.headers.get("x-forwarded-for") || "";
+  if (!forwardedRaw.trim()) {
+    return true;
+  }
+  const hops = forwardedRaw
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return hops.every((hop) => localHosts.has(hop));
 }
 
 async function isAuthenticatedSession(req: NextRequest): Promise<boolean> {

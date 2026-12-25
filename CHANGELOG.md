@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.5.1] - 2026-12-25
+
+### Security, Audio, Queue & Parity Hardening
+- **Security**: Replaced naive `.discordsays.com` suffix checks with strict `urlsplit`-based `is_origin_allowed()` (`src/szeckbot/web/auth.py`, `server.py`, `routes.py`), added WebSocket Origin (CSWSH) checks and live session expiry enforcement (`src/szeckbot/web/ws.py`), enforced origin checks on cookie-authenticated `auth_logout`, validated Discord CDN avatar/icon hashes, hardened `settings_patch` (`auditChannelId` guild channel check, sanitized `enabledSources`/`disabledSources`), expanded `redact_secrets()` and `TokenRedactingFilter` to cover `Basic`/raw `Authorization` headers, URL query secrets, and formatted tracebacks, dropped spoofable `x-forwarded-for` forwarding in `app/api/bot/[...path]/route.ts`, and required every hop to be loopback in `app/api/status/route.ts`.
+- **Audio & Queue**: Closed `CrossfadeAudioSource.terminate_process()` concurrent-read race by setting `_cleaned = True` first, added undo snapshots to `GuildQueue.remove()`, `remove_range()`, `move()`, and `swap()`, prevented repeat-artist collisions across the `smart_shuffle()` fresh/recent seam, added combined-boost `alimiter` protection in both `src/szeckbot/audio/filters.py` and `lib/filter-engine.ts`, and clamped `LavalinkManager.play_track()` volume to `0..200`.
+- **Parity & Discovery**: Added `"chill"` autoplay mode parity across `routes.py`, `cogs/settings.py`, `providers/ytdlp_provider.py`, `lib/bot-api.ts`, and `LivePlayerConsole.tsx`; honored configured `default_search_source` / `disable_youtube` / guild source policies in `resolver.py`, `routes.py`, and `cogs/discovery.py`; added word-boundary keyword matching and `party`/`rock`/`hip-hop`/`classical`/`chill` presets to `providers/smart_dj.py`; made `player_dislike(undo=True)` return `state` consistently.
+- **Tests**: Added `tests/test_mission_audit_unittest.py` and a combined-boost limiter test in `lib/filter-engine.test.ts`.
+
 ## [2.5.0] - 2026-12-25
 
 ### Overhaul — Reliability Fixes, Safe DB Migrations, Onboarding & New Controls

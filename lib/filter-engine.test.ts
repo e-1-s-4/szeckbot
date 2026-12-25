@@ -211,4 +211,30 @@ test("every built-in preset maps to a defined non-all category", () => {
   }
 });
 
+test("combined stacked boosts trigger alimiter protection", () => {
+  const bassStack: FilterConfig = {
+    key: "custom",
+    label: "Bass Stack",
+    speed: 1.0,
+    pitch: 1.0,
+    bass: 3.0,
+    treble: 0,
+    loudnorm: false,
+    vocalBoost: false,
+    compressor: false,
+    stereoWidth: 1.0,
+    mono: false,
+    reverb: 0,
+    echo: false,
+    eqBands: [2.5, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  };
+  assert.match(buildPreviewFiltergraph(bassStack), /alimiter=limit=0\.95:attack=5:release=50:level=disabled/);
 
+  const vocalStack: FilterConfig = {
+    ...bassStack,
+    bass: 0,
+    vocalBoost: true,
+    eqBands: [0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0],
+  };
+  assert.match(buildPreviewFiltergraph(vocalStack), /alimiter=limit=0\.95:attack=5:release=50:level=disabled/);
+});

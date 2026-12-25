@@ -23,7 +23,7 @@ _ERA_RE = re.compile(r"\b((?:19[5-9]0|20[0-2]0)s|[5-9]0s|00s)\b", re.IGNORECASE)
 
 _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
     (
-        ("lofi", "lo-fi", "study", "homework", "coding", "focus", "rain"),
+        ("lofi", "lo-fi", "study", "homework", "coding", "focus", "rain", "chill", "relaxing", "relax"),
         "lofi",
         "Focus / Lo-Fi",
         "chill",
@@ -35,13 +35,19 @@ _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
         "high",
     ),
     (
+        ("party", "dance", "turn up", "festival", "pregame", "house party"),
+        "party",
+        "Party / Dance",
+        "high",
+    ),
+    (
         ("nightcore", "anime", "speed up", "sped up", "hyperpop"),
         "nightcore",
         "Fast / Nightcore",
         "high",
     ),
     (
-        ("vaporwave", "retrowave", "synthwave", "80s synth", "aesthetic", "nostalgia"),
+        ("vaporwave", "retrowave", "synthwave", "80s synth", "aesthetic", "nostalgia", "night drive"),
         "vaporwave",
         "Synth / Vaporwave",
         "medium",
@@ -50,6 +56,24 @@ _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
         ("slowed", "reverb", "sad", "heartbreak", "late night", "midnight", "melancholy"),
         "slowed_reverb",
         "Late-Night Slowed",
+        "low",
+    ),
+    (
+        ("hip-hop", "hip hop", "rap", "trap", "boom bap", "drill"),
+        "bassboost",
+        "Hip-Hop & Rap",
+        "high",
+    ),
+    (
+        ("rock", "metal", "punk", "grunge", "alt rock", "guitar"),
+        "rock",
+        "Rock / Guitar",
+        "high",
+    ),
+    (
+        ("classical", "symphony", "baroque", "strings", "cello", "violin", "opera"),
+        "classical",
+        "Classical",
         "low",
     ),
     (
@@ -77,6 +101,11 @@ _MOOD_PRESETS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
         "medium",
     ),
 )
+
+
+def _keyword_matches(text: str, keyword: str) -> bool:
+    escaped = re.escape(keyword)
+    return re.search(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])", text) is not None
 
 _FILLER_WORDS = frozenset(
     {
@@ -175,7 +204,7 @@ def plan_smart_dj_deterministic(
     mood_label = "Custom Mix"
     energy_level = "medium"
     for keywords, preset_key, label, energy in _MOOD_PRESETS:
-        if any(kw in lowered for kw in keywords):
+        if any(_keyword_matches(lowered, kw) for kw in keywords):
             suggested_filter = preset_key
             mood_label = label
             energy_level = energy

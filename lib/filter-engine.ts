@@ -629,6 +629,7 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
     filters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
   } else if (!cfg.compressor) {
     const maxEq = cfg.eqBands.reduce((acc, v) => Math.max(acc, clamp(v, -12.0, 12.0, 0.0)), 0);
+    const vocalGain = cfg.vocalBoost ? 4.5 : 0;
     const hasHeavyBoost =
       cfg.key === "bassboost" ||
       cfg.key === "bassboost_high" ||
@@ -636,7 +637,10 @@ export function buildPreviewFiltergraph(cfg: FilterConfig): string {
       cfg.key === "treble" ||
       bass >= 5.0 ||
       treble >= 5.0 ||
-      maxEq >= 5.0;
+      maxEq >= 5.0 ||
+      Math.max(bass, 0) + maxEq >= 5.0 ||
+      Math.max(treble, 0) + maxEq >= 5.0 ||
+      vocalGain + maxEq >= 5.0;
     if (hasHeavyBoost) {
       filters.push("alimiter=limit=0.95:attack=5:release=50:level=disabled");
     }

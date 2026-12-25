@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from aiohttp import web
 from aiohttp.typedefs import Handler
 
-from szeckbot.web.auth import SessionManager
+from szeckbot.web.auth import SessionManager, is_origin_allowed
 from szeckbot.web.routes import ApiRouter
 from szeckbot.web.ws import WebSocketHub
 
@@ -30,14 +30,7 @@ def _allowed_origins_set(bot: Szeckbot) -> set[str]:
 
 
 def _origin_is_allowed(origin: str, allowed: set[str], *, has_client_id: bool) -> bool:
-    if not origin:
-        return False
-    clean = origin.rstrip("/")
-    if clean in allowed:
-        return True
-    return bool(
-        has_client_id and clean.startswith("https://") and clean.endswith(".discordsays.com")
-    )
+    return is_origin_allowed(origin, allowed, has_client_id=has_client_id)
 
 
 def create_web_app(

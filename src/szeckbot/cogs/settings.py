@@ -304,6 +304,7 @@ class SettingsCog(
             app_commands.Choice(name="Balanced (Mix of similar & artist)", value="balanced"),
             app_commands.Choice(name="Artist Radio (Stay close to artist)", value="artist"),
             app_commands.Choice(name="Discovery (Prioritize fresh tracks)", value="discovery"),
+            app_commands.Choice(name="Chill (Acoustic & Lo-Fi)", value="chill"),
         ]
     )
     async def autoplay_mode_cmd(

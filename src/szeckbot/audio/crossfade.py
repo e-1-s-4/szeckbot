@@ -205,6 +205,7 @@ class CrossfadeAudioSource(discord.AudioSource):
         return _mix_s16le_frames(out_frame, in_frame, out_gain, in_gain)
 
     def terminate_process(self) -> None:
+        self._cleaned = True
         out = self._outgoing
         self._outgoing = None
         for deck in (out, self._incoming):

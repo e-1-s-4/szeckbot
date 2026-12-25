@@ -334,7 +334,7 @@ export interface GuildSettingsPayload {
   inactivityTimeout: number;
   voteSkipRatio: number;
   autoplayDefault: boolean;
-  autoplayMode: "balanced" | "discovery" | "artist";
+  autoplayMode: "balanced" | "discovery" | "artist" | "chill";
   crossfadeSeconds: number;
   fairQueue: boolean;
   stay24_7: boolean;

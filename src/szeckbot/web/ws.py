@@ -24,6 +24,7 @@ from szeckbot.web.auth import (
     SessionManager,
     WebSession,
     authorize_guild_member_async,
+    is_origin_allowed,
     resolve_member_role,
 )
 
@@ -310,7 +311,35 @@ class WebSocketHub:
         bucket = self._guild_buckets.get((guild_id, bot_index))
         return bool(bucket and any(not s.ws.closed for s in bucket))
 
+    def _origin_allowed(self, request: web.Request) -> bool:
+        origin = request.headers.get("Origin", "").strip()
+        if not origin:
+            return True
+        config = getattr(self.bot, "config", None)
+        allowed = {
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        }
+        if config is not None:
+            public_url = str(getattr(config, "public_url", "") or "").rstrip("/")
+            if public_url:
+                allowed.add(public_url)
+            for item in getattr(config, "cors_origins", ()) or ():
+                if item and str(item).strip():
+                    allowed.add(str(item).strip().rstrip("/"))
+        has_client_id = bool(getattr(config, "discord_client_id", "")) if config else False
+        return is_origin_allowed(origin, allowed, has_client_id=has_client_id)
+
+    def _session_still_valid(self, session: WebSession) -> bool:
+        check_fn = getattr(self.sessions, "is_session_active", None)
+        if callable(check_fn):
+            return bool(check_fn(session))
+        return session.expires_at >= time.time()
+
     async def handle_ws(self, request: web.Request) -> web.StreamResponse:
+        if not self._origin_allowed(request):
+            return web.json_response({"error": "Origin not allowed."}, status=403)
+
         ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=65536)
         await ws.prepare(request)
 
@@ -344,6 +373,10 @@ class WebSocketHub:
                 await self._try_subscribe(sub, int(raw_gid), bidx)
 
             async for msg in ws:
+                if not self._session_still_valid(sub.session):
+                    await ws.send_json({"type": "error", "error": "session_expired"})
+                    await ws.close(code=4401, message=b"Session expired")
+                    break
                 if msg.type != aiohttp.WSMsgType.TEXT:
                     continue
                 try:
@@ -442,6 +475,15 @@ class WebSocketHub:
     ) -> None:
         if sub.guild_id is None or sub.ws.closed:
             return
+        if not self._session_still_valid(sub.session):
+            old_key = (sub.guild_id, sub.bot_index) if sub.guild_id is not None else None
+            async with self._lock:
+                sub.guild_id = None
+                self._move_sub_bucket(sub, old_key, None)
+            with contextlib.suppress(Exception):
+                await sub.ws.send_json({"type": "error", "error": "session_expired"})
+                await sub.ws.close(code=4401, message=b"Session expired")
+            return
         try:
             if base_snapshot is not None:
                 base_state, player, settings = base_snapshot
@@ -492,6 +534,15 @@ class WebSocketHub:
 
     async def _send_event_to_sub(self, sub: _Subscriber, event: dict[str, Any]) -> None:
         if sub.ws.closed:
+            return
+        if not self._session_still_valid(sub.session):
+            old_key = (sub.guild_id, sub.bot_index) if sub.guild_id is not None else None
+            async with self._lock:
+                sub.guild_id = None
+                self._move_sub_bucket(sub, old_key, None)
+            with contextlib.suppress(Exception):
+                await sub.ws.send_json({"type": "error", "error": "session_expired"})
+                await sub.ws.close(code=4401, message=b"Session expired")
             return
         with contextlib.suppress(Exception):
             await asyncio.wait_for(sub.ws.send_json(event), timeout=_WS_SEND_TIMEOUT_SECONDS)

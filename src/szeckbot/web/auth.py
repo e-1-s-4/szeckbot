@@ -5,12 +5,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from weakref import WeakKeyDictionary
 
 import aiohttp
@@ -29,6 +30,38 @@ OAUTH_STATE_COOKIE_NAME = "szeckbot_oauth_state"
 MAX_ACTIVE_SESSIONS = 2500
 MAX_OAUTH_STATES = 2000
 SESSION_TTL_SECONDS = 86_400 * 3
+_DISCORD_HASH_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+
+
+def is_origin_allowed(
+    origin: str,
+    allowed_origins: set[str],
+    *,
+    has_client_id: bool = False,
+) -> bool:
+    """Strictly validate an HTTP/WebSocket Origin against an allowlist and *.discordsays.com."""
+    clean = (origin or "").strip().rstrip("/")
+    if not clean:
+        return False
+    normalized_allowed = {o.strip().rstrip("/").lower() for o in allowed_origins if o and o.strip()}
+    if clean.lower() in normalized_allowed:
+        return True
+    if not has_client_id:
+        return False
+    parsed = urlsplit(clean)
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host.endswith(".discordsays.com") or host == ".discordsays.com":
+        return False
+    # Reject malformed hosts or default-unexpected ports while allowing 443.
+    if parsed.port is not None and parsed.port != 443:
+        return False
+    return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host))
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +209,17 @@ class SessionManager:
             return None
         return sess
 
+    def is_session_active(self, session: WebSession | None) -> bool:
+        if session is None:
+            return False
+        current = self._sessions.get(session.sid)
+        if current is None or current is not session:
+            return False
+        if current.expires_at < time.time():
+            self._sessions.pop(session.sid, None)
+            return False
+        return True
+
     def revoke_token(self, token: str | None) -> None:
         if not token:
             return
@@ -293,10 +337,11 @@ async def exchange_discord_oauth_code(
     except (TypeError, ValueError) as exc:
         raise PermissionError("Discord user identity response contained an invalid ID.") from exc
     username = str(user_data.get("global_name") or user_data.get("username") or user_id)
-    avatar_hash = user_data.get("avatar")
+    raw_avatar_hash = user_data.get("avatar")
+    avatar_hash = str(raw_avatar_hash).strip() if raw_avatar_hash else ""
     avatar_url = (
         f"https://cdn.discordapp.com/avatars/{user_id}/{avatar_hash}.png?size=128"
-        if avatar_hash
+        if avatar_hash and _DISCORD_HASH_RE.fullmatch(avatar_hash)
         else None
     )
 
@@ -308,7 +353,8 @@ async def exchange_discord_oauth_code(
             gid = int(item["id"])
         except (TypeError, ValueError):
             continue
-        icon = item.get("icon")
+        raw_icon = item.get("icon")
+        icon = str(raw_icon).strip() if raw_icon else ""
         try:
             perms = int(item.get("permissions") or 0)
         except (TypeError, ValueError):
@@ -318,7 +364,9 @@ async def exchange_discord_oauth_code(
                 guild_id=gid,
                 name=str(item.get("name") or f"Server {gid}"),
                 icon=(
-                    f"https://cdn.discordapp.com/icons/{gid}/{icon}.png?size=128" if icon else None
+                    f"https://cdn.discordapp.com/icons/{gid}/{icon}.png?size=128"
+                    if icon and _DISCORD_HASH_RE.fullmatch(icon)
+                    else None
                 ),
                 permissions=perms,
                 owner=bool(item.get("owner")),

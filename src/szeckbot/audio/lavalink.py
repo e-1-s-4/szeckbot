@@ -1286,7 +1286,7 @@ class LavalinkManager:
         st.identifier = identifier
         st.position_ms = max(0, round(start_seconds * 1000.0))
         st.updated_at = time.monotonic()
-        st.volume = max(0, min(1000, int(volume)))
+        st.volume = max(0, min(200, int(volume)))
         st.paused = paused
         if filters is not None:
             st.filters = dict(filters)

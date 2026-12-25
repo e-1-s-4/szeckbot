@@ -134,6 +134,7 @@ class GuildQueue:
     def remove(self, index: int) -> QueuedTrack:
         if not (1 <= index <= len(self._items)):
             raise IndexError(f"Queue position {index} is out of range (1..{len(self._items)}).")
+        self._push_undo(f"remove #{index}")
         return self._items.pop(index - 1)
 
     def remove_range(self, start: int, end: int) -> list[QueuedTrack]:
@@ -141,6 +142,7 @@ class GuildQueue:
             raise ValueError("Start index must be less than or equal to end index.")
         if not (1 <= start <= len(self._items)) or not (1 <= end <= len(self._items)):
             raise IndexError(f"Range {start}-{end} is out of bounds (1..{len(self._items)}).")
+        self._push_undo(f"remove #{start}-{end}")
         removed = self._items[start - 1 : end]
         del self._items[start - 1 : end]
         return removed
@@ -174,6 +176,8 @@ class GuildQueue:
     def move(self, from_index: int, to_index: int) -> QueuedTrack:
         if not (1 <= from_index <= len(self._items)) or not (1 <= to_index <= len(self._items)):
             raise IndexError("Move index is out of range.")
+        if from_index != to_index:
+            self._push_undo(f"move #{from_index}→#{to_index}")
         track = self._items.pop(from_index - 1)
         self._items.insert(to_index - 1, track)
         return track
@@ -181,6 +185,8 @@ class GuildQueue:
     def swap(self, index_a: int, index_b: int) -> tuple[QueuedTrack, QueuedTrack]:
         if not (1 <= index_a <= len(self._items)) or not (1 <= index_b <= len(self._items)):
             raise IndexError("Swap index is out of range.")
+        if index_a != index_b:
+            self._push_undo(f"swap #{index_a}↔#{index_b}")
         i, j = index_a - 1, index_b - 1
         self._items[i], self._items[j] = self._items[j], self._items[i]
         return self._items[i], self._items[j]
@@ -232,7 +238,9 @@ class GuildQueue:
         fresh = [t for t in pool if t.metadata.webpage_url not in recent]
         repeats = [t for t in pool if t.metadata.webpage_url in recent]
 
-        def _spread_artists(items: list[QueuedTrack]) -> list[QueuedTrack]:
+        def _spread_artists(
+            items: list[QueuedTrack], *, prev_artist: str = ""
+        ) -> list[QueuedTrack]:
             from collections import Counter
 
             remaining = list(items)
@@ -241,7 +249,11 @@ class GuildQueue:
             )
             ordered: list[QueuedTrack] = []
             while remaining:
-                last_artist = _normalized_artist_key(ordered[-1].metadata.artist) if ordered else ""
+                last_artist = (
+                    _normalized_artist_key(ordered[-1].metadata.artist)
+                    if ordered
+                    else prev_artist
+                )
                 best_idx = 0
                 best_weight = -1
                 for idx, cand in enumerate(remaining):
@@ -260,7 +272,10 @@ class GuildQueue:
                 ordered.append(picked)
             return ordered
 
-        self._items = _spread_artists(fresh) + _spread_artists(repeats)
+        ordered_fresh = _spread_artists(fresh)
+        seam_artist = _normalized_artist_key(ordered_fresh[-1].metadata.artist) if ordered_fresh else ""
+        ordered_repeats = _spread_artists(repeats, prev_artist=seam_artist)
+        self._items = ordered_fresh + ordered_repeats
 
     def clear(self) -> int:
         count = len(self._items)
