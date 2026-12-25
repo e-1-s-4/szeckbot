@@ -1,5 +1,10 @@
 import { ActivityApp } from "@/components/activity/ActivityApp";
+import { MotionProvider } from "@/components/motion-provider";
 
 export default function DiscordActivityPage() {
-  return <ActivityApp />;
+  return (
+    <MotionProvider>
+      <ActivityApp />
+    </MotionProvider>
+  );
 }
