@@ -90,12 +90,7 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm ci
 
       - name: Type check Next.js app
         run: npx tsc --noEmit
@@ -112,12 +107,7 @@ jobs:
         run: npm run build
 
       - name: Security audit (runtime dependencies)
-        run: |
-          if [ -f package-lock.json ]; then
-            npm audit --omit=dev --audit-level=high
-          else
-            echo "Skipping npm audit (no package-lock.json committed)"
-          fi
+        run: npm audit --omit=dev --audit-level=high
 
   docker:
     runs-on: ubuntu-latest

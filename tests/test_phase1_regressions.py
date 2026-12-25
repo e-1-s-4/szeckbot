@@ -225,3 +225,26 @@ async def test_request_channel_refuses_without_message_content_intent() -> None:
     assert bot.settings_repo.update_settings.await_count == 1
     assert bot.ensure_request_channel_panel.await_count == 1
     assert len(interaction2.followup.sent) == 1
+
+
+def test_frontend_uses_npm_lockfile_clean_metadata_and_no_unused_deps() -> None:
+    import json
+
+    assert not (ROOT / "bun.lock").exists()
+    assert (ROOT / "package-lock.json").is_file()
+    pkg = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+    assert pkg["name"] == "szeckbot"
+    deps = pkg.get("dependencies", {})
+    dev_deps = pkg.get("devDependencies", {})
+    for unused in ("@google/genai", "@hookform/resolvers"):
+        assert unused not in deps
+    assert "firebase-tools" not in dev_deps
+    lock = json.loads((ROOT / "package-lock.json").read_text(encoding="utf-8"))
+    assert lock["name"] == "szeckbot"
+    assert lock["packages"][""]["name"] == "szeckbot"
+
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "bun " not in ci
+    assert "npm ci" in ci
+    assert "Skipping npm audit" not in ci
+    assert "npm audit --omit=dev --audit-level=high" in ci
