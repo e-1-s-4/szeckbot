@@ -38,12 +38,117 @@ if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
 
 
+DEFAULT_NP_CONTROLS: tuple[str, ...] = (
+    "prev",
+    "pause_resume",
+    "skip",
+    "stop",
+    "loop",
+    "shuffle",
+    "vol_down",
+    "vol_up",
+    "autoplay",
+    "seek_back",
+    "seek_fwd",
+    "queue",
+    "favorite",
+    "lyrics",
+    "filters",
+    "all_fx",
+)
+VALID_NP_CONTROLS: frozenset[str] = frozenset(DEFAULT_NP_CONTROLS)
+NP_CONTROL_ALIASES: dict[str, str] = {
+    "play": "pause_resume",
+    "pause": "pause_resume",
+    "play_pause": "pause_resume",
+    "previous": "prev",
+    "next": "skip",
+    "volume_down": "vol_down",
+    "volume_up": "vol_up",
+    "vol-": "vol_down",
+    "vol+": "vol_up",
+    "rewind": "seek_back",
+    "forward": "seek_fwd",
+    "fav": "favorite",
+    "save": "favorite",
+    "filter": "filters",
+    "effects": "all_fx",
+    "fx": "all_fx",
+}
+
+
+def parse_np_controls(raw: str) -> list[str]:
+    """Parse and validate a comma-separated Now-Playing control key list.
+
+    Returns the default ordered controls list when input is empty or invalid.
+    """
+    if not raw or not raw.strip():
+        return list(DEFAULT_NP_CONTROLS)
+    selected: list[str] = []
+    seen: set[str] = set()
+    for token in raw.split(","):
+        key = token.strip().lower().replace("-", "_").replace(" ", "_")
+        key = NP_CONTROL_ALIASES.get(key, key)
+        if key in VALID_NP_CONTROLS and key not in seen:
+            seen.add(key)
+            selected.append(key)
+    return selected if selected else list(DEFAULT_NP_CONTROLS)
+
+
 class NowPlayingView(discord.ui.View):
     """Persistent Now-Playing control panel surviving bot restarts."""
 
     def __init__(self, bot: Szeckbot) -> None:
         super().__init__(timeout=None)
         self.bot = bot
+
+    def _control_item_map(self) -> dict[str, discord.ui.Item[Any]]:
+        return {
+            "prev": self.previous_btn,
+            "pause_resume": self.pause_resume_btn,
+            "skip": self.skip_btn,
+            "stop": self.stop_btn,
+            "loop": self.loop_btn,
+            "shuffle": self.shuffle_btn,
+            "vol_down": self.vol_down_btn,
+            "vol_up": self.vol_up_btn,
+            "autoplay": self.autoplay_btn,
+            "seek_back": self.seek_back_btn,
+            "seek_fwd": self.seek_fwd_btn,
+            "queue": self.queue_btn,
+            "favorite": self.favorite_btn,
+            "lyrics": self.lyrics_btn,
+            "filters": self.filter_select,
+            "all_fx": self.all_effects_btn,
+        }
+
+    def apply_custom_controls(self, raw_controls: str) -> None:
+        """Apply server-configured button selection and ordering within Discord's 5x5 limits."""
+        if not raw_controls or not raw_controls.strip():
+            return
+        keys = parse_np_controls(raw_controls)
+        item_map = self._control_item_map()
+        buttons = [item_map[k] for k in keys if k != "filters" and k in item_map]
+        include_filters = "filters" in keys
+        self.clear_items()
+        row = 0
+        col = 0
+        for item in buttons:
+            if include_filters and row == 3:
+                row = 4
+                col = 0
+            if row > 4:
+                break
+            item.row = row
+            self.add_item(item)
+            col += 1
+            if col >= 5:
+                row += 1
+                col = 0
+        if include_filters:
+            select_item = cast(discord.ui.Select[Any], self.filter_select)
+            select_item.row = 3
+            self.add_item(select_item)
 
     def sync_for_player(
         self,
@@ -53,7 +158,6 @@ class NowPlayingView(discord.ui.View):
         is_favorited: bool = False,
     ) -> NowPlayingView:
         """Synchronize button labels, styles, and disabled states with live player state."""
-        del settings
         has_track = player.current is not None
         is_live = bool(player.current and player.current.metadata.is_live)
 
@@ -112,6 +216,10 @@ class NowPlayingView(discord.ui.View):
             select.placeholder = f"🎛️ Filter: {player.filter_profile.label}"[:100]
         else:
             select.placeholder = "🎛️ Audio Filter Preset..."
+        if settings is not None:
+            raw_controls = str(getattr(settings, "np_controls", "") or "")
+            if raw_controls.strip():
+                self.apply_custom_controls(raw_controls)
         return self
 
     async def _guard_player(
@@ -227,11 +335,7 @@ class NowPlayingView(discord.ui.View):
             )
             return
 
-        self.sync_for_player(player, settings, is_favorited=False)
-        await interaction.response.edit_message(
-            embed=build_now_playing_embed(player, settings, is_favorited=False),
-            view=self,
-        )
+        await self._edit_panel_with_favorite(interaction, player, settings, member.id)
 
     @discord.ui.button(
         label="Skip",
@@ -726,7 +830,7 @@ class NowPlayingView(discord.ui.View):
             picker = EffectsPickerView(
                 self.bot,
                 interaction.guild.id,
-                active_key=player.filter_profile.key,
+                category="core",
                 bot_index=player.bot_index,
             )
             await interaction.response.send_message(view=picker, ephemeral=True)
@@ -813,15 +917,26 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
             return
 
         async with player.lock:
-            try:
-                jumped = player.queue.jump(pos)
-            except IndexError as exc:
+            q_len = len(player.queue)
+            if pos < 1 or pos > q_len:
                 await interaction.response.send_message(
-                    embed=error_embed("Out of Range", str(exc)), ephemeral=True
+                    embed=error_embed(
+                        "Out of Range",
+                        f"Queue position #{pos} is out of range (1-{q_len})."
+                        if q_len
+                        else "The queue is currently empty.",
+                    ),
+                    ephemeral=True,
                 )
                 return
         await interaction.response.defer(ephemeral=True)
-        await player.play_immediately(jumped)
+        try:
+            jumped = await player.jump(pos)
+        except IndexError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Out of Range", str(exc)), ephemeral=True
+            )
+            return
         await self._queue_view.bot.refresh_now_playing_panel(
             self._queue_view.guild_id, bot_index=self._queue_view.bot_index
         )
@@ -950,7 +1065,9 @@ class QueuePaginationView(discord.ui.View):
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "DJ role required to jump or move tracks."),
+                embed=error_embed(
+                    "Permission Required", "DJ role required to jump or move tracks."
+                ),
                 ephemeral=True,
             )
             return
@@ -1401,7 +1518,7 @@ class HelpView(discord.ui.View):
         "playback": (
             "Playback Controls",
             "`/play <query|attachment>` — Play or queue from YouTube, SoundCloud, "
-            "Bandcamp, Vimeo, Mixcloud, Twitch, direct URL, audio file, or Spotify/Apple/Deezer/Tidal metadata\n"
+            "Bandcamp, Vimeo, Mixcloud, Twitch, direct URL, audio file, or Spotify/Apple/Deezer/Tidal/Amazon metadata\n"
             "`/playnext <query>` — Insert a track at the front of the queue\n"
             "`/pause` / `/resume` — Pause or resume playback\n"
             "`/skip` / `/forceskip` — Vote-skip or force-skip the active track\n"
@@ -1411,7 +1528,8 @@ class HelpView(discord.ui.View):
             "`/join` / `/grab` / `/skipto <position>` — Summon bot, save track privately, or jump to queue slot\n"
             "`/volume <0-200>` — Adjust playback volume\n"
             "`/loop <off|track|queue>` — Configure loop mode\n"
-            "`/autoplay` — Toggle skip-aware Autoplay radio\n"
+            "`/autoplay` / `/notforme` — Toggle Autoplay radio or tell Autoplay to avoid the current track\n"
+            "`/tts <text>` — Speak a short message in voice (off by default; admin enables via `/setup tts`)\n"
             "`/nowplaying` / `/session` — Active Now-Playing panel & live session summary\n"
             "`/stop` / `/leave` — Stop playback or disconnect from voice\n"
             "`Message → Apps → Add to Queue` — Right-click context menu for links or song names",
@@ -1465,10 +1583,11 @@ class HelpView(discord.ui.View):
             "Fine-tune automation, loudness normalization & track limits\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
+            "`/setup idlefallback|controls|tts` — Idle fallback, custom Now-Playing buttons & optional TTS toggle\n"
             "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy optout|export|delete` / `/stats bot|server|me` — Privacy controls, playtime & server stats\n"
-            "`/ping` / `/about` / `/diagnostics` — Latency, info & operational health metrics",
+            "`/start` / `/ping` / `/about` / `/diagnostics` — Setup check, latency, info & operational health metrics",
         ),
     }
 

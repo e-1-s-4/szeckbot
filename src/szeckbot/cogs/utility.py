@@ -21,13 +21,110 @@ from discord.ext import commands
 from szeckbot import __version__
 from szeckbot.audio.ffmpeg import active_ffmpeg_count, get_ffmpeg_cap
 from szeckbot.diagnostics import run_preflight
-from szeckbot.ui.embeds import error_embed, info_embed
+from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.ui.views import HelpView
 from szeckbot.utils.formatting import format_duration
-from szeckbot.utils.permissions import is_bot_owner_async
+from szeckbot.utils.permissions import ensure_same_voice, is_bot_owner_async
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+
+
+class StartOnboardingView(discord.ui.View):
+    """One-click mood/genre radio starters shown inside the /start onboarding panel."""
+
+    def __init__(self, bot: Szeckbot) -> None:
+        super().__init__(timeout=180)
+        self.bot = bot
+
+    async def _start_station(
+        self, interaction: discord.Interaction, station_key: str, label: str
+    ) -> None:
+        vc_channel = await ensure_same_voice(interaction)
+        if (
+            vc_channel is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            from szeckbot.audio.queue import QueuedTrack
+            from szeckbot.providers.models import TrackMetadata
+
+            resolved = await self.bot.media_resolver.resolve_query(
+                f"radio:{station_key}",
+                guild_id=interaction.guild.id,
+                enabled_sources_csv=getattr(settings, "enabled_sources", "") or "",
+                disabled_sources_csv=getattr(settings, "disabled_sources", "") or "",
+            )
+            if not isinstance(resolved, TrackMetadata):
+                await interaction.followup.send(
+                    embed=error_embed("Unavailable", f"Could not load the **{label}** station."),
+                    ephemeral=True,
+                )
+                return
+            player = self.bot.players.for_interaction(interaction)
+            queued = QueuedTrack(
+                metadata=resolved,
+                requester_id=interaction.user.id,
+                requester_name=interaction.user.display_name,
+                request_channel_id=interaction.channel_id or 0,
+            )
+            started_now, positions = await player.enqueue_and_play([queued], vc_channel)
+            await self.bot.refresh_now_playing_panel(
+                interaction.guild.id, bot_index=player.bot_index
+            )
+            if started_now:
+                await interaction.followup.send(
+                    embed=success_embed(
+                        "Started Playing", f"Now tuning into **{resolved.title}**."
+                    ),
+                    ephemeral=True,
+                )
+            else:
+                pos = positions[0] if positions else len(player.queue)
+                await interaction.followup.send(
+                    embed=success_embed(
+                        "Queued Starter Station",
+                        f"Queued **{resolved.title}** at position **#{pos}**.",
+                    ),
+                    ephemeral=True,
+                )
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("Could Not Start Radio", str(exc)[:200]),
+                ephemeral=True,
+            )
+
+    @discord.ui.button(label="Lo-Fi Beats", emoji="☕", style=discord.ButtonStyle.primary)
+    async def lofi_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[StartOnboardingView]
+    ) -> None:
+        del button
+        await self._start_station(interaction, "lofi", "Lo-Fi Beats")
+
+    @discord.ui.button(label="Synthwave", emoji="🌆", style=discord.ButtonStyle.secondary)
+    async def synth_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[StartOnboardingView]
+    ) -> None:
+        del button
+        await self._start_station(interaction, "synthwave", "Synthwave")
+
+    @discord.ui.button(label="Nu-Jazz", emoji="🎷", style=discord.ButtonStyle.secondary)
+    async def jazz_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[StartOnboardingView]
+    ) -> None:
+        del button
+        await self._start_station(interaction, "jazz", "Nu-Jazz")
+
+    @discord.ui.button(label="Deep Focus", emoji="🎧", style=discord.ButtonStyle.secondary)
+    async def focus_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button[StartOnboardingView]
+    ) -> None:
+        del button
+        await self._start_station(interaction, "focus", "Deep Focus")
 
 
 def _get_peak_rss_mb() -> float | None:
@@ -76,9 +173,96 @@ def _get_peak_rss_mb() -> float | None:
     return None
 
 
+def build_onboarding_summary(
+    guild: discord.Guild,
+    settings: Any,
+    *,
+    channel: Any = None,
+    youtube_enabled: bool = True,
+) -> tuple[str, list[str]]:
+    """Build concise setup check lines for /start without mutating server state."""
+    me = getattr(guild, "me", None)
+    checks: list[str] = []
+    if me is not None and channel is not None and hasattr(channel, "permissions_for"):
+        t_perms = channel.permissions_for(me)
+        can_send = bool(getattr(t_perms, "send_messages", False))
+        can_embed = bool(getattr(t_perms, "embed_links", False))
+        checks.append(
+            f"{'OK' if (can_send and can_embed) else 'WARN'} · Text channel: "
+            f"{'Send & Embed ready' if (can_send and can_embed) else 'Missing Send Messages or Embed Links'}"
+        )
+    else:
+        checks.append("INFO · Text channel: Run inside your music channel to check permissions")
+
+    voice_ok = False
+    if me is not None:
+        v_perms = getattr(me, "guild_permissions", None)
+        voice_ok = bool(
+            v_perms and getattr(v_perms, "connect", False) and getattr(v_perms, "speak", False)
+        )
+    checks.append(
+        f"{'OK' if voice_ok else 'WARN'} · Voice: "
+        f"{'Connect & Speak granted' if voice_ok else 'Grant Connect and Speak in your voice channel'}"
+    )
+    dj_role_id = getattr(settings, "dj_role_id", None)
+    checks.append(
+        f"OK · DJ role: <@&{dj_role_id}>"
+        if dj_role_id
+        else "INFO · DJ role: Anyone can control (set with `/settings djrole`)"
+    )
+    stay_24_7 = bool(getattr(settings, "stay_24_7", False))
+    fb_type = str(getattr(settings, "idle_fallback_type", "") or "").strip()
+    fb_val = str(getattr(settings, "idle_fallback_value", "") or "").strip()
+    checks.append(
+        f"INFO · 24/7: {'On' if stay_24_7 else 'Off'} · Idle fallback: "
+        f"{f'{fb_type}: {fb_val}' if fb_type and fb_val else 'Off'}"
+    )
+    checks.append(
+        f"INFO · Sources: {'YouTube, SoundCloud, Radio, Direct + metadata links' if youtube_enabled else 'SoundCloud, Radio, Direct + metadata links (YouTube disabled by operator)'}"
+    )
+    intro = (
+        "Welcome to **Szeckbot** — every feature is free with no vote locks or paywalls.\n"
+        "Use `/play <song or link>`, customize buttons with `/setup controls`, "
+        "or click a starter station below to begin listening right away."
+    )
+    return intro, checks
+
+
 class UtilityCog(commands.Cog):
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
+
+    @app_commands.command(
+        name="start",
+        description="Quick setup check and one-click starter stations to get listening fast",
+    )
+    async def start_cmd(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                embed=error_embed("Server Only", "Run `/start` inside a Discord server."),
+                ephemeral=True,
+            )
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        yt_enabled = not bool(getattr(getattr(self.bot, "config", None), "disable_youtube", False))
+        intro, checks = build_onboarding_summary(
+            interaction.guild,
+            settings,
+            channel=interaction.channel,
+            youtube_enabled=yt_enabled,
+        )
+        embed = info_embed("Getting Started with Szeckbot", intro)
+        embed.add_field(name="Server Setup Check", value="\n".join(checks), inline=False)
+        embed.add_field(
+            name="Useful Commands",
+            value=(
+                "`/play` · `/search` · `/queue view` · `/lyrics`\n"
+                "`/notforme` · `/setup idlefallback` · `/setup controls` · `/setup tts`"
+            ),
+            inline=False,
+        )
+        view = StartOnboardingView(self.bot)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
 
     @app_commands.command(name="help", description="Browse Szeckbot commands by category")
     async def help_cmd(self, interaction: discord.Interaction) -> None:
@@ -109,11 +293,7 @@ class UtilityCog(commands.Cog):
         audio_line = f"Backend **{self.bot.config.audio_backend.upper()}**"
         if ll is not None and ll.configured:
             ll_h = ll.health()
-            best = (
-                ll.best_node()
-                if callable(getattr(ll, "best_node", None))
-                else None
-            )
+            best = ll.best_node() if callable(getattr(ll, "best_node", None)) else None
             ping_ms = getattr(best, "ping_ms", None) if best is not None else None
             ll_bit = f"{ll_h.healthy_nodes}/{ll_h.node_count} nodes"
             if ping_ms is not None:

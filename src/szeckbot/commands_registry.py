@@ -283,15 +283,33 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
     ),
     CommandRegistryEntry(
+        command="/setup idlefallback / controls / tts",
+        category="Settings & Diagnostics",
+        permission="Manage Server",
+        description="Configure idle fallback (radio or shared playlist), custom Now-Playing button selection/order, and optional TTS toggle.",
+    ),
+    CommandRegistryEntry(
+        command="/notforme [skip] [undo]",
+        category="Playback",
+        permission="Everyone",
+        description="Tell Autoplay to avoid the current track and artist (integrates with skip-signal downweighting).",
+    ),
+    CommandRegistryEntry(
+        command="/tts <text>",
+        category="Playback",
+        permission="Requester / DJ",
+        description="Speak a short message in voice (off by default; requires Manage Server `/setup tts enabled:True` and local espeak-ng/pico2wave/say).",
+    ),
+    CommandRegistryEntry(
         command="/privacy optout | export | delete",
         category="Settings & Diagnostics",
         permission="Everyone",
         description="Opt out of history tracking/leaderboards, download a JSON archive, or permanently erase personal records.",
     ),
     CommandRegistryEntry(
-        command="/stats bot|server|me / /instances / /ping / /about / /diagnostics",
+        command="/start / /stats bot|server|me / /instances / /ping / /about / /diagnostics",
         category="Settings & Diagnostics",
         permission="Everyone",
-        description="Inspect uptime, listening streaks, multi-bot orchestra status, SQLite latency, DAVE E2EE status, and operational metrics.",
+        description="Quick setup check with one-click starter stations, uptime, listening streaks, multi-bot orchestra status, SQLite latency, DAVE E2EE status, and operational metrics.",
     ),
 )

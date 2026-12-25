@@ -453,7 +453,9 @@ class QueueCog(
                 player.schedule_preresolve()
         if result is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing to Undo", "No recent queue change is available to undo."),
+                embed=error_embed(
+                    "Nothing to Undo", "No recent queue change is available to undo."
+                ),
                 ephemeral=True,
             )
             return

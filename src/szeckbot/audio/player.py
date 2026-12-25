@@ -26,12 +26,12 @@ from szeckbot.audio.lavalink import LavalinkVoiceClient
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
 from szeckbot.audio.state import ALLOWED_TRANSITIONS, PlayerState, PlayerStateError
 from szeckbot.db.models import GuildSettings
+from szeckbot.providers.models import TrackMetadata
 from szeckbot.providers.sponsorblock import extract_youtube_video_id
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
     from szeckbot.diagnostics import OperationalMetrics
-    from szeckbot.providers.models import TrackMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -1861,6 +1861,9 @@ class GuildPlayer:
             except Exception as exc:
                 logger.debug("Autoplay lookup failed for guild %s: %s", self.guild_id, exc)
 
+        if next_track is None and reason != "error":
+            next_track = await self._resolve_idle_fallback_locked(settings)
+
         if next_track is not None:
             await self._start_track_locked(next_track, settings=settings, announce_track=True)
             return
@@ -1870,6 +1873,96 @@ class GuildPlayer:
         self.vote_skips.clear()
         self._schedule_inactivity_check_locked(settings)
         await self._refresh_panel_soon(force=True)
+
+    async def _resolve_idle_fallback_locked(self, settings: GuildSettings) -> QueuedTrack | None:
+        """Load the configured server idle fallback (radio station or shared playlist)."""
+        fb_type = str(getattr(settings, "idle_fallback_type", "") or "").strip().lower()
+        fb_value = str(getattr(settings, "idle_fallback_value", "") or "").strip()
+        if fb_type not in {"radio", "playlist"} or not fb_value:
+            return None
+
+        now = time.monotonic()
+        last_key = getattr(self, "_last_idle_fallback_key", "")
+        last_ts = float(getattr(self, "_last_idle_fallback_ts", 0.0) or 0.0)
+        current_key = f"{fb_type}:{fb_value.lower()}"
+        # Guard against tight restart loops when a stream ends or fails rapidly.
+        if last_key == current_key and (now - last_ts) < 15.0:
+            return None
+        self._last_idle_fallback_key = current_key
+        self._last_idle_fallback_ts = now
+
+        requester_id = self.bot.user.id if self.bot.user else 0
+        channel_id = self.current.request_channel_id if self.current is not None else 0
+        try:
+            if fb_type == "radio":
+                resolved = await self.bot.media_resolver.resolve_query(
+                    f"radio:{fb_value}",
+                    guild_id=self.guild_id,
+                    enabled_sources_csv=getattr(settings, "enabled_sources", "") or "",
+                    disabled_sources_csv=getattr(settings, "disabled_sources", "") or "",
+                )
+                if isinstance(resolved, TrackMetadata):
+                    return QueuedTrack(
+                        metadata=resolved,
+                        requester_id=requester_id,
+                        requester_name="Idle Fallback (Radio)",
+                        request_channel_id=channel_id,
+                    )
+                return None
+
+            playlist_repo = getattr(self.bot, "playlist_repo", None)
+            if playlist_repo is None:
+                return None
+            record = None
+            if fb_value.isdigit():
+                candidate = await playlist_repo.get_playlist_by_id(int(fb_value))
+                if (
+                    candidate is not None
+                    and candidate.guild_id == self.guild_id
+                    and candidate.visibility == "shared"
+                ):
+                    record = candidate
+            if record is None:
+                record = await playlist_repo.get_accessible_playlist(self.guild_id, 0, fb_value)
+            if record is None:
+                return None
+            items = await playlist_repo.get_items(record.id)
+            if not items:
+                return None
+            queued: list[QueuedTrack] = []
+            for item in items:
+                meta = TrackMetadata(
+                    track_id=f"pl:{record.id}:{item.id}",
+                    title=item.title,
+                    artist=item.artist or "Unknown",
+                    webpage_url=item.url,
+                    provider=item.provider or "ytdlp",
+                    duration=item.duration,
+                    thumbnail_url=item.thumbnail_url,
+                    needs_stream_refresh=True,
+                )
+                queued.append(
+                    QueuedTrack(
+                        metadata=meta,
+                        requester_id=requester_id,
+                        requester_name=f"Idle Fallback ({record.name})",
+                        request_channel_id=channel_id,
+                    )
+                )
+            first = queued[0]
+            for extra in queued[1:]:
+                self.queue.add(extra)
+            self.schedule_preresolve()
+            return first
+        except Exception as exc:
+            logger.debug(
+                "Idle fallback (%s=%r) failed for guild %s: %s",
+                fb_type,
+                fb_value,
+                self.guild_id,
+                exc,
+            )
+            return None
 
     @staticmethod
     def _target_opus_kbps(vc: Any) -> int:
@@ -2584,7 +2677,11 @@ class GuildPlayer:
                         await self._refresh_panel_soon(force=True)
                 self._schedule_inactivity_check_locked(settings)
             elif listeners:
-                if self._auto_paused_empty_vc and self.state == PlayerState.PAUSED and self.current is not None:
+                if (
+                    self._auto_paused_empty_vc
+                    and self.state == PlayerState.PAUSED
+                    and self.current is not None
+                ):
                     self._auto_paused_empty_vc = False
                     self._cancel_inactivity_task()
                     if self._pending_filter_reapply:

@@ -71,6 +71,7 @@ export interface UiDictionary {
     vote: string;
     listenBrowser: string;
     muteBrowser: string;
+    notForMe: string;
   };
 }
 
@@ -134,6 +135,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       vote: "Vote",
       listenBrowser: "Listen in Browser",
       muteBrowser: "Mute Browser Sync",
+      notForMe: "Not for me",
     },
   },
   es: {
@@ -195,6 +197,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       vote: "Votar",
       listenBrowser: "Escuchar en navegador",
       muteBrowser: "Silenciar navegador",
+      notForMe: "No es para mí",
     },
   },
   "pt-BR": {
@@ -256,6 +259,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       vote: "Votar",
       listenBrowser: "Ouvir no navegador",
       muteBrowser: "Silenciar navegador",
+      notForMe: "Não curti",
     },
   },
   fr: {
@@ -317,6 +321,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       vote: "Voter",
       listenBrowser: "Écouter ici",
       muteBrowser: "Couper le son",
+      notForMe: "Pas pour moi",
     },
   },
   de: {
@@ -378,6 +383,7 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       vote: "Abstimmen",
       listenBrowser: "Im Browser hören",
       muteBrowser: "Browser-Audio aus",
+      notForMe: "Nicht mein Fall",
     },
   },
 };

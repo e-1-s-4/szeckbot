@@ -530,3 +530,148 @@ async def test_preresolve_skips_lavalink_and_backs_off_failures() -> None:
     # Immediate re-schedule should be suppressed by the backoff window.
     player._schedule_preresolve_locked()
     assert len(created_tasks) == 1
+
+
+async def test_on_guild_remove_cleans_panel_and_alert_state() -> None:
+    bot = object.__new__(Szeckbot)
+    bot._panel_is_cv2 = {123: True}
+    bot._panel_edit_locks = {123: asyncio.Lock()}
+    bot._panel_edit_dirty = {123}
+    bot._alert_last_sent = {"ll_exc:123": 1.0, "ll_stuck:123": 2.0, "ll_exc:999": 3.0}
+    bot.players = SimpleNamespace(cleanup_guild=AsyncMock())  # type: ignore[assignment]
+
+    guild = SimpleNamespace(id=123, name="Test Guild")
+    await bot.on_guild_remove(guild)  # type: ignore[arg-type]
+
+    assert 123 not in bot._panel_is_cv2
+    assert 123 not in bot._panel_edit_locks
+    assert 123 not in bot._panel_edit_dirty
+    assert "ll_exc:123" not in bot._alert_last_sent
+    assert "ll_stuck:123" not in bot._alert_last_sent
+    assert "ll_exc:999" in bot._alert_last_sent
+    bot.players.cleanup_guild.assert_awaited_once_with(123)
+
+
+async def test_queue_jump_modal_calls_player_jump_and_handles_out_of_range() -> None:
+    from szeckbot.ui.views import _QueueJumpModal
+
+    jumped_track = SimpleNamespace(metadata=SimpleNamespace(title="Track Two"))
+    fake_player = SimpleNamespace(
+        lock=asyncio.Lock(),
+        queue=["t1", "t2"],
+        jump=AsyncMock(return_value=jumped_track),
+    )
+    fake_bot = SimpleNamespace(
+        players=SimpleNamespace(get=lambda gid, bot_index=0: fake_player),
+        settings_repo=SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace())),
+        refresh_now_playing_panel=AsyncMock(),
+    )
+    qview = SimpleNamespace(bot=fake_bot, guild_id=42, bot_index=0)
+    modal = _QueueJumpModal(qview)  # type: ignore[arg-type]
+    modal.position_input._value = "2"
+    modal.target_input._value = ""
+
+    member = MagicMock(spec=discord.Member)
+    member.id = 7
+    interaction = SimpleNamespace(
+        guild=SimpleNamespace(id=42),
+        user=member,
+        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+    with (
+        patch("szeckbot.ui.views.ensure_same_voice", new=AsyncMock(return_value=object())),
+        patch("szeckbot.ui.views.can_control_track", return_value=True),
+    ):
+        await modal.on_submit(interaction)  # type: ignore[arg-type]
+        fake_player.jump.assert_awaited_once_with(2)
+        interaction.followup.send.assert_awaited_once()
+
+        # Out-of-range position does not call player.jump
+        fake_player.jump.reset_mock()
+        modal.position_input._value = "99"
+        await modal.on_submit(interaction)  # type: ignore[arg-type]
+        fake_player.jump.assert_not_awaited()
+
+
+async def test_now_playing_all_effects_btn_opens_picker_without_type_error() -> None:
+    from szeckbot.ui.views import NowPlayingView
+
+    fake_player = SimpleNamespace(
+        bot_index=0,
+        filter_profile=FILTER_PRESETS["off"],
+    )
+    fake_bot = SimpleNamespace(
+        players=SimpleNamespace(
+            for_interaction=lambda _i: fake_player,
+            get=lambda _g, bot_index=0: fake_player,
+        )
+    )
+    view = NowPlayingView(fake_bot)  # type: ignore[arg-type]
+    interaction = SimpleNamespace(
+        guild=SimpleNamespace(id=42),
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+    with patch("szeckbot.ui.player_card.supports_components_v2", return_value=True):
+        await view.all_effects_btn.callback(interaction)  # type: ignore[arg-type]
+    interaction.response.send_message.assert_awaited_once()
+    kwargs = interaction.response.send_message.call_args.kwargs
+    assert kwargs["ephemeral"] is True
+    assert kwargs["view"] is not None
+
+
+async def test_now_playing_pause_resume_preserves_favorite_indicator() -> None:
+    from szeckbot.audio.state import PlayerState
+    from szeckbot.ui.views import NowPlayingView
+
+    fake_player = SimpleNamespace(
+        bot_index=0,
+        state=PlayerState.PLAYING,
+        current=SimpleNamespace(metadata=SimpleNamespace(webpage_url="https://example.com/t1")),
+        pause=AsyncMock(return_value=True),
+        resume=AsyncMock(return_value=True),
+    )
+    fake_settings = SimpleNamespace()
+    fake_bot = SimpleNamespace(
+        players=SimpleNamespace(for_interaction=lambda _i: fake_player, get=lambda _g: fake_player),
+        settings_repo=SimpleNamespace(get_settings=AsyncMock(return_value=fake_settings)),
+        favorites_repo=SimpleNamespace(is_favorite=AsyncMock(return_value=True)),
+    )
+    view = NowPlayingView(fake_bot)  # type: ignore[arg-type]
+    view._edit_panel_with_favorite = AsyncMock()  # type: ignore[method-assign]
+    member = MagicMock(spec=discord.Member)
+    member.id = 99
+    interaction = SimpleNamespace(
+        guild=SimpleNamespace(id=42),
+        user=member,
+        response=SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock()),
+    )
+    with (
+        patch("szeckbot.ui.views.ensure_same_voice", new=AsyncMock(return_value=object())),
+        patch("szeckbot.ui.views.can_control_track", return_value=True),
+    ):
+        await view.pause_resume_btn.callback(interaction)  # type: ignore[arg-type]
+    view._edit_panel_with_favorite.assert_awaited_once_with(
+        interaction, fake_player, fake_settings, 99
+    )
+
+
+async def test_lavalink_voice_dispatch_error_logs_without_name_error() -> None:
+    from szeckbot.audio.lavalink import LavalinkVoiceClient
+
+    fake_manager = SimpleNamespace(update_voice=AsyncMock(side_effect=RuntimeError("node down")))
+    vc = object.__new__(LavalinkVoiceClient)
+    vc._dispatch_lock = asyncio.Lock()
+    vc._lavalink = lambda: fake_manager  # type: ignore[method-assign]
+    vc._token = "tok"
+    vc._endpoint = "ep"
+    vc._session_id = "sid"
+    vc.channel = SimpleNamespace(id=555)
+    vc.guild = SimpleNamespace(id=123)
+    vc._connected = True
+    vc._dispatch_ready = asyncio.Event()
+
+    await vc._try_dispatch_voice()
+    assert vc._connected is False
+    fake_manager.update_voice.assert_awaited_once()

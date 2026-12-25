@@ -172,7 +172,7 @@ class MediaResolver:
                             enabled_sources_csv=enabled_sources_csv,
                             disabled_sources_csv=disabled_sources_csv,
                         )
-                    self._assert_source_allowed(
+                    yt_allowed = self._registry.is_source_allowed(
                         "youtube",
                         enabled_sources_csv=enabled_sources_csv,
                         disabled_sources_csv=disabled_sources_csv,
@@ -182,6 +182,18 @@ class MediaResolver:
                         enabled_sources_csv=enabled_sources_csv,
                         disabled_sources_csv=disabled_sources_csv,
                     )
+                    if not yt_allowed and not sc_allowed:
+                        self._assert_source_allowed(
+                            "youtube",
+                            enabled_sources_csv=enabled_sources_csv,
+                            disabled_sources_csv=disabled_sources_csv,
+                        )
+                    if not yt_allowed and sc_allowed:
+                        return await self._resolve_soundcloud_alternative(
+                            title=meta.title,
+                            artist=meta.artist,
+                            target_duration=meta.duration,
+                        )
                     best = await self._ytdlp.search_best_match(
                         title=meta.title,
                         artist=meta.artist,
@@ -352,7 +364,7 @@ class MediaResolver:
         enabled_sources_csv: str = "",
         disabled_sources_csv: str = "",
     ) -> PlaylistResolution:
-        self._assert_source_allowed(
+        yt_allowed = self._registry.is_source_allowed(
             "youtube",
             enabled_sources_csv=enabled_sources_csv,
             disabled_sources_csv=disabled_sources_csv,
@@ -362,6 +374,12 @@ class MediaResolver:
             enabled_sources_csv=enabled_sources_csv,
             disabled_sources_csv=disabled_sources_csv,
         )
+        if not yt_allowed and not sc_allowed:
+            self._assert_source_allowed(
+                "youtube",
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
 
         # Eagerly resolve only the first track so playback begins immediately; defer remaining tracks
         # so large playlists (up to 100 tracks) never trigger timeout on /play or /activity.
@@ -370,23 +388,30 @@ class MediaResolver:
         last_exc: Exception | None = None
         for idx, item in enumerate(collection.tracks[:3]):
             try:
-                best = await self._ytdlp.search_best_match(
-                    title=item.title,
-                    artist=item.artist,
-                    target_duration=item.duration,
-                    fallback_to_soundcloud=sc_allowed,
-                )
-                try:
-                    resolved = await self._ytdlp.resolve_stream(best)
-                except BotCheckError:
-                    if best.provider == "youtube" and sc_allowed:
-                        resolved = await self._resolve_soundcloud_alternative(
-                            title=item.title,
-                            artist=item.artist,
-                            target_duration=item.duration,
-                        )
-                    else:
-                        raise
+                if not yt_allowed and sc_allowed:
+                    resolved = await self._resolve_soundcloud_alternative(
+                        title=item.title,
+                        artist=item.artist,
+                        target_duration=item.duration,
+                    )
+                else:
+                    best = await self._ytdlp.search_best_match(
+                        title=item.title,
+                        artist=item.artist,
+                        target_duration=item.duration,
+                        fallback_to_soundcloud=sc_allowed,
+                    )
+                    try:
+                        resolved = await self._ytdlp.resolve_stream(best)
+                    except BotCheckError:
+                        if best.provider == "youtube" and sc_allowed:
+                            resolved = await self._resolve_soundcloud_alternative(
+                                title=item.title,
+                                artist=item.artist,
+                                target_duration=item.duration,
+                            )
+                        else:
+                            raise
                 if item.thumbnail_url and not resolved.thumbnail_url:
                     resolved.thumbnail_url = item.thumbnail_url
                 first_resolved = resolved
@@ -514,6 +539,11 @@ class MediaResolver:
         disabled_sources_csv: str = "",
     ) -> TrackMetadata:
         if not force_ffmpeg and track.encoded_track and self._lavalink_ready():
+            self._assert_source_allowed(
+                track.provider,
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
             return track
         if track.provider in {"direct", "attachment", "radio"} and track.stream_url:
             if track.provider == "radio" and self._radio is not None:
@@ -550,7 +580,7 @@ class MediaResolver:
                 allowed_list = tuple(
                     s for s, ok in (("youtube", yt_allowed), ("soundcloud", sc_allowed)) if ok
                 )
-                if not allowed_list and (enabled_sources_csv or disabled_sources_csv):
+                if not allowed_list:
                     raise TrackUnavailableError(
                         "Neither YouTube nor SoundCloud is enabled to play this metadata track."
                     )
@@ -577,12 +607,11 @@ class MediaResolver:
                 if track.thumbnail_url and not resolved.thumbnail_url:
                     resolved.thumbnail_url = track.thumbnail_url
                 return resolved
-            if enabled_sources_csv or disabled_sources_csv:
-                self._assert_source_allowed(
-                    track.provider,
-                    enabled_sources_csv=enabled_sources_csv,
-                    disabled_sources_csv=disabled_sources_csv,
-                )
+            self._assert_source_allowed(
+                track.provider,
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
             return await self._ytdlp.resolve_stream(track)
         finally:
             if token is not None:

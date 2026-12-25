@@ -271,6 +271,7 @@ class ApiRouter:
         app.router.add_post("/api/guilds/{guild_id}/player/volume", self.player_volume)
         app.router.add_post("/api/guilds/{guild_id}/player/loop", self.player_loop)
         app.router.add_post("/api/guilds/{guild_id}/player/autoplay", self.player_autoplay)
+        app.router.add_post("/api/guilds/{guild_id}/player/dislike", self.player_dislike)
         app.router.add_post("/api/guilds/{guild_id}/player/filter", self.player_filter)
 
         app.router.add_post("/api/guilds/{guild_id}/queue/reorder", self.queue_reorder)
@@ -1412,9 +1413,7 @@ class ApiRouter:
         member_chan = getattr(member_voice, "channel", None) if member_voice is not None else None
         if vc_chan is not None and (member_chan is None or member_chan.id != vc_chan.id):
             raise web.HTTPForbidden(
-                text=json.dumps(
-                    {"error": "Join the bot's voice channel to cast a vote-skip."}
-                ),
+                text=json.dumps({"error": "Join the bot's voice channel to cast a vote-skip."}),
                 content_type="application/json",
             )
         threshold = compute_vote_skip_threshold(vc_chan, settings.vote_skip_ratio)
@@ -1531,6 +1530,34 @@ class ApiRouter:
         return web.json_response(
             {
                 "ok": True,
+                "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
+            }
+        )
+
+    async def player_dislike(self, request: web.Request) -> web.Response:
+        _, gid, bidx, member, player, body = await self._control_guard(request)
+        if player.current is None:
+            return web.json_response({"error": "No track is currently playing."}, status=400)
+        meta = player.current.metadata
+        skip_repo = getattr(self.bot, "skip_signal_repo", None)
+        if skip_repo is None:
+            return web.json_response({"error": "Dislike tracking unavailable."}, status=503)
+        undo = bool(body.get("undo", False))
+        if undo:
+            removed = await skip_repo.remove_dislike(guild_id=gid, track_key=meta.webpage_url)
+            return web.json_response({"ok": True, "disliked": False, "removed": removed})
+        added = await skip_repo.record_dislike(
+            guild_id=gid, track_key=meta.webpage_url, artist=meta.artist or ""
+        )
+        should_skip = bool(body.get("skip", False))
+        if should_skip:
+            await player.skip()
+            await self.ws_hub.broadcast_state(gid, bot_index=bidx)
+        return web.json_response(
+            {
+                "ok": True,
+                "disliked": True,
+                "added": added,
                 "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
             }
         )
@@ -1704,15 +1731,15 @@ class ApiRouter:
         user_wrapped, user_top_provider = await self.bot.history_repo.get_wrapped_summary(
             guild_id=gid, user_id=member.id, days=days, top_n=5
         )
-        user_streak_days = await self.bot.history_repo.get_user_streak_days(
-            member.id, guild_id=gid
-        )
+        user_streak_days = await self.bot.history_repo.get_user_streak_days(member.id, guild_id=gid)
         listener_rows = await self.bot.history_repo.get_guild_leaderboard(gid, limit=10)
         quiz_rows = await self.bot.quiz_repo.get_leaderboard(gid, limit=10)
 
         def _resolve_name(uid: int) -> str:
             m = guild.get_member(uid)
-            return str(getattr(m, "display_name", uid)) if m is not None else f"User {str(uid)[-4:]}"
+            return (
+                str(getattr(m, "display_name", uid)) if m is not None else f"User {str(uid)[-4:]}"
+            )
 
         return web.json_response(
             {
@@ -2420,6 +2447,10 @@ class ApiRouter:
                     ),
                     "soundboardEnabled": settings.soundboard_enabled,
                     "locale": settings.locale,
+                    "idleFallbackType": getattr(settings, "idle_fallback_type", ""),
+                    "idleFallbackValue": getattr(settings, "idle_fallback_value", ""),
+                    "npControls": getattr(settings, "np_controls", ""),
+                    "ttsEnabled": bool(getattr(settings, "tts_enabled", False)),
                 },
             }
         )
@@ -2508,9 +2539,29 @@ class ApiRouter:
             updates["soundboard_enabled"] = bool(body["soundboardEnabled"])
         if "locale" in body and str(body["locale"]) in {"en", "es", "pt-BR", "fr", "de"}:
             updates["locale"] = str(body["locale"])
+        if "idleFallbackType" in body:
+            fb_type = str(body["idleFallbackType"] or "").strip().lower()
+            if fb_type in {"", "off", "none"}:
+                updates["idle_fallback_type"] = "none"
+                updates["idle_fallback_value"] = ""
+            elif fb_type in {"radio", "playlist"}:
+                updates["idle_fallback_type"] = fb_type
+        if "idleFallbackValue" in body and updates.get("idle_fallback_type") != "none":
+            updates["idle_fallback_value"] = str(body["idleFallbackValue"] or "").strip()[:160]
+        if "npControls" in body:
+            raw_controls = str(body["npControls"] or "").strip()
+            if not raw_controls or raw_controls.lower() in {"default", "reset", "all"}:
+                updates["np_controls"] = ""
+            else:
+                from szeckbot.ui.views import parse_np_controls
+
+                updates["np_controls"] = ",".join(parse_np_controls(raw_controls))
+        if "ttsEnabled" in body:
+            updates["tts_enabled"] = bool(body["ttsEnabled"])
 
         if updates:
             await self.bot.settings_repo.update_settings(gid, **updates)
+            await self.bot.refresh_now_playing_panel(gid)
             await log_audit_event(
                 self.bot,
                 gid,

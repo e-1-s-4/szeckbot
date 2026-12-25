@@ -161,7 +161,7 @@ async def test_all_cogs_load_and_persistent_view_registers(bot_config: BotConfig
         }.issubset(cmd_names)
 
         view = NowPlayingView(bot)
-        assert len(view.children) == 15
+        assert len(view.children) == 16
         filter_select = next(
             item
             for item in view.children

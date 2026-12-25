@@ -92,6 +92,13 @@ DEFAULT_PROVIDERS: dict[str, ProviderDescriptor] = {
         browser_playable=False,
         description="Best-effort public OpenGraph metadata matching (may fail if JS-gated)",
     ),
+    "amazon_music": ProviderDescriptor(
+        key="amazon_music",
+        name="Amazon Music (Metadata Match)",
+        kind="metadata_only",
+        browser_playable=False,
+        description="Best-effort public OpenGraph metadata matching (may fail if JS-gated)",
+    ),
     "radio": ProviderDescriptor(
         key="radio",
         name="Internet Radio (ICY/Icecast)",
@@ -125,8 +132,20 @@ def parse_source_csv(raw: str) -> set[str]:
 class ProviderRegistry:
     """Central catalog & health status tracker for Szeckbot audio providers."""
 
-    def __init__(self, breakers: BreakerRegistry | None = None) -> None:
+    def __init__(
+        self, breakers: BreakerRegistry | None = None, *, youtube_disabled: bool = False
+    ) -> None:
         self._providers: dict[str, ProviderDescriptor] = dict(DEFAULT_PROVIDERS)
+        if youtube_disabled and "youtube" in self._providers:
+            yt = self._providers["youtube"]
+            self._providers["youtube"] = ProviderDescriptor(
+                key=yt.key,
+                name=yt.name,
+                kind=yt.kind,
+                browser_playable=yt.browser_playable,
+                enabled=False,
+                description="Disabled by operator (SZECKBOT_DISABLE_YOUTUBE=true)",
+            )
         self._breakers = breakers
 
     def list_providers(self) -> list[ProviderDescriptor]:

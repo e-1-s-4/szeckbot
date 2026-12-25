@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.5.0] - 2026-12-25
+
+### Overhaul — Reliability Fixes, Safe DB Migrations, Onboarding & New Controls
+- **Fixed** 4 runtime crashes: `on_guild_remove` `.pop()` on a `set[int]` (`bot.py`), `_QueueJumpModal.on_submit` calling missing `player.play_immediately` (`ui/views.py`), `NowPlayingView.all_effects_btn` passing unsupported `active_key` kwarg (`ui/views.py`), and `LavalinkVoiceClient._try_dispatch_voice` referencing undefined `logger` (`audio/lavalink.py`).
+- **Fixed** `NowPlayingView.pause_resume_btn` losing the user's favorite indicator on edit, `on_guild_remove` alert cooldown eviction (`ll_exc:{gid}`, `ll_stuck:{gid}`), and 4 offline/CI test failures.
+- **Added** idempotent SQLite migrations (`src/szeckbot/db/migrations.py`) applied automatically on startup, safely preserving existing `guild_settings` and `skip_signals` data while adding `idle_fallback_type`, `idle_fallback_value`, `np_controls`, `tts_enabled`, and `signal_type`.
+- **Added** `/start` onboarding command with live server setup check (voice Connect/Speak, text Send/Embed, DJ role, 24/7, idle fallback, source status) and 4 one-click curated radio starter buttons.
+- **Added** Idle Fallback (`/setup idlefallback`): automatically plays a configured radio station or **shared** server playlist when the queue and Autoplay empty (with loop-prevention cooldown).
+- **Added** "Not for me" feedback (`/notforme`, `MoreMenuView` button, `POST /api/guilds/{guild_id}/player/dislike`) reusing `skip_signals` (`signal_type='dislike'`) to steer Autoplay away from disliked tracks and artists.
+- **Added** server-customizable Now-Playing controls (`/setup controls`, `parse_np_controls`, `NowPlayingView.apply_custom_controls`) and Web API settings fields (`idleFallbackType`, `idleFallbackValue`, `npControls`, `ttsEnabled`).
+- **Added** Amazon Music metadata-only link detection via SSRF-safe OpenGraph extraction (`providers/metadata_resolver.py`, `providers/registry.py`).
+- **Added** optional `/tts <text>` command (off by default via `/setup tts`, 200-char limit, blocklist & permission checks, temp WAV synthesis via local `espeak-ng`/`espeak`/`pico2wave`/`say`, cleanup in `finally`).
+- **Added** `SZECKBOT_DISABLE_YOUTUBE` operator switch enforced across `BotConfig`, `ProviderRegistry`, `YtDlpProvider`, and `MediaResolver` (including `ensure_stream_ready`), falling back to SoundCloud for search and metadata-only links.
+- **Synced** 6 new i18n keys across all 5 locales in `src/szeckbot/i18n/__init__.py`, `notForMe` in `lib/i18n.ts`, `HelpView`, `commands_registry.py`, `lib/commands-catalog.ts`, and `.env.example`.
+
 ## [2.4.0] - 2026-12-23
 
 ### Clean-Slate Canonical Schema, Custom Emoji System, Audio & Player UI Upgrades

@@ -1284,6 +1284,145 @@ class PlaybackCog(commands.Cog):
         existing = self.bot.players.get_existing(guild_id)
         return [existing] if existing is not None else []
 
+    @app_commands.command(
+        name="tts",
+        description="Speak a short message in voice (pauses music, resumes after; off by default)",
+    )
+    @app_commands.describe(text="Message to speak (up to 200 characters)")
+    async def tts_cmd(self, interaction: discord.Interaction, text: str) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=False)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not getattr(settings, "tts_enabled", False):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "TTS Disabled",
+                    "Text-to-speech is turned off on this server. A server admin can enable it with `/setup tts enabled:True`.",
+                ),
+                ephemeral=True,
+            )
+            return
+        clean = " ".join((text or "").split())
+        if not clean:
+            await interaction.response.send_message(
+                embed=error_embed("Empty Message", "Enter a short message to speak."),
+                ephemeral=True,
+            )
+            return
+        if len(clean) > 200:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Message Too Long", "TTS messages are limited to 200 characters."
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(clean, settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Message Blocked", str(exc)), ephemeral=True
+            )
+            return
+
+        player = self.bot.players.for_interaction(interaction)
+        if not can_control_track(interaction.user, player, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required",
+                    "Only a DJ, server admin, or solo listener can use `/tts`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        import asyncio
+        import os
+        import shutil
+        import tempfile
+
+        synth_bin: str | None = None
+        synth_name = ""
+        for candidate in ("espeak-ng", "espeak", "pico2wave", "say"):
+            found = shutil.which(candidate)
+            if found:
+                synth_bin = found
+                synth_name = candidate
+                break
+        if synth_bin is None:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "TTS Engine Missing",
+                    "No local speech synthesizer is installed on this host. Install `espeak-ng` or `pico2wave` to use `/tts`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        fd, tmp_path = tempfile.mkstemp(prefix="szeckbot_tts_", suffix=".wav")
+        os.close(fd)
+        try:
+            if synth_name == "pico2wave":
+                cmd = [synth_bin, "-w", tmp_path, "--", clean]
+            elif synth_name == "say":
+                cmd = [synth_bin, "-o", tmp_path, "--data-format=LEI16@22050", "--", clean]
+            else:
+                cmd = [synth_bin, "-w", tmp_path, "--", clean]
+
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+            except TimeoutError:
+                proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+                await interaction.followup.send(
+                    embed=error_embed("TTS Timeout", "Speech synthesis took too long."),
+                    ephemeral=True,
+                )
+                return
+            file_size = await asyncio.to_thread(
+                lambda p: os.path.getsize(p) if os.path.exists(p) else 0, tmp_path
+            )
+            if proc.returncode != 0 or file_size == 0:
+                detail = stderr_bytes.decode("utf-8", errors="ignore").strip()[:140]
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "TTS Failed",
+                        f"Could not synthesize speech{f': {detail}' if detail else '.'}",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            await player.play_soundboard_clip(tmp_path, vc)
+            await interaction.followup.send(
+                embed=success_embed(
+                    "TTS Played", f"Spoke: *{escape_discord_md(clean, max_len=140)}*"
+                ),
+                ephemeral=True,
+            )
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("TTS Failed", str(exc)[:180]),
+                ephemeral=True,
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(
+                    lambda p: os.unlink(p) if os.path.exists(p) else None, tmp_path
+                )
+
     @commands.Cog.listener()
     async def on_voice_state_update(
         self,

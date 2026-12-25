@@ -135,7 +135,8 @@ def plan_smart_dj_deterministic(
     clean = sanitize_input_text(prompt, max_length=300)
     norm_energy_override = (
         energy_override.strip().lower()
-        if isinstance(energy_override, str) and energy_override.strip().lower() in {"low", "medium", "high"}
+        if isinstance(energy_override, str)
+        and energy_override.strip().lower() in {"low", "medium", "high"}
         else None
     )
     norm_era_override = (
@@ -157,7 +158,9 @@ def plan_smart_dj_deterministic(
         return SmartDJPlan(
             prompt="chill mix",
             search_queries=queries,
-            suggested_filter="soft" if energy == "low" else ("bassboost" if energy == "high" else "off"),
+            suggested_filter="soft"
+            if energy == "low"
+            else ("bassboost" if energy == "high" else "off"),
             mood_label="Balanced Mix",
             energy_level=energy,
             era_hint=era,

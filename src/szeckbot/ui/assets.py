@@ -461,9 +461,10 @@ async def ensure_ui_application_emojis(bot: Any) -> UiEmojiRegistry:
         logger.debug("Could not fetch application emojis: %s", exc)
         return registry
 
-    is_worker_bot = bool(getattr(bot, "is_orchestra_worker", False)) or int(
-        getattr(bot, "bot_index", 0) or 0
-    ) > 0
+    is_worker_bot = (
+        bool(getattr(bot, "is_orchestra_worker", False))
+        or int(getattr(bot, "bot_index", 0) or 0) > 0
+    )
     update_global = not is_worker_bot
 
     # Populate immediately so active cards keep working while changed emojis sync.

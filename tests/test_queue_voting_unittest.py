@@ -39,7 +39,12 @@ def _load_queue_module():
 
     prev = {
         k: sys.modules.get(k)
-        for k in ("szeckbot", "szeckbot.providers", "szeckbot.providers.models", "szeckbot.audio.queue")
+        for k in (
+            "szeckbot",
+            "szeckbot.providers",
+            "szeckbot.providers.models",
+            "szeckbot.audio.queue",
+        )
     }
     sys.modules["szeckbot"] = pkg
     sys.modules["szeckbot.providers"] = providers_pkg
@@ -197,7 +202,9 @@ class TestDiscordViewStructure(unittest.TestCase):
         self.assertIn("reverse_btn", method_names)
         self.assertIn("jump_btn", method_names)
         for row_idx, count in row_counts.items():
-            self.assertLessEqual(count, 5, f"Row {row_idx} exceeds Discord 5-button limit ({count})")
+            self.assertLessEqual(
+                count, 5, f"Row {row_idx} exceeds Discord 5-button limit ({count})"
+            )
 
     def test_web_routes_register_queue_vote_and_guild_stats(self) -> None:
         src = (ROOT / "src" / "szeckbot" / "web" / "routes.py").read_text(encoding="utf-8")

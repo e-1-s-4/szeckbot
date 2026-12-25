@@ -666,5 +666,196 @@ class SettingsCog(
         )
 
 
+class SetupCog(
+    commands.GroupCog,
+    name="setup",
+    description="Configure idle fallback, custom Now-Playing controls, and optional TTS",
+):
+    """Overflow group keeping /settings within Discord's 25-subcommand cap."""
+
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+        super().__init__()
+
+    async def _require_manage_guild(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild is None or not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message(
+                embed=error_embed("Server Only", "Use this command inside a Discord server."),
+                ephemeral=True,
+            )
+            return False
+        perms = interaction.user.guild_permissions
+        if perms.administrator or perms.manage_guild:
+            return True
+        await interaction.response.send_message(
+            embed=error_embed(
+                "Permission Required",
+                "You need **Manage Server** or **Administrator** permission to change settings.",
+            ),
+            ephemeral=True,
+        )
+        return False
+
+    @app_commands.command(
+        name="idlefallback",
+        description="Set a radio station or shared server playlist to play when the queue empties",
+    )
+    @app_commands.describe(
+        mode="Fallback mode (off, radio station, or shared server playlist)",
+        value="Station key/search (for radio) or shared playlist name/ID (for playlist)",
+    )
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Off", value="off"),
+            app_commands.Choice(name="Radio Station", value="radio"),
+            app_commands.Choice(name="Shared Playlist", value="playlist"),
+        ]
+    )
+    async def idlefallback_cmd(
+        self,
+        interaction: discord.Interaction,
+        mode: app_commands.Choice[str],
+        value: str | None = None,
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        chosen_mode = "none" if mode.value == "off" else mode.value
+        clean_val = (value or "").strip()[:160]
+        if chosen_mode != "none" and not clean_val:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Missing Target",
+                    f"Provide a {'station key (e.g. lofi, synthwave, jazz)' if chosen_mode == 'radio' else 'shared playlist name or ID'} for `value`.",
+                ),
+                ephemeral=True,
+            )
+            return
+        if chosen_mode == "playlist":
+            record = None
+            if clean_val.isdigit():
+                candidate = await self.bot.playlist_repo.get_playlist_by_id(int(clean_val))
+                if (
+                    candidate is not None
+                    and candidate.guild_id == interaction.guild.id
+                    and candidate.visibility == "shared"
+                ):
+                    record = candidate
+            if record is None:
+                record = await self.bot.playlist_repo.get_accessible_playlist(
+                    interaction.guild.id, 0, clean_val
+                )
+            if record is None:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Shared Playlist Not Found",
+                        f"No **shared** server playlist named `{clean_val}` was found. Save one with visibility `shared` first.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+            clean_val = record.name
+
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id,
+            idle_fallback_type=chosen_mode,
+            idle_fallback_value=clean_val if chosen_mode != "none" else "",
+        )
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Idle Fallback Updated",
+            f"Idle fallback set to **{chosen_mode}** {clean_val if chosen_mode != 'none' else ''}".strip(),
+            actor_id=interaction.user.id,
+        )
+        if chosen_mode == "none":
+            await interaction.response.send_message(
+                embed=success_embed("Idle Fallback Disabled", "Playback will stop when idle.")
+            )
+            return
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Idle Fallback Updated",
+                f"When the queue and autoplay run out, Szeckbot will play **{chosen_mode}: {clean_val}**.",
+            )
+        )
+
+    @app_commands.command(
+        name="controls",
+        description="Customize which buttons appear on the Now-Playing controller and their order",
+    )
+    @app_commands.describe(
+        buttons="Comma-separated keys (e.g. prev,pause_resume,skip,loop,shuffle,queue,favorite,lyrics) or 'default'"
+    )
+    async def controls_cmd(self, interaction: discord.Interaction, buttons: str) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        from szeckbot.ui.views import DEFAULT_NP_CONTROLS, VALID_NP_CONTROLS, parse_np_controls
+
+        raw = buttons.strip()
+        if raw.lower() in {"default", "reset", "all"}:
+            await self.bot.settings_repo.update_settings(interaction.guild.id, np_controls="")
+            await self.bot.refresh_now_playing_panel(interaction.guild.id)
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Controls Reset",
+                    "Now-Playing controller restored to the default layout.",
+                )
+            )
+            return
+
+        parsed = parse_np_controls(raw)
+        if parsed == list(DEFAULT_NP_CONTROLS) and not any(
+            tok.strip().lower().replace("-", "_") in VALID_NP_CONTROLS for tok in raw.split(",")
+        ):
+            valid_list = ", ".join(f"`{k}`" for k in DEFAULT_NP_CONTROLS)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Invalid Controls List",
+                    f"No valid control keys recognized.\nAvailable keys: {valid_list}",
+                ),
+                ephemeral=True,
+            )
+            return
+        csv_val = ",".join(parsed)
+        await self.bot.settings_repo.update_settings(interaction.guild.id, np_controls=csv_val)
+        await self.bot.refresh_now_playing_panel(interaction.guild.id)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Now-Playing Controls Updated",
+            f"Layout set to `{csv_val}`.",
+            actor_id=interaction.user.id,
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Controls Updated",
+                f"Now-Playing layout set to: {', '.join(f'`{k}`' for k in parsed)}.",
+            )
+        )
+
+    @app_commands.command(
+        name="tts",
+        description="Enable or disable optional text-to-speech announcements (/tts, off by default)",
+    )
+    async def tts_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        await self.bot.settings_repo.update_settings(interaction.guild.id, tts_enabled=enabled)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "TTS Toggled",
+            f"Server TTS set to **{enabled}**.",
+            actor_id=interaction.user.id,
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Settings Updated",
+                f"Server `/tts` command is now **{'enabled' if enabled else 'disabled'}**.",
+            )
+        )
+
+
 async def setup(bot: Szeckbot) -> None:
     await bot.add_cog(SettingsCog(bot))
+    await bot.add_cog(SetupCog(bot))

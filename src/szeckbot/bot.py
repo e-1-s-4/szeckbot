@@ -117,7 +117,9 @@ class Szeckbot(commands.AutoShardedBot):
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)
         self.orchestrator = BotOrchestrator(self, worker_tokens=config.worker_tokens)
-        self.provider_registry = ProviderRegistry(breakers=self.breakers)
+        self.provider_registry = ProviderRegistry(
+            breakers=self.breakers, youtube_disabled=config.disable_youtube
+        )
         self.lavalink = LavalinkManager(
             config.lavalink_nodes,
             client_name=config.lavalink_client_name,
@@ -136,6 +138,7 @@ class Szeckbot(commands.AutoShardedBot):
             cookies_file=config.ytdlp_cookies_file,
             cookies_from_browser=config.ytdlp_cookies_from_browser,
             default_search_source=config.default_search_source,
+            youtube_disabled=config.disable_youtube,
         )
         self.direct_provider = DirectStreamProvider(user_agent=config.user_agent)
         self.metadata_resolver = MetadataResolver(user_agent=config.user_agent)
@@ -917,7 +920,9 @@ class Szeckbot(commands.AutoShardedBot):
                     prev_is_cv2 = bool(getattr(msg_flags, "components_v2", False))
                 if prev_is_cv2 is not None and prev_is_cv2 != use_cv2:
                     # Discord rejects editing a message across legacy Embed <-> Components V2 flags.
-                    with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    with contextlib.suppress(
+                        discord.NotFound, discord.Forbidden, discord.HTTPException
+                    ):
                         await msg.delete()
                 else:
                     if use_cv2:
@@ -997,7 +1002,9 @@ class Szeckbot(commands.AutoShardedBot):
         logger.info("Removed from guild %s (%s); cleaning up player state", guild.name, guild.id)
         self._panel_is_cv2.pop(guild.id, None)
         self._panel_edit_locks.pop(guild.id, None)
-        self._panel_edit_dirty.pop(guild.id, None)
+        self._panel_edit_dirty.discard(guild.id)
+        self._alert_last_sent.pop(f"ll_exc:{guild.id}", None)
+        self._alert_last_sent.pop(f"ll_stuck:{guild.id}", None)
         await self.players.cleanup_guild(guild.id)
 
     async def refresh_now_playing_panel(self, guild_id: int, *, bot_index: int = 0) -> None:

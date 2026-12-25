@@ -9,6 +9,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from szeckbot.db.migrations import apply_migrations
 from szeckbot.db.schema import CANONICAL_SCHEMA_SQL
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ class DatabaseManager:
         async with self._lock:
             try:
                 await self.conn.executescript(CANONICAL_SCHEMA_SQL)
+                await apply_migrations(self.conn)
                 await self.conn.commit()
             except Exception:
                 await self.conn.rollback()

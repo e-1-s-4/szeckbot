@@ -97,6 +97,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `SZECKBOT_MAX_CONCURRENT_EXTRACTIONS` | No | `4` | Max concurrent `yt-dlp` extractions (`1–16`) |
 | `SZECKBOT_MAX_CONCURRENT_FFMPEG` | No | `32` | Max concurrent FFmpeg processes (`1–256`) |
 | `SZECKBOT_DEFAULT_SEARCH_SOURCE` | No | `youtube` | Default search provider (`youtube` or `soundcloud`) |
+| `SZECKBOT_DISABLE_YOUTUBE` | No | `false` | Disable YouTube globally across search, autoplay, metadata matching & UI (falls back to SoundCloud) |
 | `SZECKBOT_YTDLP_COOKIES_FILE` / `COOKIES_FROM_BROWSER` | No | — | Optional cookie file or browser profile for `yt-dlp` |
 | `SZECKBOT_YTDLP_HEALTH_PROBE` | No | `false` | Enable optional startup `yt-dlp` extraction health probe |
 | `SZECKBOT_DJ_LLM_ENDPOINT` / `API_KEY` / `MODEL` | No | — | Optional OpenAI-compatible JSON endpoint for `/dj` prompt enhancement |

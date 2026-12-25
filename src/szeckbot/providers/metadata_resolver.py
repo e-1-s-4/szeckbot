@@ -76,6 +76,8 @@ def is_metadata_only_url(url: str) -> str | None:
         return "deezer"
     if host == "tidal.com" or host == "listen.tidal.com":
         return "tidal"
+    if host.startswith("music.amazon."):
+        return "amazon_music"
     return None
 
 
@@ -196,6 +198,8 @@ class MetadataResolver:
             return await self._resolve_deezer(session, url, max_items=max_items)
         if provider == "tidal":
             return await self._resolve_tidal(session, url)
+        if provider == "amazon_music":
+            return await self._resolve_amazon_music(session, url)
         raise TrackNotFoundError("URL is not a supported metadata-only service link.")
 
     async def resolve_collection(
@@ -415,6 +419,25 @@ class MetadataResolver:
                 "Try searching the song title directly."
             ) from exc
 
+    async def _resolve_amazon_music(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> MetadataQuery:
+        host = (urlparse(url).hostname or "").lower()
+        if not host.startswith("music.amazon."):
+            raise TrackNotFoundError("URL is not a valid Amazon Music link.")
+        try:
+            return await self._resolve_opengraph(
+                session,
+                url,
+                source_provider="amazon_music",
+                allowed_hosts={host},
+            )
+        except TrackNotFoundError as exc:
+            raise TrackNotFoundError(
+                "Could not extract public metadata from Amazon Music link (page may require JS). "
+                "Try searching the song title directly."
+            ) from exc
+
     async def _resolve_opengraph(
         self,
         session: aiohttp.ClientSession,
@@ -448,7 +471,7 @@ class MetadataResolver:
         if " by " in og_title:
             left, right = og_title.rsplit(" by ", 1)
             title = left.strip()
-            artist = right.split(" on Apple Music")[0].strip()
+            artist = right.split(" on Apple Music")[0].split(" on Amazon Music")[0].strip()
         elif " - song and lyrics by " in og_desc.lower():
             parts = og_desc.split("·")
             if parts:

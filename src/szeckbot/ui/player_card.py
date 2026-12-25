@@ -1236,6 +1236,12 @@ if supports_components_v2():
                     else discord.ButtonStyle.secondary,
                     handler=self._on_toggle_autodj,
                 ),
+                _create_action_button(
+                    label="Not for me",
+                    style=discord.ButtonStyle.secondary,
+                    disabled=not has_track,
+                    handler=self._on_not_for_me,
+                ),
             )
 
             client_id = str(
@@ -1489,6 +1495,37 @@ if supports_components_v2():
             await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
             await self._rerender(interaction)
 
+        async def _on_not_for_me(self, interaction: discord.Interaction) -> None:
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            _, guild_id = guarded
+            player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+            if player.current is None:
+                await interaction.response.send_message(
+                    embed=error_embed("Idle", "No track is currently playing."),
+                    ephemeral=True,
+                )
+                return
+            skip_repo = getattr(self.bot, "skip_signal_repo", None)
+            if skip_repo is None:
+                await interaction.response.send_message(
+                    embed=error_embed("Unavailable", "Autoplay feedback tracking is unavailable."),
+                    ephemeral=True,
+                )
+                return
+            meta = player.current.metadata
+            await skip_repo.record_dislike(
+                guild_id=guild_id, track_key=meta.webpage_url, artist=meta.artist or ""
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Not for Me",
+                    f"Autoplay will avoid **{_sanitize_text(meta.title, max_len=80)}** going forward.",
+                ),
+                ephemeral=True,
+            )
+
         async def _on_effects(self, interaction: discord.Interaction) -> None:
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
@@ -1531,9 +1568,7 @@ if supports_components_v2():
             self._build_menu(settings)
             await interaction.response.edit_message(view=self)
             feedback_embed = (
-                success_embed(
-                    "Added to Favorites", f"Saved **{meta.title}** to your favorites."
-                )
+                success_embed("Added to Favorites", f"Saved **{meta.title}** to your favorites.")
                 if added
                 else info_embed(
                     "Removed from Favorites", f"Removed **{meta.title}** from your favorites."

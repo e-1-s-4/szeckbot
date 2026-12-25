@@ -68,6 +68,10 @@ _SETTINGS_COLUMNS = frozenset(
         "voice_ducking",
         "duck_volume_pct",
         "message_pruning",
+        "idle_fallback_type",
+        "idle_fallback_value",
+        "np_controls",
+        "tts_enabled",
     }
 )
 
@@ -84,6 +88,7 @@ _BOOL_SETTINGS = frozenset(
         "voice_channel_status",
         "voice_ducking",
         "message_pruning",
+        "tts_enabled",
     }
 )
 
@@ -191,6 +196,14 @@ class SettingsRepository:
                 voice_ducking=bool(row["voice_ducking"]),
                 duck_volume_pct=int(row["duck_volume_pct"]),
                 message_pruning=bool(row["message_pruning"]),
+                idle_fallback_type=(
+                    str(row["idle_fallback_type"])
+                    if row["idle_fallback_type"] in {"none", "playlist", "radio"}
+                    else "none"
+                ),
+                idle_fallback_value=str(row["idle_fallback_value"] or ""),
+                np_controls=str(row["np_controls"] or ""),
+                tts_enabled=bool(row["tts_enabled"]),
             )
             return self._cache_put(guild_id, settings)
 
@@ -1848,8 +1861,8 @@ class SkipSignalRepository:
         async with self._db.lock:
             await self._db.conn.execute(
                 """
-                INSERT INTO skip_signals (guild_id, track_key, artist, skipped_at_seconds)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO skip_signals (guild_id, track_key, artist, skipped_at_seconds, signal_type)
+                VALUES (?, ?, ?, ?, 'skip')
                 """,
                 (
                     guild_id,
@@ -1860,16 +1873,56 @@ class SkipSignalRepository:
             )
             await self._db.conn.commit()
 
+    async def record_dislike(self, *, guild_id: int, track_key: str, artist: str) -> bool:
+        """Record an explicit 'Not for me' dislike signal; returns True if newly added."""
+        clean_key = _clip(track_key, MAX_URL_LEN)
+        clean_artist = _clip(artist, MAX_TEXT_LEN)
+        if not clean_key:
+            return False
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                SELECT 1 FROM skip_signals
+                WHERE guild_id = ? AND track_key = ? AND signal_type = 'dislike'
+                LIMIT 1
+                """,
+                (guild_id, clean_key),
+            )
+            if await cur.fetchone() is not None:
+                return False
+            await self._db.conn.execute(
+                """
+                INSERT INTO skip_signals (guild_id, track_key, artist, skipped_at_seconds, signal_type)
+                VALUES (?, ?, ?, 0.0, 'dislike')
+                """,
+                (guild_id, clean_key, clean_artist),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def remove_dislike(self, *, guild_id: int, track_key: str) -> bool:
+        clean_key = _clip(track_key, MAX_URL_LEN)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                """
+                DELETE FROM skip_signals
+                WHERE guild_id = ? AND track_key = ? AND signal_type = 'dislike'
+                """,
+                (guild_id, clean_key),
+            )
+            await self._db.conn.commit()
+            return (cur.rowcount or 0) > 0
+
     async def get_downweighted(
-        self, guild_id: int, *, limit: int = 40
+        self, guild_id: int, *, limit: int = 60
     ) -> tuple[set[str], set[str]]:
-        """Return (skipped_urls, skipped_artists_lower) from recent early skips (<35s)."""
+        """Return (skipped_urls, skipped_artists_lower) from explicit dislikes & early skips (<35s)."""
         async with self._db.lock:
             cur = await self._db.conn.execute(
                 """
                 SELECT track_key, artist
                 FROM skip_signals
-                WHERE guild_id = ? AND skipped_at_seconds < 35.0
+                WHERE guild_id = ? AND (signal_type = 'dislike' OR skipped_at_seconds < 35.0)
                 ORDER BY id DESC
                 LIMIT ?
                 """,

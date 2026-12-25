@@ -337,6 +337,7 @@ class YtDlpProvider:
         cookies_file: str = "",
         cookies_from_browser: str = "",
         default_search_source: str = "youtube",
+        youtube_disabled: bool = False,
     ) -> None:
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
         self._cache_size = cache_size
@@ -345,10 +346,15 @@ class YtDlpProvider:
         self._breakers = breakers or BreakerRegistry()
         self._cookies_file = cookies_file.strip()
         self._cookies_from_browser = cookies_from_browser.strip().lower()
+        self._youtube_disabled = bool(youtube_disabled)
         self._default_search_source = (
-            default_search_source.strip().lower()
-            if default_search_source.strip().lower() in {"youtube", "soundcloud"}
-            else "youtube"
+            "soundcloud"
+            if self._youtube_disabled
+            else (
+                default_search_source.strip().lower()
+                if default_search_source.strip().lower() in {"youtube", "soundcloud"}
+                else "youtube"
+            )
         )
         self._search_cache: OrderedDict[str, tuple[float, list[TrackMetadata]]] = OrderedDict()
         self._stream_cache: OrderedDict[str, tuple[float, TrackMetadata]] = OrderedDict()
@@ -572,8 +578,10 @@ class YtDlpProvider:
         query = f"{artist} - {title}".strip(" -") if artist else title
         candidates: list[TrackMetadata] = []
         last_exc: Exception | None = None
-        if self._default_search_source == "soundcloud" and fallback_to_soundcloud:
-            search_order: tuple[str, ...] = ("soundcloud", "youtube")
+        if self._youtube_disabled:
+            search_order: tuple[str, ...] = ("soundcloud",) if fallback_to_soundcloud else ()
+        elif self._default_search_source == "soundcloud" and fallback_to_soundcloud:
+            search_order = ("soundcloud", "youtube")
         elif fallback_to_soundcloud:
             search_order = ("youtube", "soundcloud")
         else:
@@ -582,10 +590,8 @@ class YtDlpProvider:
         if allowed_sources is not None:
             allowed_set = {s.strip().lower() for s in allowed_sources}
             search_order = tuple(s for s in search_order if s in allowed_set)
-            if not search_order:
-                raise TrackNotFoundError(
-                    "No allowed playable sources are enabled to match this track."
-                )
+        if not search_order:
+            raise TrackNotFoundError("No allowed playable sources are enabled to match this track.")
 
         for source in search_order:
             try:
@@ -768,7 +774,8 @@ class YtDlpProvider:
         norm_mode = mode.lower()
 
         if (
-            norm_mode in {"balanced", "discovery"}
+            not self._youtube_disabled
+            and norm_mode in {"balanced", "discovery"}
             and track.provider == "youtube"
             and track.track_id
             and len(track.track_id) == 11
@@ -789,7 +796,8 @@ class YtDlpProvider:
                 query_parts = [p for p in (artist_clean, track.title) if p and p != "Unknown"]
                 search_query = " ".join(query_parts) or track.title
             try:
-                searched = await self.search(search_query, limit=limit + 6)
+                rel_source = "soundcloud" if self._youtube_disabled else "youtube"
+                searched = await self.search(search_query, limit=limit + 6, source=rel_source)
                 candidates.extend(searched)
             except Exception as exc:
                 logger.debug("Related search fallback failed: %s", exc)

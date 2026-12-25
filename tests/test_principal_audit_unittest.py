@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import asyncio
 import importlib.util
 import sys
 import types
@@ -131,7 +130,11 @@ class TestPlayerSourceInvariants(unittest.TestCase):
         self.assertIn("self._auto_paused_empty_vc = False", methods["pause"])
         self.assertIn("self._auto_paused_empty_vc = False", methods["resume"])
         self.assertIn("self._auto_paused_empty_vc = True", methods["evaluate_voice_presence"])
-        self.assertIn("self._auto_paused_empty_vc and self.state == PlayerState.PAUSED", methods["evaluate_voice_presence"])
+        normalized_eval = " ".join(methods["evaluate_voice_presence"].split())
+        self.assertIn(
+            "self._auto_paused_empty_vc and self.state == PlayerState.PAUSED",
+            normalized_eval,
+        )
 
     def test_bot_close_clears_voice_status_before_shutdown(self) -> None:
         src = (ROOT / "src/szeckbot/bot.py").read_text(encoding="utf-8")

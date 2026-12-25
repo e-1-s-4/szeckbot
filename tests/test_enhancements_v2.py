@@ -90,7 +90,13 @@ async def test_send_alert_ssrf_and_cooldown(bot_config: BotConfig) -> None:
             async def __aexit__(self, *args: Any) -> None:
                 return None
 
-        def _fake_post(url: str, json: dict[str, Any], timeout: Any = None) -> _Resp:
+        def _fake_post(
+            url: str,
+            json: dict[str, Any],
+            timeout: Any = None,
+            allow_redirects: bool = True,
+        ) -> _Resp:
+            assert allow_redirects is False
             captured.append({"url": url, "json": json})
             return _Resp()
 
@@ -164,6 +170,7 @@ async def test_soundboard_while_paused_preserves_resume_state(bot_config: BotCon
             orchestrator=None,
             loop=None,
             refresh_now_playing_panel=AsyncMock(),
+            get_guild=lambda _gid: None,
             track_task=lambda coro, name=None: coro.close(),
         )
         player = GuildPlayer(fake_bot, guild_id=100)  # type: ignore[arg-type]

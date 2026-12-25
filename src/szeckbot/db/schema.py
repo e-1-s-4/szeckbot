@@ -37,6 +37,10 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     soundboard_enabled INTEGER NOT NULL DEFAULT 0 CHECK (soundboard_enabled IN (0, 1)),
     locale TEXT NOT NULL DEFAULT 'en' CHECK (locale IN ('en', 'es', 'pt-BR', 'fr', 'de')),
     player_style TEXT NOT NULL DEFAULT 'modern' CHECK (player_style IN ('modern', 'classic')),
+    idle_fallback_type TEXT NOT NULL DEFAULT 'none' CHECK (idle_fallback_type IN ('none', 'playlist', 'radio')),
+    idle_fallback_value TEXT NOT NULL DEFAULT '',
+    np_controls TEXT NOT NULL DEFAULT '',
+    tts_enabled INTEGER NOT NULL DEFAULT 0 CHECK (tts_enabled IN (0, 1)),
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -218,6 +222,7 @@ CREATE TABLE IF NOT EXISTS skip_signals (
     track_key TEXT NOT NULL,
     artist TEXT NOT NULL DEFAULT '',
     skipped_at_seconds REAL NOT NULL DEFAULT 0.0 CHECK (skipped_at_seconds >= 0.0),
+    signal_type TEXT NOT NULL DEFAULT 'skip' CHECK (signal_type IN ('skip', 'dislike')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

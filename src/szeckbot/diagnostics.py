@@ -708,10 +708,9 @@ def check_emoji_pack() -> tuple[str, str]:
                 or (assets_root / "png" / f"{name}.png").is_file()
                 or (assets_root / "png" / f"{name}.gif").is_file()
             )
-            has_svg = (
-                (isinstance(rel_svg, str) and (assets_root / rel_svg).is_file())
-                or (assets_root / "svg" / f"{name}.svg").is_file()
-            )
+            has_svg = (isinstance(rel_svg, str) and (assets_root / rel_svg).is_file()) or (
+                assets_root / "svg" / f"{name}.svg"
+            ).is_file()
             if not has_raster or not has_svg:
                 missing += 1
         if missing:

@@ -109,6 +109,7 @@ class BotConfig:
     lastfm_api_key: str = ""
     lastfm_api_secret: str = ""
     auto_sync_emojis: bool = True
+    disable_youtube: bool = False
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -228,6 +229,11 @@ class BotConfig:
         lastfm_api_key = os.getenv("SZECKBOT_LASTFM_API_KEY", "").strip()
         lastfm_api_secret = os.getenv("SZECKBOT_LASTFM_API_SECRET", "").strip()
         auto_sync_emojis = _parse_bool(os.getenv("SZECKBOT_AUTO_SYNC_EMOJIS"), True)
+        disable_youtube = _parse_bool(os.getenv("SZECKBOT_DISABLE_YOUTUBE"), False)
+        if disable_youtube:
+            default_search_source = "soundcloud"
+            if lavalink_search_prefix.lower().startswith(("ytsearch:", "ytmsearch:")):
+                lavalink_search_prefix = "scsearch:"
 
         return cls(
             discord_token=token,
@@ -272,4 +278,5 @@ class BotConfig:
             lastfm_api_key=lastfm_api_key,
             lastfm_api_secret=lastfm_api_secret,
             auto_sync_emojis=auto_sync_emojis,
+            disable_youtube=disable_youtube,
         )

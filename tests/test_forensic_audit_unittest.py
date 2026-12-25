@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import importlib.util
 import sqlite3
 import sys
-import tempfile
 import types
 import unittest
 from dataclasses import dataclass
@@ -17,7 +15,9 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _load_file_module(mod_name: str, rel_path: str, stubs: dict[str, types.ModuleType] | None = None):
+def _load_file_module(
+    mod_name: str, rel_path: str, stubs: dict[str, types.ModuleType] | None = None
+):
     prev: dict[str, types.ModuleType | None] = {}
     if stubs:
         for k, v in stubs.items():
@@ -96,7 +96,9 @@ def _load_queue():
     return mod, TrackMetadata
 
 
-def _make_track(queue_mod, TrackMetadata, tid: str, title: str, artist: str = "Artist", req_id: int = 100):
+def _make_track(
+    queue_mod, TrackMetadata, tid: str, title: str, artist: str = "Artist", req_id: int = 100
+):
     return queue_mod.QueuedTrack(
         metadata=TrackMetadata(
             track_id=tid,
@@ -145,7 +147,9 @@ class TestPruneVoteSkips(unittest.TestCase):
         player = SimpleNamespace(vote_skips={1, 2, 3, 4, 99})
         vc = SimpleNamespace(
             members=[
-                SimpleNamespace(id=1, bot=False, voice=SimpleNamespace(deaf=False, self_deaf=False)),
+                SimpleNamespace(
+                    id=1, bot=False, voice=SimpleNamespace(deaf=False, self_deaf=False)
+                ),
                 SimpleNamespace(id=2, bot=False, voice=SimpleNamespace(deaf=True, self_deaf=False)),
                 SimpleNamespace(id=3, bot=False, voice=SimpleNamespace(deaf=False, self_deaf=True)),
                 SimpleNamespace(id=4, bot=True, voice=SimpleNamespace(deaf=False, self_deaf=False)),
@@ -310,44 +314,31 @@ class TestDiagnosticsChecks(unittest.TestCase):
         l_status, l_detail = diag.check_locale_catalog()
         self.assertEqual(l_status, "ok", msg=l_detail)
         self.assertIn("5 locales", l_detail)
-        self.assertIn("54 keys", l_detail)
+        self.assertIn("60 keys", l_detail)
 
 
 class TestSafeIntValidation(unittest.TestCase):
     def test_safe_int_rejects_bool_float_and_non_integer_strings(self) -> None:
-        source = (ROOT / "src" / "szeckbot" / "web" / "routes.py").read_text(encoding="utf-8")
-        tree = ast.parse(source)
-        fn_node = next(
-            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_safe_int"
-        )
+        from aiohttp import web
 
-        class FakeHTTPBadRequest(Exception):
-            def __init__(self, *args, **kwargs) -> None:
-                super().__init__(kwargs.get("text") or (args[0] if args else "Bad Request"))
+        from szeckbot.web.routes import _safe_int
 
-        ns = {
-            "Any": object,
-            "re": __import__("re"),
-            "json": __import__("json"),
-            "web": SimpleNamespace(HTTPBadRequest=FakeHTTPBadRequest),
-        }
-        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "routes.py", "exec"), ns)
-        safe_int = ns["_safe_int"]
-
-        self.assertEqual(safe_int(3, "pos"), 3)
-        self.assertEqual(safe_int(" 42 ", "pos"), 42)
-        self.assertEqual(safe_int("-5", "pos"), -5)
-        self.assertEqual(safe_int(None, "pos", default=7), 7)
+        self.assertEqual(_safe_int(3, "pos"), 3)
+        self.assertEqual(_safe_int(" 42 ", "pos"), 42)
+        self.assertEqual(_safe_int("-5", "pos"), -5)
+        self.assertEqual(_safe_int(None, "pos", default=7), 7)
 
         for bad in (True, False, 1.5, 2.0, "1.5", "abc", "", None):
-            with self.assertRaises(FakeHTTPBadRequest, msg=f"Should reject {bad!r}"):
-                safe_int(bad, "pos")
+            with self.assertRaises(web.HTTPBadRequest, msg=f"Should reject {bad!r}"):
+                _safe_int(bad, "pos")
 
 
 class TestFavoritesToggleAtomicity(unittest.TestCase):
     def test_toggle_favorite_adds_and_removes_under_single_lock(self) -> None:
         source = (ROOT / "src" / "szeckbot" / "db" / "repositories.py").read_text(encoding="utf-8")
-        self.assertIn("async def toggle_favorite(self, user_id: int, track: TrackInput) -> bool:", source)
+        self.assertIn(
+            "async def toggle_favorite(self, user_id: int, track: TrackInput) -> bool:", source
+        )
 
         # Verify locking with an in-memory sqlite3 async shim
         class FakeCursor:
@@ -389,25 +380,10 @@ class TestFavoritesToggleAtomicity(unittest.TestCase):
                 )
                 self.conn = FakeConn(raw)
 
-        tree = ast.parse(source)
-        fav_cls = next(
-            n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "FavoritesRepository"
-        )
-        toggle_fn = next(
-            n for n in fav_cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "toggle_favorite"
-        )
-        ns = {
-            "TrackInput": object,
-            "MAX_URL_LEN": 2048,
-            "MAX_TEXT_LEN": 300,
-            "MAX_FAVORITES_PER_USER": 200,
-            "_clip": lambda value, max_len: str(value)[:max_len],
-        }
-        exec(compile(ast.Module(body=[toggle_fn], type_ignores=[]), "repositories.py", "exec"), ns)
-        toggle_favorite = ns["toggle_favorite"]
+        from szeckbot.db.repositories import FavoritesRepository, TrackInput
 
-        repo = SimpleNamespace(_db=FakeDB())
-        track = SimpleNamespace(
+        repo = FavoritesRepository(FakeDB())  # type: ignore[arg-type]
+        track = TrackInput(
             url="https://example.com/abc",
             title="Song",
             artist="Band",
@@ -417,8 +393,8 @@ class TestFavoritesToggleAtomicity(unittest.TestCase):
         )
 
         async def run():
-            added = await toggle_favorite(repo, 42, track)
-            removed = await toggle_favorite(repo, 42, track)
+            added = await repo.toggle_favorite(42, track)
+            removed = await repo.toggle_favorite(42, track)
             return added, removed
 
         added, removed = asyncio.run(run())
@@ -429,7 +405,9 @@ class TestFavoritesToggleAtomicity(unittest.TestCase):
 class TestAuditSourceContracts(unittest.TestCase):
     def test_volume_cap_aligned_to_200(self) -> None:
         player_src = (ROOT / "src" / "szeckbot" / "audio" / "player.py").read_text(encoding="utf-8")
-        lavalink_src = (ROOT / "src" / "szeckbot" / "audio" / "lavalink.py").read_text(encoding="utf-8")
+        lavalink_src = (ROOT / "src" / "szeckbot" / "audio" / "lavalink.py").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("min(200, self.volume)", player_src)
         self.assertIn("max(0, min(200, int(volume)))", lavalink_src)
 
@@ -484,7 +462,13 @@ class TestAuditSourceContracts(unittest.TestCase):
         aiohttp_stub.ClientSession = type("ClientSession", (), {})
         aiohttp_stub.ClientTimeout = type("ClientTimeout", (), {})
         filters_stub = types.ModuleType("szeckbot.audio.filters")
-        filters_stub.FILTER_PRESETS = {"off": {}, "soft": {}, "bassboost": {}, "lofi": {}, "wide": {}}
+        filters_stub.FILTER_PRESETS = {
+            "off": {},
+            "soft": {},
+            "bassboost": {},
+            "lofi": {},
+            "wide": {},
+        }
         ssrf_stub = types.ModuleType("szeckbot.security.ssrf")
         ssrf_stub.SSRFError = Exception
         ssrf_stub._verify_response_peer_ip = lambda _r: None
@@ -510,7 +494,9 @@ class TestAuditSourceContracts(unittest.TestCase):
         self.assertEqual(plan.era_hint, "1990s")
         self.assertTrue(any("1990s" in q for q in plan.search_queries))
 
-        empty_low = dj_mod.plan_smart_dj_deterministic("", energy_override="low", era_override="80s")
+        empty_low = dj_mod.plan_smart_dj_deterministic(
+            "", energy_override="low", era_override="80s"
+        )
         self.assertEqual(empty_low.energy_level, "low")
         self.assertEqual(empty_low.era_hint, "1980s")
         self.assertEqual(empty_low.suggested_filter, "soft")

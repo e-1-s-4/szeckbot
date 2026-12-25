@@ -1540,7 +1540,7 @@ if discord is not None:  # pragma: no cover - requires discord.py runtime
                     )
                 except Exception as exc:
                     self._connected = False
-                    logger.warning(
+                    log.warning(
                         "Failed to dispatch Lavalink voice update for guild %s: %s",
                         self.guild.id,
                         exc,

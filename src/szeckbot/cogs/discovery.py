@@ -519,6 +519,82 @@ class DiscoveryCog(commands.Cog):
             embed.set_thumbnail(url=chosen[0].metadata.thumbnail_url)
         await interaction.followup.send(embed=embed)
 
+    @app_commands.command(
+        name="notforme",
+        description="Tell Autoplay to avoid the current track and artist ('Not for me')",
+    )
+    @app_commands.describe(
+        skip="Also skip the current track immediately (default: False)",
+        undo="Remove a previous 'Not for me' mark for the current track",
+    )
+    async def notforme_cmd(
+        self,
+        interaction: discord.Interaction,
+        skip: bool = False,
+        undo: bool = False,
+    ) -> None:
+        vc = await ensure_same_voice(interaction, require_bot_connected=True)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.for_interaction(interaction)
+        if player.current is None:
+            await interaction.response.send_message(
+                embed=error_embed("Idle", "No track is currently playing."),
+                ephemeral=True,
+            )
+            return
+        skip_repo = getattr(self.bot, "skip_signal_repo", None)
+        if skip_repo is None:
+            await interaction.response.send_message(
+                embed=error_embed("Unavailable", "Autoplay feedback tracking is unavailable."),
+                ephemeral=True,
+            )
+            return
+        meta = player.current.metadata
+        if undo:
+            removed = await skip_repo.remove_dislike(
+                guild_id=interaction.guild.id, track_key=meta.webpage_url
+            )
+            msg = (
+                f"Removed **Not for me** mark for **{escape_discord_md(meta.title, max_len=80)}**."
+                if removed
+                else f"**{escape_discord_md(meta.title, max_len=80)}** was not marked as Not for me."
+            )
+            await interaction.response.send_message(
+                embed=info_embed("Feedback Updated", msg), ephemeral=True
+            )
+            return
+
+        await skip_repo.record_dislike(
+            guild_id=interaction.guild.id,
+            track_key=meta.webpage_url,
+            artist=meta.artist or "",
+        )
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if skip and can_control_track(interaction.user, player, settings):
+            await interaction.response.defer(ephemeral=True)
+            await player.skip()
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Not for Me",
+                    f"Marked **{escape_discord_md(meta.title, max_len=80)}** to avoid in Autoplay and skipped it.",
+                ),
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=success_embed(
+                "Not for Me",
+                f"Got it — Autoplay will avoid **{escape_discord_md(meta.title, max_len=80)}**"
+                f"{f' and **{escape_discord_md(meta.artist, max_len=50)}**' if meta.artist and meta.artist != 'Unknown' else ''}.",
+            ),
+            ephemeral=True,
+        )
+
 
 class DiscoverRadioCog(
     commands.GroupCog,
@@ -614,9 +690,7 @@ class DiscoverRadioCog(
             ):
                 continue
             try:
-                check_blocked_content(
-                    f"{cand.title} {cand.artist} {cand.webpage_url}", settings
-                )
+                check_blocked_content(f"{cand.title} {cand.artist} {cand.webpage_url}", settings)
             except ValueError:
                 continue
             candidates.append(cand)

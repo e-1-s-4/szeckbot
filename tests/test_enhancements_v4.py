@@ -250,6 +250,12 @@ async def test_spotify_100_track_playlist_preview_and_deferred_resolution(
             meta.needs_stream_refresh = False
             return meta
 
+        async def fake_validate_url(url: str, **_kwargs: Any) -> str:
+            return url
+
+        monkeypatch.setattr(
+            "szeckbot.providers.resolver.validate_http_url_async", fake_validate_url
+        )
         monkeypatch.setattr(resolver._metadata, "resolve", fake_resolve)
         monkeypatch.setattr(resolver._ytdlp, "search_best_match", fake_search_best_match)
         monkeypatch.setattr(resolver._ytdlp, "resolve_stream", fake_resolve_stream)

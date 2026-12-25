@@ -40,6 +40,10 @@ class GuildSettings:
     voice_ducking: bool = False
     duck_volume_pct: int = 20
     message_pruning: bool = False
+    idle_fallback_type: str = "none"
+    idle_fallback_value: str = ""
+    np_controls: str = ""
+    tts_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
