@@ -15,6 +15,7 @@ from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.audio.state import PlayerState
 from szeckbot.bot import Szeckbot
 from szeckbot.config import BotConfig
+from szeckbot.db.database import DatabaseManager
 from szeckbot.db.models import GuildSettings
 from szeckbot.providers.models import TrackMetadata
 
@@ -203,3 +204,45 @@ async def test_247_holds_and_plays_while_empty_voice_channel() -> None:
     assert player.state == PlayerState.PLAYING
     assert vc.is_paused() is False
     assert player._auto_paused_empty_vc is False
+
+
+async def test_localized_user_locale_applies_to_playback_and_queue_commands(
+    db_manager: DatabaseManager,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from helpers import FakeInteraction, FakeMember
+    from szeckbot.cogs.playback import PlaybackCog
+    from szeckbot.cogs.queue import QueueCog
+    from test_playback_cog import _make_env
+    from test_playback_cog import _track as _playback_track
+
+    bot, player, guild, ch, _user = await _make_env(db_manager)
+    await bot.settings_repo.update_settings(80, locale="en")
+    admin = FakeMember(901, "Admin", admin=True, guild_obj=guild, voice_channel=ch)
+    ch.members = [admin]
+    await bot.user_prefs_repo.update_preferences(admin.id, locale="es")
+
+    playback = PlaybackCog(bot)  # type: ignore[arg-type]
+    player.pause = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    pause = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await playback.pause_cmd.callback(playback, pause)  # type: ignore[arg-type]
+    assert "Reproducción en pausa" in pause.response.sent[0]["embed"].description
+
+    player.set_volume = AsyncMock(return_value=55)  # type: ignore[method-assign]
+    volume = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await playback.volume_cmd.callback(playback, volume, 55)  # type: ignore[arg-type]
+    assert "Volumen ajustado a **55%**" in volume.response.sent[0]["embed"].description
+
+    queue_cog = QueueCog(bot)  # type: ignore[arg-type]
+    player.queue.add_many([_playback_track(1), _playback_track(2)])
+    shuffled = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await queue_cog.shuffle_cmd.callback(queue_cog, shuffled)  # type: ignore[arg-type]
+    assert "Se mezclaron **2** pistas" in shuffled.response.sent[0]["embed"].description
+
+    # Guild locale applies when the user has no personal override.
+    await bot.settings_repo.update_settings(80, locale="fr")
+    await bot.user_prefs_repo.update_preferences(admin.id, locale="")
+    fallback = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await playback.pause_cmd.callback(playback, fallback)  # type: ignore[arg-type]
+    assert "Lecture en pause." in fallback.response.sent[0]["embed"].description

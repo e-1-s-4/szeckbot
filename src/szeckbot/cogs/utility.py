@@ -21,7 +21,7 @@ from discord.ext import commands
 from szeckbot import __version__
 from szeckbot.audio.ffmpeg import active_ffmpeg_count, get_ffmpeg_cap
 from szeckbot.diagnostics import run_preflight
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.ui.views import HelpView
@@ -315,7 +315,8 @@ class UtilityCog(commands.Cog):
             channel=interaction.channel,
             youtube_enabled=yt_enabled,
         )
-        embed = info_embed("Getting Started with Szeckbot", intro)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
+        embed = info_embed(translate("start_title", locale=loc), intro)
         embed.add_field(name="Server Setup Check", value="\n".join(checks), inline=False)
         embed.add_field(
             name="Useful Commands",

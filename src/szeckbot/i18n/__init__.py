@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 SUPPORTED_LOCALES: tuple[str, ...] = ("en", "es", "pt-BR", "fr", "de")
 
 LOCALE_NAMES: dict[str, str] = {
@@ -54,7 +56,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "sleep_off": "Sleep timer disabled.",
         "sleep_after_track": "Playback will stop after the current track finishes.",
         "sleep_minutes": "Sleep timer set for **{minutes} minutes**.",
-        "favorite_added": "Saved **{title}** to your favorites.",
+        "favorite_added": "Added **{title}** to your favorites.",
         "favorite_removed": "Removed **{title}** from your favorites.",
         "lyrics_not_found": "No LRCLIB lyrics found for **{title}**.",
         "lyrics_shown": "Inline lyrics enabled.",
@@ -349,3 +351,15 @@ def translate(key: str, *, locale: str = "en", **kwargs: object) -> str:
         except Exception:
             return template
     return template
+
+
+async def resolve_user_locale(bot: Any, user_id: int, guild_locale: str = "") -> str:
+    """Resolve a user's personal locale with the guild locale as fallback."""
+    repo = getattr(bot, "user_prefs_repo", None)
+    if repo is None:
+        return resolve_locale(guild_locale)
+    try:
+        prefs = await repo.get_preferences(user_id)
+    except Exception:
+        return resolve_locale(guild_locale)
+    return resolve_locale(getattr(prefs, "locale", ""), guild_locale)

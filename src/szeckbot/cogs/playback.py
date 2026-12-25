@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import LoopMode, QueuedTrack
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.security.moderation import (
     check_blocked_content,
@@ -575,17 +575,17 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or the track requester can pause."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         if await player.pause():
-            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
-            loc = resolve_locale(prefs.locale, settings.locale)
             await interaction.response.send_message(
                 embed=info_embed("Paused", translate("paused", locale=loc))
             )
@@ -606,17 +606,17 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or the track requester can resume."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         if await player.resume():
-            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
-            loc = resolve_locale(prefs.locale, settings.locale)
             await interaction.response.send_message(
                 embed=success_embed("Resumed", translate("resumed", locale=loc))
             )
@@ -637,9 +637,10 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", "There is no active track to skip."),
+                embed=error_embed("Nothing Playing", translate("idle", locale=loc)),
                 ephemeral=True,
             )
             return
@@ -648,7 +649,16 @@ class PlaybackCog(commands.Cog):
             await interaction.response.defer()
             skipped = await player.skip()
             title = skipped.metadata.title if skipped else "Track"
-            await interaction.followup.send(embed=info_embed("Skipped", f"Skipped **{title}**."))
+            await interaction.followup.send(
+                embed=info_embed(
+                    "Skipped",
+                    translate(
+                        "skipped",
+                        locale=loc,
+                        title=escape_discord_md(title, fallback="Track"),
+                    ),
+                )
+            )
             return
 
         threshold = compute_vote_skip_threshold(vc, settings.vote_skip_ratio)
@@ -661,7 +671,13 @@ class PlaybackCog(commands.Cog):
             title = skipped.metadata.title if skipped else "Track"
             await interaction.followup.send(
                 embed=info_embed(
-                    "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
+                    "Vote Skip Passed",
+                    translate(
+                        "skipped",
+                        locale=loc,
+                        title=escape_discord_md(title, fallback="Track"),
+                    )
+                    + f" ({votes}/{threshold})",
                 )
             )
         else:
@@ -671,7 +687,13 @@ class PlaybackCog(commands.Cog):
             await interaction.response.send_message(
                 embed=info_embed(
                     "Vote Skip Recorded",
-                    f"{votes}/{threshold} votes needed to skip **{player.current.metadata.title}**.",
+                    translate(
+                        "vote_skip_recorded",
+                        locale=loc,
+                        votes=votes,
+                        threshold=threshold,
+                        title=escape_discord_md(player.current.metadata.title, fallback="Track"),
+                    ),
                 )
             )
 
@@ -688,17 +710,19 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not is_dj_or_admin(interaction.user, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or server manager can `/forceskip`."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_only", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", "There is no active track to skip."),
+                embed=error_embed("Nothing Playing", translate("idle", locale=loc)),
                 ephemeral=True,
             )
             return
@@ -712,7 +736,16 @@ class PlaybackCog(commands.Cog):
             f"Force-skipped **{title}**.",
             actor_id=interaction.user.id,
         )
-        await interaction.followup.send(embed=info_embed("Force Skipped", f"Skipped **{title}**."))
+        await interaction.followup.send(
+            embed=info_embed(
+                "Force Skipped",
+                translate(
+                    "skipped",
+                    locale=loc,
+                    title=escape_discord_md(title, fallback="Track"),
+                ),
+            )
+        )
 
     @app_commands.command(name="previous", description="Play the previous track from history")
     async def previous_cmd(self, interaction: discord.Interaction) -> None:
@@ -725,10 +758,12 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or track requester can go back."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -737,7 +772,7 @@ class PlaybackCog(commands.Cog):
         prev = await player.previous()
         if prev is None:
             await interaction.followup.send(
-                embed=error_embed("No Previous Track", "Playback history is empty."),
+                embed=error_embed("No Previous Track", translate("no_history", locale=loc)),
                 ephemeral=True,
             )
             return
@@ -829,17 +864,22 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change volume."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         new_vol = await player.set_volume(level)
         await interaction.response.send_message(
-            embed=success_embed("Volume Updated", f"Volume set to **{new_vol}%**.")
+            embed=success_embed(
+                "Volume Updated",
+                translate("volume_updated", locale=loc, volume=new_vol),
+            )
         )
 
     @app_commands.command(name="loop", description="Set loop mode (off, track, queue)")
@@ -863,20 +903,25 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change loop mode."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         chosen = LoopMode(mode.value)
         await player.set_loop_mode(chosen)
+        loop_key = {
+            LoopMode.OFF: "loop_off",
+            LoopMode.TRACK: "loop_track",
+            LoopMode.QUEUE: "loop_queue",
+        }[chosen]
         await interaction.response.send_message(
-            embed=success_embed(
-                "Loop Mode Updated", f"Loop mode is now **{chosen.value.title()}**."
-            )
+            embed=success_embed("Loop Mode Updated", translate(loop_key, locale=loc))
         )
 
     @app_commands.command(
@@ -895,10 +940,12 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can toggle autoplay."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -908,7 +955,7 @@ class PlaybackCog(commands.Cog):
         await interaction.response.send_message(
             embed=success_embed(
                 "Autoplay Radio",
-                f"Autoplay is now **{'Enabled' if state else 'Disabled'}**.",
+                translate("autoplay_on" if state else "autoplay_off", locale=loc),
             )
         )
 
@@ -927,15 +974,19 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                embed=error_embed("Nothing Playing", translate("idle", locale=loc)),
                 ephemeral=True,
             )
             return
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "Only a DJ or requester can seek."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -953,7 +1004,10 @@ class PlaybackCog(commands.Cog):
                 )
             except ValueError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Invalid Timestamp", str(exc)),
+                    embed=error_embed(
+                        "Invalid Timestamp",
+                        translate("seek_invalid", locale=loc) + f" ({exc})",
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -962,11 +1016,23 @@ class PlaybackCog(commands.Cog):
         try:
             landed = await player.seek(target_seconds)
             await interaction.followup.send(
-                embed=success_embed("Seeked", f"Jumped to `{format_duration(landed)}`.")
+                embed=success_embed(
+                    "Seeked",
+                    translate(
+                        "seeked",
+                        locale=loc,
+                        position=f"`{format_duration(landed)}`",
+                    ),
+                )
             )
         except Exception as exc:
+            message = str(exc)
+            key = "seek_live_unavailable" if "live" in message.lower() else None
             await interaction.followup.send(
-                embed=error_embed("Seek Failed", str(exc)),
+                embed=error_embed(
+                    "Seek Failed",
+                    translate(key, locale=loc) if key else message,
+                ),
                 ephemeral=True,
             )
 
@@ -1192,10 +1258,12 @@ class PlaybackCog(commands.Cog):
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can set a sleep timer."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1204,23 +1272,22 @@ class PlaybackCog(commands.Cog):
         if end_of_track:
             await player.set_sleep_timer(end_of_track=True)
             await interaction.response.send_message(
-                embed=success_embed(
-                    "Sleep Timer Set", "Szeckbot will disconnect when the current track finishes."
-                )
+                embed=success_embed("Sleep Timer Set", translate("sleep_after_track", locale=loc))
             )
             return
 
         if minutes is None or minutes == 0:
             await player.set_sleep_timer(minutes=0)
             await interaction.response.send_message(
-                embed=info_embed("Sleep Timer Cancelled", "Sleep timer has been cleared.")
+                embed=info_embed("Sleep Timer Cancelled", translate("sleep_off", locale=loc))
             )
             return
 
         await player.set_sleep_timer(minutes=minutes)
         await interaction.response.send_message(
             embed=success_embed(
-                "Sleep Timer Set", f"Szeckbot will stop and leave in **{minutes} minute(s)**."
+                "Sleep Timer Set",
+                translate("sleep_minutes", locale=loc, minutes=minutes),
             )
         )
 
@@ -1311,10 +1378,12 @@ class PlaybackCog(commands.Cog):
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not getattr(settings, "tts_enabled", False):
+            loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
             await interaction.response.send_message(
                 embed=error_embed(
                     "TTS Disabled",
-                    "Text-to-speech is turned off on this server. A server admin can enable it with `/setup tts enabled:True`.",
+                    translate("tts_disabled", locale=loc)
+                    + " Use `/setup tts enabled:True` to enable it.",
                 ),
                 ephemeral=True,
             )

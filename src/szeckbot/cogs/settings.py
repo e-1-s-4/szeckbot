@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.i18n import LOCALE_NAMES, SUPPORTED_LOCALES, translate
+from szeckbot.i18n import LOCALE_NAMES, SUPPORTED_LOCALES, resolve_user_locale, translate
 from szeckbot.providers.registry import DEFAULT_PROVIDERS
 from szeckbot.security.moderation import (
     log_audit_event,
@@ -810,6 +810,8 @@ class SetupCog(
             idle_fallback_type=chosen_mode,
             idle_fallback_value=clean_val if chosen_mode != "none" else "",
         )
+        current_settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, current_settings.locale)
         await log_audit_event(
             self.bot,
             interaction.guild.id,
@@ -819,13 +821,21 @@ class SetupCog(
         )
         if chosen_mode == "none":
             await interaction.response.send_message(
-                embed=success_embed("Idle Fallback Disabled", "Playback will stop when idle.")
+                embed=success_embed(
+                    "Idle Fallback Disabled",
+                    translate("idle_fallback_disabled", locale=loc),
+                )
             )
             return
         await interaction.response.send_message(
             embed=success_embed(
                 "Idle Fallback Updated",
-                f"When the queue and autoplay run out, Szeckbot will play **{chosen_mode}: {clean_val}**.",
+                translate(
+                    "idle_fallback_updated",
+                    locale=loc,
+                    mode=chosen_mode,
+                    value=clean_val,
+                ),
             )
         )
 
