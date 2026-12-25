@@ -14,15 +14,15 @@ Environment installed: Python 3.12.3 venv (`.venv`), FFmpeg 6.1.1, libopus 1.4, 
 - Frontend: `npm test` 23/23, `tsc`, `eslint`, production build pass
 - Reproduced: Compose `config` fails on missing `LAVALINK_SERVER_PASSWORD`; `npm audit --omit=dev` 2 high via zod; `package.json` name `ai-studio-applet`; `bun.lock` tracked; no tracked `package-lock.json`; Google fonts fetched at build.
 
-## Phase 1: Known problems 1–8 (in progress)
-- [ ] 1. Docker Compose optional Lavalink validation + CI config check
-- [ ] 2. Configurable message content intent + PrivilegedIntentsRequired handling + request-channel diagnostics
-- [ ] 3. Last.fm end-to-end (link, now-playing, scrobble, unlink, encrypted session key)
-- [ ] 4. Clock-dependent test fix
+## Phase 1: Known problems 1–8 (done)
+- [x] 1. Compose omits Lavalink settings safely; `lavalink/entrypoint.sh` rejects missing/default passwords; CI runs `docker compose config` (default + lavalink profiles). Verified locally.
+- [x] 2. `SZECKBOT_MESSAGE_CONTENT_INTENT` (default false), `PrivilegedIntentsRequired` caught with clear exit code 2 message, request-channel command refuses with portal/env steps when intent off, startup warns for existing request channels.
+- [x] 3. Last.fm: `/lastfm link|status|unlink`, auth.getToken/getSession, encrypted session-key storage via PyNaCl SecretBox (`SZECKBOT_SESSION_SECRET` or token-derived key), Now Playing on track start + scrobble on end/skip/stop with Last.fm eligibility rules, privacy export/delete integration, preflight warning. **Test verified** (no live Last.fm credentials).
+- [x] 4. Clock-dependent session recap test now uses fake monotonic clock and asserts duration.
 - [ ] 5. (Phase 2) coverage & cog tests
-- [ ] 6. npm only: commit package-lock, delete bun.lock, CI npm ci + audit
-- [ ] 7. Remove unused deps, rename package, resolve/assess zod advisory
-- [ ] 8. Self-host fonts
+- [x] 6. npm only: `package-lock.json` committed with package name `szeckbot` v2.5.1; removed `bun.lock`, `deno.lock`; CI uses strict `npm ci` + `npm audit --omit=dev --audit-level=high`.
+- [x] 7. Removed unused `@google/genai`, `@hookform/resolvers`, `firebase-tools` (+ unused cva/typography/tw-animate-css); overrode `zod` to `^4.6.7` (SDK runtime bundles its own zod and only type-imports external zod; build+tsc+SDK import verified, audit 0).
+- [x] 8. Self-hosted Plus Jakarta Sans & JetBrains Mono via `next/font/local` in `app/fonts/` with OFL licenses; production build verified.
 
 ## Phase 2: Systematic bug hunt
 Pending
