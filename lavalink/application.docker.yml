@@ -121,9 +121,9 @@ logging:
     dev.lavalink.youtube: INFO
   request:
     enabled: true
-    includeClientIp: true
+    includeClientIp: false
     headers: false
-    query: true
+    query: false
     payload: false
   logback:
     rollingpolicy:

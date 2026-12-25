@@ -35,6 +35,8 @@ from szeckbot.security import (
         "fe80::1%eth0",
         "fc00::1",
         "::ffff:127.0.0.1",
+        "2002:7f00:0001::",
+        "64:ff9b::7f00:1",
     ],
 )
 def test_disallowed_ips_blocked(ip_str: str) -> None:
@@ -134,6 +136,45 @@ async def test_safe_fetch_blocks_redirect_to_loopback() -> None:
             "https://public.example.com/start",
             resolver=resolver,
         )
+
+
+async def test_safe_fetch_strips_credentials_on_cross_origin_redirect() -> None:
+    async def resolver(host: str, port: int) -> list[str]:
+        return ["93.184.216.34"]
+
+    seen_headers: list[dict[str, str]] = []
+
+    class _HeaderCapturingSession:
+        def __init__(self, responses: list[_FakeResponse]) -> None:
+            self._responses = list(responses)
+
+        def get(self, url: str, **kwargs: Any) -> _FakeResponse:
+            seen_headers.append(dict(kwargs.get("headers") or {}))
+            return self._responses.pop(0)
+
+    session = _HeaderCapturingSession(
+        [
+            _FakeResponse(302, {"Location": "https://cdn.other.example/file.png"}),
+            _FakeResponse(200, {"Content-Type": "image/png"}, b"ok"),
+        ]
+    )
+    status, _, body = await safe_fetch_bytes(
+        session,  # type: ignore[arg-type]
+        "https://api.example.com/artwork",
+        headers={
+            "Authorization": "Bearer secret",
+            "Cookie": "sid=abc",
+            "Accept": "image/png",
+        },
+        resolver=resolver,
+    )
+    assert status == 200
+    assert body == b"ok"
+    assert len(seen_headers) == 2
+    assert "Authorization" in seen_headers[0]
+    assert "Authorization" not in seen_headers[1]
+    assert "Cookie" not in seen_headers[1]
+    assert seen_headers[1].get("Accept") == "image/png"
 
 
 def test_token_redaction_and_log_filter() -> None:

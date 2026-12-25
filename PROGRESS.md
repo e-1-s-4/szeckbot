@@ -35,3 +35,10 @@
 
 - `docker compose build` / `docker build` (Docker daemon not installed)
 - Live Discord voice, DAVE E2EE audio over real voice gateway, Stage channels, OAuth2 callback, Activity iframe, Lavalink v4 live failover, and 50-server soak/latency benchmarks (no Discord token or live Lavalink/bot host)
+
+## Follow-up Hardening Pass (2026-12-25, AI Studio Container)
+
+- **Environment:** Node.js `22.24.0`, npm, FFmpeg, and system Python `3.11.2` (no `.venv`, `pytest`, `ruff`, `mypy`, `deno`, or `docker` in this container).
+- **Changes Applied:** Removed stale `bun.lock`; hardened `docker-compose.yml` (`LAVALINK_SERVER_PASSWORD:?...`) and `lavalink/application.docker.yml` (disabled client IP/query logging); hardened `src/szeckbot/security/ssrf.py` (6to4/Teredo IPv6 + cross-origin redirect header stripping); fixed Deezer collection silent OG fallback and validated thumbnail extraction in `src/szeckbot/providers/metadata_resolver.py`; fixed `_try_subscribe` lock race in `src/szeckbot/web/ws.py`, wildcard bind host `wsUrl` resolution in `src/szeckbot/web/routes.py` and `lib/bot-api.ts`, and CORS `PUT` + `Access-Control-Max-Age` in `src/szeckbot/web/server.py`; added 25s WebSocket ping keepalives, `referrerPolicy="no-referrer"`, `<html lang>` sync, and vote-skip aria/title clarity in `app/page.tsx`, `components/activity/ActivityApp.tsx`, and `components/dashboard/LivePlayerConsole.tsx`; added regression tests in `tests/test_security.py`, `tests/test_providers_v2.py`, and `lib/bot-api.test.ts`.
+- **Verified Here:** `python3 -m py_compile` on all modified Python files, `python3 scripts/check_sync.py` (0 drift), `npm test` (`23/23`), `npx tsc --noEmit`, `npm run lint`, and `NODE_ENV=production npm run build`.
+- **Not Re-verified Here:** `pytest`, `ruff`, `mypy`, `pip-audit`, `verify_audio_harness.py` (Python 3.12+ `.venv` not present in this container), Docker builds, and live Discord/Lavalink integrations.

@@ -664,12 +664,20 @@ export function ActivityApp() {
 
   // WebSocket live subscription
   useEffect(() => {
-    if (!boot || boot.mode === "unconfigured" || !selectedGuildId || !boot.wsUrl) {
+    if (!boot || boot.mode === "unconfigured" || !selectedGuildId) {
       return;
     }
     let cancelled = false;
     let attempt = 0;
     let timer: number | null = null;
+    let pingTimer: number | null = null;
+
+    const clearPing = () => {
+      if (pingTimer !== null) {
+        window.clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
 
     const connect = () => {
       if (cancelled) {
@@ -700,6 +708,12 @@ export function ActivityApp() {
             botIndex: selectedBotIndex,
           }),
         );
+        clearPing();
+        pingTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, 25000);
       };
 
       ws.onmessage = (evt) => {
@@ -781,6 +795,7 @@ export function ActivityApp() {
       };
 
       ws.onclose = () => {
+        clearPing();
         setWsConnected(false);
         wsRef.current = null;
         if (!cancelled) {
@@ -805,6 +820,7 @@ export function ActivityApp() {
     return () => {
       cancelled = true;
       setWsConnected(false);
+      clearPing();
       if (timer !== null) {
         window.clearTimeout(timer);
       }

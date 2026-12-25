@@ -64,8 +64,15 @@ def is_disallowed_ip(raw_ip: str) -> bool:
     except ValueError:
         return True
 
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif addr.sixtofour is not None and is_disallowed_ip(str(addr.sixtofour)):
+            return True
+        elif addr.teredo is not None:
+            server_ip, client_ip = addr.teredo
+            if is_disallowed_ip(str(server_ip)) or is_disallowed_ip(str(client_ip)):
+                return True
 
     if (
         addr.is_private
@@ -278,11 +285,12 @@ async def safe_fetch_bytes(
     """Fetch an HTTP(S) resource while validating initial and redirect URLs against SSRF."""
     current_url = await validate_http_url_async(url, allowed_hosts=allowed_hosts, resolver=resolver)
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    req_headers: dict[str, str] | None = dict(headers) if headers is not None else None
 
     for _ in range(max_redirects + 1):
         async with session.get(
             current_url,
-            headers=headers,
+            headers=req_headers,
             timeout=timeout,
             allow_redirects=False,
         ) as resp:
@@ -291,10 +299,22 @@ async def safe_fetch_bytes(
                 location = resp.headers.get("Location")
                 if not location:
                     raise SSRFError("Redirect response missing Location header.")
+                prev_parsed = urlparse(current_url)
                 next_url = urljoin(current_url, location)
                 current_url = await validate_http_url_async(
                     next_url, allowed_hosts=allowed_hosts, resolver=resolver
                 )
+                next_parsed = urlparse(current_url)
+                if req_headers and (
+                    prev_parsed.scheme.lower() != next_parsed.scheme.lower()
+                    or (prev_parsed.hostname or "").lower() != (next_parsed.hostname or "").lower()
+                    or prev_parsed.port != next_parsed.port
+                ):
+                    req_headers = {
+                        k: v
+                        for k, v in req_headers.items()
+                        if k.lower() not in {"authorization", "proxy-authorization", "cookie"}
+                    }
                 continue
 
             chunks: list[bytes] = []

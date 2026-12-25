@@ -452,9 +452,9 @@ class WebSocketHub:
                 await sub.ws.send_json({"type": "error", "error": str(exc)})
             return
 
-        old_key = (sub.guild_id, sub.bot_index) if sub.guild_id is not None else None
         new_key = (guild_id, safe_bidx)
         async with self._lock:
+            old_key = (sub.guild_id, sub.bot_index) if sub.guild_id is not None else None
             sub.guild_id = guild_id
             sub.bot_index = safe_bidx
             self._move_sub_bucket(sub, old_key, new_key)

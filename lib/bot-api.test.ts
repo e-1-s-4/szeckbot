@@ -4,6 +4,7 @@ import {
   clampLyricOffset,
   findActiveLyricIndex,
   resolveEffectiveSpeed,
+  resolveWebSocketUrl,
   type FilterProfilePayload,
 } from "./bot-api.ts";
 
@@ -130,4 +131,42 @@ test("clampLyricOffset bounds and rounds per-track lyric offsets", () => {
   assert.equal(clampLyricOffset(25), 10);
   assert.equal(clampLyricOffset(-99), -10);
   assert.equal(clampLyricOffset(Number.NaN), 0);
+});
+
+test("resolveWebSocketUrl rewrites wildcard hosts and upgrades ws on https origins", () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  try {
+    (globalThis as { window?: unknown }).window = {
+      location: {
+        hostname: "dashboard.example.com",
+        host: "dashboard.example.com",
+        protocol: "https:",
+      },
+    };
+    assert.equal(
+      resolveWebSocketUrl("ws://0.0.0.0:8765/ws"),
+      "wss://dashboard.example.com:8765/ws",
+    );
+    assert.equal(
+      resolveWebSocketUrl("ws://[::]:8765/ws", "tok123"),
+      "wss://dashboard.example.com:8765/ws?token=tok123",
+    );
+    assert.equal(
+      resolveWebSocketUrl(""),
+      "wss://dashboard.example.com:8765/ws",
+    );
+    (globalThis as { window?: unknown }).window = {
+      location: {
+        hostname: "12345.discordsays.com",
+        host: "12345.discordsays.com",
+        protocol: "https:",
+      },
+    };
+    assert.equal(
+      resolveWebSocketUrl("ws://127.0.0.1:8765/ws"),
+      "wss://12345.discordsays.com/.proxy/ws",
+    );
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
 });

@@ -734,9 +734,16 @@ class ApiRouter:
         oauth_ready = bool(
             self.bot.config.discord_client_id and self.bot.config.discord_client_secret
         )
-        ws_url = self.bot.config.public_ws_url or (
-            f"ws://{self.bot.config.api_host}:{self.bot.config.api_port}/ws"
-        )
+        if self.bot.config.public_ws_url:
+            ws_url = self.bot.config.public_ws_url
+        else:
+            api_host = (self.bot.config.api_host or "").strip()
+            if api_host in {"", "0.0.0.0", "::", "[::]"}:
+                req_host = (request.headers.get("X-Forwarded-Host") or request.host or "").split(",")[0].strip()
+                host_only = req_host.rsplit(":", 1)[0].strip("[]") if req_host else ""
+                api_host = host_only if host_only and host_only not in {"0.0.0.0", "::"} else "127.0.0.1"
+            ws_scheme = "wss" if self.bot.config.public_url.startswith("https://") else "ws"
+            ws_url = f"{ws_scheme}://{api_host}:{self.bot.config.api_port}/ws"
         if sess is None:
             return web.json_response(
                 {

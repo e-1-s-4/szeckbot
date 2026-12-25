@@ -276,11 +276,14 @@ class MetadataResolver:
             if status == 200 and isinstance(data, dict) and data.get("title"):
                 title = sanitize_input_text(str(data["title"]), max_length=200)
                 author = sanitize_input_text(str(data.get("author_name") or ""), max_length=120)
+                raw_thumb = data.get("thumbnail_url")
+                thumb_url = validate_thumbnail_url(str(raw_thumb)) if raw_thumb else None
                 return MetadataQuery(
                     title=title,
                     artist=author,
                     source_provider="spotify",
                     source_url=url,
+                    thumbnail_url=thumb_url,
                 )
         except Exception as exc:
             logger.debug("Spotify oEmbed lookup failed, falling back to OG tags: %s", exc)
@@ -329,6 +332,13 @@ class MetadataResolver:
                         dur = (
                             int(data["duration"]) if isinstance(data.get("duration"), int) else None
                         )
+                        album_obj = data.get("album")
+                        raw_cover = (
+                            album_obj.get("cover_big") or album_obj.get("cover_medium")
+                            if isinstance(album_obj, dict)
+                            else None
+                        )
+                        thumb_url = validate_thumbnail_url(str(raw_cover)) if raw_cover else None
                         if title:
                             return MetadataQuery(
                                 title=title,
@@ -336,6 +346,7 @@ class MetadataResolver:
                                 source_provider="deezer",
                                 source_url=url,
                                 duration=dur,
+                                thumbnail_url=thumb_url,
                             )
                     else:
                         col_title = sanitize_input_text(
@@ -350,6 +361,10 @@ class MetadataResolver:
                             str(tracks_obj.get("next") or "").strip()
                             if isinstance(tracks_obj, dict)
                             else ""
+                        )
+                        raw_col_cover = data.get("cover_big") or data.get("picture_big")
+                        col_thumb = (
+                            validate_thumbnail_url(str(raw_col_cover)) if raw_col_cover else None
                         )
                         parsed: list[MetadataQuery] = []
                         pages = 0
@@ -376,6 +391,15 @@ class MetadataResolver:
                                     else None
                                 )
                                 t_link = str(row.get("link") or "").strip() or url
+                                t_album = row.get("album")
+                                t_cover = (
+                                    t_album.get("cover_medium") or t_album.get("cover")
+                                    if isinstance(t_album, dict)
+                                    else None
+                                )
+                                t_thumb = (
+                                    validate_thumbnail_url(str(t_cover)) if t_cover else col_thumb
+                                )
                                 if t_title:
                                     parsed.append(
                                         MetadataQuery(
@@ -384,6 +408,7 @@ class MetadataResolver:
                                             source_provider="deezer",
                                             source_url=t_link,
                                             duration=t_dur,
+                                            thumbnail_url=t_thumb,
                                         )
                                     )
                             if not next_url or len(parsed) >= max_items or pages >= 3:
@@ -413,6 +438,13 @@ class MetadataResolver:
                             )
             except Exception as exc:
                 logger.debug("Deezer public API lookup failed: %s", exc)
+
+            if entity_type in {"album", "playlist"}:
+                raise TrackNotFoundError(
+                    f"Could not read tracks from this Deezer {entity_type}. It may be private, "
+                    "region-restricted, or temporarily unavailable. Try sharing individual track "
+                    "links or searching songs by title."
+                )
 
         return await self._resolve_opengraph(
             session,
@@ -495,6 +527,8 @@ class MetadataResolver:
 
         dur_raw: Any = tags.get("music:duration")
         dur_sec = int(dur_raw) if isinstance(dur_raw, str) and dur_raw.isdigit() else None
+        raw_og_image = tags.get("og:image")
+        thumb_url = validate_thumbnail_url(raw_og_image) if raw_og_image else None
 
         return MetadataQuery(
             title=title,
@@ -502,4 +536,5 @@ class MetadataResolver:
             source_provider=source_provider,
             source_url=url,
             duration=dur_sec,
+            thumbnail_url=thumb_url,
         )

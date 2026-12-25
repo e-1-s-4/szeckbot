@@ -1121,6 +1121,7 @@ export function LivePlayerConsole({
                   <img
                     src={current.thumbnailUrl}
                     alt={current.title}
+                    referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
                 ) : (

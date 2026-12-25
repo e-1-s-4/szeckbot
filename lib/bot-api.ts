@@ -487,11 +487,22 @@ export function resolveWebSocketUrl(rawWsUrl?: string | null, bearerToken?: stri
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     target = `${proto}//${window.location.host}/.proxy/ws`;
   } else if (rawWsUrl) {
-    if (window.location.protocol === "https:" && rawWsUrl.startsWith("ws://")) {
-      target = rawWsUrl.replace(/^ws:\/\//, "wss://");
-    } else {
-      target = rawWsUrl;
+    let candidate = rawWsUrl;
+    try {
+      const parsed = new URL(rawWsUrl);
+      if (parsed.hostname === "0.0.0.0" || parsed.hostname === "[::]" || parsed.hostname === "::") {
+        parsed.hostname = window.location.hostname;
+      }
+      if (window.location.protocol === "https:" && parsed.protocol === "ws:") {
+        parsed.protocol = "wss:";
+      }
+      candidate = parsed.toString();
+    } catch {
+      if (window.location.protocol === "https:" && rawWsUrl.startsWith("ws://")) {
+        candidate = rawWsUrl.replace(/^ws:\/\//, "wss://");
+      }
     }
+    target = candidate;
   } else {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     target = `${proto}//${window.location.hostname}:8765/ws`;

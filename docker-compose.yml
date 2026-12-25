@@ -37,7 +37,7 @@ services:
     restart: unless-stopped
     environment:
       SERVER_PORT: 2333
-      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:-youshallnotpass}
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?Set LAVALINK_SERVER_PASSWORD in .env}
       YT_CIPHER_PASSWORD: ${YT_CIPHER_PASSWORD:-}
       _JAVA_OPTIONS: "-Xmx768M"
     volumes:
@@ -48,7 +48,7 @@ services:
     networks:
       - szeckbot_internal
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- --header='Authorization: ${LAVALINK_SERVER_PASSWORD:-youshallnotpass}' http://127.0.0.1:2333/version >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- --header=\"Authorization: $$LAVALINK_SERVER_PASSWORD\" http://127.0.0.1:2333/version >/dev/null || exit 1"]
       interval: 20s
       timeout: 5s
       retries: 5

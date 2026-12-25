@@ -142,6 +142,10 @@ export default function SzeckbotCompanionPage() {
 
   const dict = useMemo(() => getUiDictionary(locale), [locale]);
 
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
   const handleLocaleChange = useCallback((nextLocale: UiLocale) => {
     writeStoredUiLocale(nextLocale);
   }, []);
@@ -254,13 +258,21 @@ export default function SzeckbotCompanionPage() {
   // Live WebSocket subscription with exponential backoff
   const wsRef = useRef<WebSocket | null>(null);
   useEffect(() => {
-    if (!auth?.authenticated || !selectedGuildId || !auth.wsUrl) {
+    if (!auth?.authenticated || !selectedGuildId) {
       return;
     }
     let cancelled = false;
     let attempt = 0;
     let reconnectTimer: number | null = null;
     let pollTimer: number | null = null;
+    let pingTimer: number | null = null;
+
+    const clearPing = () => {
+      if (pingTimer !== null) {
+        window.clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
 
     const connect = () => {
       if (cancelled) {
@@ -291,6 +303,12 @@ export default function SzeckbotCompanionPage() {
             botIndex: selectedBotIndex,
           }),
         );
+        clearPing();
+        pingTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "ping" }));
+          }
+        }, 25000);
       };
 
       ws.onmessage = (evt) => {
@@ -320,6 +338,7 @@ export default function SzeckbotCompanionPage() {
       };
 
       ws.onclose = () => {
+        clearPing();
         setWsConnected(false);
         wsRef.current = null;
         if (!cancelled) {
@@ -348,6 +367,7 @@ export default function SzeckbotCompanionPage() {
     return () => {
       cancelled = true;
       setWsConnected(false);
+      clearPing();
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
@@ -637,6 +657,7 @@ export default function SzeckbotCompanionPage() {
                   <img
                     src={playerState.current.thumbnailUrl}
                     alt={playerState.current.title}
+                    referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
                 ) : (
@@ -691,7 +712,14 @@ export default function SzeckbotCompanionPage() {
               <button
                 type="button"
                 onClick={() => void miniControl("skip")}
-                aria-label="Skip track"
+                aria-label={
+                  playerState.permissions.canControl ? "Skip track" : "Vote skip track"
+                }
+                title={
+                  playerState.permissions.canControl
+                    ? "Skip track"
+                    : `Vote skip (${playerState.voteSkips.count}/${playerState.voteSkips.threshold})`
+                }
                 className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-slate-200 hover:bg-white/10 cursor-pointer"
               >
                 <SkipForward className="h-4 w-4" />

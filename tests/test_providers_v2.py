@@ -129,6 +129,9 @@ async def test_deezer_and_tidal_metadata_resolvers(monkeypatch: pytest.MonkeyPat
     with pytest.raises(TrackNotFoundError, match="Tidal"):
         await resolver.resolve(None, "https://listen.tidal.com/gated/123")  # type: ignore[arg-type]
 
+    with pytest.raises(TrackNotFoundError, match="Deezer playlist"):
+        await resolver.resolve(None, "https://www.deezer.com/playlist/999999999")  # type: ignore[arg-type]
+
 
 async def test_media_resolver_radio_routing_and_guild_source_blocking(
     monkeypatch: pytest.MonkeyPatch,
