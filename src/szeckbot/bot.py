@@ -36,6 +36,7 @@ from szeckbot.db import (
     SettingsRepository,
     SkipSignalRepository,
     SoundboardRepository,
+    SpotifyRepository,
     UserPreferencesRepository,
 )
 from szeckbot.diagnostics import OperationalMetrics, ensure_opus_loaded
@@ -54,6 +55,7 @@ from szeckbot.providers import (
 )
 from szeckbot.providers.lastfm import LastFmClient
 from szeckbot.providers.resilience import BreakerRegistry
+from szeckbot.providers.spotify import SpotifyClient
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.security.ssrf import validate_http_url_async
@@ -74,6 +76,7 @@ COGS = (
     "szeckbot.cogs.settings",
     "szeckbot.cogs.utility",
     "szeckbot.cogs.lastfm",
+    "szeckbot.cogs.spotify",
 )
 
 
@@ -120,6 +123,10 @@ class Szeckbot(commands.AutoShardedBot):
             self.db,
             encryption_secret=config.session_secret or config.discord_token,
         )
+        self.spotify_repo = SpotifyRepository(
+            self.db,
+            encryption_secret=config.session_secret or config.discord_token,
+        )
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)
@@ -163,6 +170,11 @@ class Szeckbot(commands.AutoShardedBot):
         self.lastfm_client = LastFmClient(
             api_key=config.lastfm_api_key,
             api_secret=config.lastfm_api_secret,
+        )
+        self.spotify_client = SpotifyClient(
+            client_id=config.spotify_client_id,
+            client_secret=config.spotify_client_secret,
+            redirect_uri=config.spotify_redirect_uri,
         )
         self._media_resolver: MediaResolver | None = None
         self.quiz_manager = QuizManager(self)

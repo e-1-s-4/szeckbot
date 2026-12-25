@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import ipaddress
 import json
 import logging
@@ -34,12 +35,14 @@ from szeckbot.providers.models import PlaylistResolution, ProviderError
 from szeckbot.providers.radio_provider import CURATED_STATIONS
 from szeckbot.providers.resolver import is_http_url
 from szeckbot.providers.smart_dj import plan_smart_dj
+from szeckbot.providers.spotify import SpotifyAPIError
 from szeckbot.security.moderation import (
     check_blocked_content,
     log_audit_event,
     parse_allowed_channel_ids,
     parse_blocked_words,
 )
+from szeckbot.security.oauth_state import verify_oauth_state
 from szeckbot.security.ssrf import (
     SSRFError,
     _verify_response_peer_ip,
@@ -228,6 +231,7 @@ class ApiRouter:
         self.ws_hub = ws_hub
         self._active_streams: dict[int, int] = {}
         self._artwork_cache: OrderedDict[str, tuple[float, str, bytes]] = OrderedDict()
+        self._used_spotify_states: OrderedDict[str, float] = OrderedDict()
 
     def _allowed_origin(self, origin: str) -> bool:
         clean = origin.strip().rstrip("/")
@@ -271,6 +275,7 @@ class ApiRouter:
         app.router.add_post("/api/auth/logout", self.auth_logout)
         app.router.add_get("/api/auth/me", self.auth_me)
         app.router.add_post("/api/auth/activity", self.auth_activity)
+        app.router.add_get("/api/auth/spotify/callback", self.auth_spotify_callback)
 
         app.router.add_get("/api/guilds", self.list_guilds)
         app.router.add_get("/api/guilds/{guild_id}/players", self.guild_players)
@@ -873,6 +878,106 @@ class ApiRouter:
                     "authType": "activity",
                 },
             }
+        )
+
+    def _spotify_html_response(self, title: str, body: str, *, status: int = 200) -> web.Response:
+        safe_title = html.escape(title, quote=True)
+        safe_body = html.escape(body, quote=True)
+        page = (
+            '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{safe_title} — Szeckbot</title></head>"
+            '<body style="font-family:system-ui,sans-serif;max-width:36rem;margin:3rem auto;'
+            'padding:0 1rem;line-height:1.5;color:#111;background:#fff">'
+            f"<h1>{safe_title}</h1><p>{safe_body}</p></body></html>"
+        )
+        return web.Response(
+            text=page,
+            status=status,
+            content_type="text/html",
+            headers={
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    async def auth_spotify_callback(self, request: web.Request) -> web.Response:
+        """OAuth2 redirect endpoint for optional Spotify account linking (signed user-bound state)."""
+        self._check_limit(f"spotify_cb:{_client_ip(request)}", limit=20, window=60.0)
+        error = (request.query.get("error") or "").strip()
+        if error:
+            return self._spotify_html_response(
+                "Spotify Link Cancelled",
+                "Spotify authorization was cancelled or denied. You can close this tab and try "
+                "`/spotify link` again in Discord.",
+                status=400,
+            )
+        code = (request.query.get("code") or "").strip()
+        state = (request.query.get("state") or "").strip()
+        secret = self.bot.config.session_secret or self.bot.config.discord_token
+        verified = verify_oauth_state(secret, state)
+        if verified is None:
+            return self._spotify_html_response(
+                "Invalid Link",
+                "This Spotify link is invalid or has expired. Run `/spotify link` again in Discord.",
+                status=400,
+            )
+        user_id, nonce = verified
+        now = time.time()
+        while self._used_spotify_states:
+            oldest_key, oldest_exp = next(iter(self._used_spotify_states.items()))
+            if oldest_exp < now or len(self._used_spotify_states) > 2000:
+                self._used_spotify_states.pop(oldest_key, None)
+            else:
+                break
+        if nonce in self._used_spotify_states:
+            return self._spotify_html_response(
+                "Link Already Used",
+                "This Spotify link was already processed. Run `/spotify link` again if needed.",
+                status=400,
+            )
+        self._used_spotify_states[nonce] = now + 900.0
+        client = getattr(self.bot, "spotify_client", None)
+        repo = getattr(self.bot, "spotify_repo", None)
+        if (
+            code is None
+            or not code
+            or client is None
+            or repo is None
+            or not getattr(client, "configured", False)
+            or not getattr(repo, "can_store", False)
+        ):
+            return self._spotify_html_response(
+                "Spotify Not Configured",
+                "Spotify linking is not configured on this Szeckbot instance.",
+                status=503,
+            )
+        try:
+            token, spotify_user = await client.exchange_code(
+                self.bot.http_session, code=code, redirect_uri=client.redirect_uri
+            )
+            await repo.link_account(
+                user_id,
+                spotify_user_id=spotify_user.id,
+                display_name=spotify_user.display_name,
+                access_token=token.access_token,
+                refresh_token=token.refresh_token,
+                expires_at=token.expires_at,
+                scope=token.scope,
+            )
+        except SpotifyAPIError as exc:
+            logger.warning("Spotify OAuth callback failed: %s", exc)
+            return self._spotify_html_response(
+                "Spotify Link Failed",
+                f"Spotify authorization could not be completed ({exc}). Run `/spotify link` again.",
+                status=502,
+            )
+        except ValueError as exc:
+            return self._spotify_html_response("Spotify Link Failed", str(exc), status=400)
+        return self._spotify_html_response(
+            "Spotify Linked",
+            f"Linked to {spotify_user.display_name}. You can close this tab and return to "
+            "Discord to run `/spotify playlists` or `/spotify play`.",
         )
 
     async def list_guilds(self, request: web.Request) -> web.Response:

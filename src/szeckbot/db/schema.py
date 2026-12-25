@@ -235,4 +235,16 @@ CREATE TABLE IF NOT EXISTS lastfm_accounts (
     session_key_encrypted TEXT NOT NULL,
     linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS spotify_accounts (
+    user_id INTEGER PRIMARY KEY,
+    spotify_user_id TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    access_token_encrypted TEXT NOT NULL,
+    refresh_token_encrypted TEXT NOT NULL,
+    expires_at REAL NOT NULL DEFAULT 0,
+    scope TEXT NOT NULL DEFAULT '',
+    linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """

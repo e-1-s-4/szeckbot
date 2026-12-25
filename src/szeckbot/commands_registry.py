@@ -211,6 +211,12 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Link your Last.fm account with encrypted session-key storage for Now Playing updates and scrobbling.",
     ),
     CommandRegistryEntry(
+        command="/spotify link|unlink|status|playlists|play",
+        category="Playlists & Library",
+        permission="Everyone",
+        description="Optionally link your own Spotify account (subject to Spotify developer-app limits) to browse and queue your playlists as metadata-matched open tracks.",
+    ),
+    CommandRegistryEntry(
         command="/dj <prompt> [apply_filter]",
         category="Discovery & Radio",
         permission="Everyone",

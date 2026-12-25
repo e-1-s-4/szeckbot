@@ -55,6 +55,18 @@ class LastFmAccount:
 
 
 @dataclass(frozen=True, slots=True)
+class SpotifyAccount:
+    user_id: int
+    spotify_user_id: str
+    display_name: str
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
+    expires_at: float = 0.0
+    scope: str = ""
+    linked_at: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class GuildSessionRecord:
     guild_id: int
     bot_index: int

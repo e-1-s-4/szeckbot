@@ -1659,7 +1659,8 @@ class HelpView(discord.ui.View):
             "`/dj <prompt>` — Natural-language Smart DJ playlist builder\n"
             "`/quiz` / `/soundboard` — Guess the Song game & built-in audio cues\n"
             "`/wrapped` / `/leaderboard` — Listening cards & top guild listeners\n"
-            "`/lastfm link|unlink|status` — Link Last.fm for Now Playing updates & scrobbling",
+            "`/lastfm link|unlink|status` — Link Last.fm for Now Playing updates & scrobbling\n"
+            "`/spotify link|unlink|status|playlists|play` — Optional own-Spotify playlist linking (metadata-only)",
         ),
         "audio": (
             "Search, Lyrics, EQ & Filters",

@@ -15,6 +15,7 @@ from szeckbot.db.models import (
     QuizScoreRecord,
     RankedEntry,
     SoundboardClipRecord,
+    SpotifyAccount,
     UserPreferences,
 )
 from szeckbot.db.repositories import (
@@ -29,6 +30,7 @@ from szeckbot.db.repositories import (
     SettingsRepository,
     SkipSignalRepository,
     SoundboardRepository,
+    SpotifyRepository,
     UserPreferencesRepository,
 )
 
@@ -58,6 +60,8 @@ __all__ = [
     "SkipSignalRepository",
     "SoundboardClipRecord",
     "SoundboardRepository",
+    "SpotifyAccount",
+    "SpotifyRepository",
     "UserPreferences",
     "UserPreferencesRepository",
 ]

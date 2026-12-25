@@ -710,6 +710,24 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
             )
         )
 
+    spotify_id = getattr(config, "spotify_client_id", "")
+    spotify_secret = getattr(config, "spotify_client_secret", "")
+    if spotify_id or spotify_secret:
+        configured = bool(spotify_id and spotify_secret)
+        checks.append(
+            DiagnosticCheck(
+                name="spotify",
+                status="ok" if configured else "warn",
+                detail=(
+                    "Spotify OAuth configured (metadata-only own-playlist linking via /spotify link; "
+                    "Spotify developer-app limits apply)"
+                    if configured
+                    else "Both SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET are required"
+                ),
+                required=False,
+            )
+        )
+
     return PreflightReport(checks=checks)
 
 
