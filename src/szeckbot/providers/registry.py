@@ -99,6 +99,20 @@ DEFAULT_PROVIDERS: dict[str, ProviderDescriptor] = {
         browser_playable=False,
         description="Best-effort public OpenGraph metadata matching (may fail if JS-gated)",
     ),
+    "qobuz": ProviderDescriptor(
+        key="qobuz",
+        name="Qobuz (Metadata Match)",
+        kind="metadata_only",
+        browser_playable=False,
+        description="Best-effort public OpenGraph metadata matching (may fail if JS-gated)",
+    ),
+    "jiosaavn": ProviderDescriptor(
+        key="jiosaavn",
+        name="JioSaavn (Metadata Match)",
+        kind="metadata_only",
+        browser_playable=False,
+        description="Best-effort public OpenGraph metadata matching (may fail if JS-gated)",
+    ),
     "radio": ProviderDescriptor(
         key="radio",
         name="Internet Radio (ICY/Icecast)",

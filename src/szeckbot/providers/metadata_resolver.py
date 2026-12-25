@@ -78,6 +78,10 @@ def is_metadata_only_url(url: str) -> str | None:
         return "tidal"
     if host.startswith("music.amazon."):
         return "amazon_music"
+    if host in {"play.qobuz.com", "open.qobuz.com", "www.qobuz.com", "qobuz.com"}:
+        return "qobuz"
+    if host in {"www.jiosaavn.com", "jiosaavn.com"}:
+        return "jiosaavn"
     return None
 
 
@@ -200,6 +204,10 @@ class MetadataResolver:
             return await self._resolve_tidal(session, url)
         if provider == "amazon_music":
             return await self._resolve_amazon_music(session, url)
+        if provider == "qobuz":
+            return await self._resolve_qobuz(session, url)
+        if provider == "jiosaavn":
+            return await self._resolve_jiosaavn(session, url)
         raise TrackNotFoundError("URL is not a supported metadata-only service link.")
 
     async def resolve_collection(
@@ -483,6 +491,40 @@ class MetadataResolver:
         except TrackNotFoundError as exc:
             raise TrackNotFoundError(
                 "Could not extract public metadata from Amazon Music link (page may require JS). "
+                "Try searching the song title directly."
+            ) from exc
+
+    async def _resolve_qobuz(self, session: aiohttp.ClientSession, url: str) -> MetadataQuery:
+        host = (urlparse(url).hostname or "").lower()
+        if host not in {"play.qobuz.com", "open.qobuz.com", "www.qobuz.com", "qobuz.com"}:
+            raise TrackNotFoundError("URL is not a valid Qobuz link.")
+        try:
+            return await self._resolve_opengraph(
+                session,
+                url,
+                source_provider="qobuz",
+                allowed_hosts={"play.qobuz.com", "open.qobuz.com", "www.qobuz.com", "qobuz.com"},
+            )
+        except TrackNotFoundError as exc:
+            raise TrackNotFoundError(
+                "Could not extract public metadata from Qobuz link (page may require JS). "
+                "Try searching the song title directly."
+            ) from exc
+
+    async def _resolve_jiosaavn(self, session: aiohttp.ClientSession, url: str) -> MetadataQuery:
+        host = (urlparse(url).hostname or "").lower()
+        if host not in {"www.jiosaavn.com", "jiosaavn.com"}:
+            raise TrackNotFoundError("URL is not a valid JioSaavn link.")
+        try:
+            return await self._resolve_opengraph(
+                session,
+                url,
+                source_provider="jiosaavn",
+                allowed_hosts={"www.jiosaavn.com", "jiosaavn.com"},
+            )
+        except TrackNotFoundError as exc:
+            raise TrackNotFoundError(
+                "Could not extract public metadata from JioSaavn link (page may require JS). "
                 "Try searching the song title directly."
             ) from exc
 
