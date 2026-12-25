@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useModalFocus } from "@/hooks/use-modal-focus";
+import { isInteractiveShortcutTarget } from "@/lib/a11y";
 import { Minimize2, Pause, Play, RefreshCw, X } from "lucide-react";
 import { LyricsPayload, formatDuration } from "@/lib/bot-api";
 
@@ -59,20 +61,16 @@ export function KaraokeStageModal({
   const [fontScale, setFontScale] = useState<FontScale>("md");
   const [autoScroll, setAutoScroll] = useState(true);
   const activeRef = useRef<HTMLButtonElement | null>(null);
+  const prefersReducedMotion = useReducedMotion();
+  const dialogRef = useModalFocus<HTMLDivElement>(open, onClose);
 
   useEffect(() => {
     if (!open) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-        return;
-      }
       const target = e.target as HTMLElement | null;
-      const tag = target?.tagName?.toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+      if (isInteractiveShortcutTarget(target)) {
         return;
       }
       if (!canControl) {
@@ -92,13 +90,16 @@ export function KaraokeStageModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose, canControl, onTogglePlay, onSeek, isLive, currentTime, duration]);
+  }, [open, canControl, onTogglePlay, onSeek, isLive, currentTime, duration]);
 
   useEffect(() => {
     if (open && autoScroll && activeRef.current) {
-      activeRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+      activeRef.current.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
     }
-  }, [open, autoScroll, activeLyricIndex]);
+  }, [open, autoScroll, activeLyricIndex, prefersReducedMotion]);
 
   const progressPct =
     duration && duration > 0 && !isLive
@@ -109,6 +110,8 @@ export function KaraokeStageModal({
     <AnimatePresence>
       {open && (
         <motion.div
+          ref={dialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label="Full-screen synced lyrics stage"
@@ -229,7 +232,10 @@ export function KaraokeStageModal({
                   type="button"
                   onClick={() => {
                     setAutoScroll(true);
-                    activeRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    activeRef.current?.scrollIntoView({
+                      behavior: prefersReducedMotion ? "auto" : "smooth",
+                      block: "center",
+                    });
                   }}
                   className="min-h-[36px] rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2.5 text-xs font-medium text-indigo-100 hover:bg-indigo-500/30 whitespace-nowrap cursor-pointer"
                 >

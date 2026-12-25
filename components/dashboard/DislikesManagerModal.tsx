@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ThumbsDown, Trash2, X } from "lucide-react";
+import { useModalFocus } from "@/hooks/use-modal-focus";
 import {
   ApiClientOptions,
   DislikedSignalItem,
@@ -30,6 +31,7 @@ export function DislikesManagerModal({
   const [busy, setBusy] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useModalFocus<HTMLDivElement>(open, onClose);
 
   const loadDislikes = useCallback(async () => {
     setLoading(true);
@@ -58,19 +60,6 @@ export function DislikesManagerModal({
     }, 0);
     return () => window.clearTimeout(timer);
   }, [open, loadDislikes]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
 
   const handleRemove = async (trackKey: string) => {
     setBusy(true);
@@ -121,12 +110,14 @@ export function DislikesManagerModal({
           onClick={onClose}
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
             initial={{ scale: 0.96, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.96, opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-white/10 bg-[#121722] p-5 text-slate-100 shadow-2xl space-y-4 max-h-[80vh] flex flex-col"
+            className="w-full max-w-md rounded-xl border border-white/10 bg-[#121722] p-5 text-slate-100 shadow-2xl space-y-4 max-h-[80vh] flex flex-col focus:outline-none"
           >
             <div className="flex items-start justify-between gap-3">
               <div>

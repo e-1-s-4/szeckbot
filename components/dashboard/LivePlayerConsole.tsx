@@ -2,7 +2,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
+import { ShortcutsDialog } from "@/components/dashboard/ShortcutsDialog";
+import { GuildSettingsPanel } from "@/components/dashboard/GuildSettingsPanel";
+import { isAnyModalOpen, isEditableShortcutTarget, isGlobalShortcutBlocked } from "@/lib/a11y";
 import {
   ArrowDown,
   ArrowUp,
@@ -16,7 +19,6 @@ import {
   Heart,
   Keyboard,
   ListMusic,
-  Lock,
   Maximize2,
   Mic2,
   Pause,
@@ -149,6 +151,7 @@ export function LivePlayerConsole({
     truncated: boolean;
   } | null>(null);
   const [searching, setSearching] = useState(false);
+  const [lastSearchQuery, setLastSearchQuery] = useState("");
   const [directQuery, setDirectQuery] = useState("");
   const [radioStations, setRadioStations] = useState<RadioStationItem[]>([]);
   const [djPrompt, setDjPrompt] = useState("");
@@ -157,6 +160,7 @@ export function LivePlayerConsole({
   // Lyrics state
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsError, setLyricsError] = useState<string | null>(null);
   const [lyricsTrackKey, setLyricsTrackKey] = useState<string>("");
   const [karaokeOpen, setKaraokeOpen] = useState(false);
   const [lyricOffsetMap, setLyricOffsetMap] = useState<Record<string, number>>({});
@@ -173,6 +177,8 @@ export function LivePlayerConsole({
   // Library state (Playlists + Favorites)
   const [playlists, setPlaylists] = useState<PlaylistItem[]>([]);
   const [favorites, setFavorites] = useState<FavoriteItem[]>([]);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [newPlaylistVis, setNewPlaylistVis] = useState<"private" | "shared">("private");
   const [saveCurrentQueue, setSaveCurrentQueue] = useState(true);
@@ -180,6 +186,9 @@ export function LivePlayerConsole({
   // Settings state
   const [guildSettings, setGuildSettings] = useState<GuildSettingsPayload | null>(null);
   const [canEditSettings, setCanEditSettings] = useState(false);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const prefersReducedMotion = useReducedMotion();
 
   const selectedGuild = useMemo(
     () => guilds.find((g) => g.id === selectedGuildId) ?? null,
@@ -239,6 +248,29 @@ export function LivePlayerConsole({
     }
   }, [playerState?.volume]);
 
+  // Dialog shortcuts work for all authenticated views; playback shortcuts require control.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      if (e.key === "Escape" && shortcutsOpen) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+      if (e.key === "?" && !isEditableShortcutTarget(e.target as HTMLElement | null)) {
+        if (isAnyModalOpen()) {
+          return;
+        }
+        e.preventDefault();
+        setShortcutsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shortcutsOpen]);
+
   // Global keyboard shortcuts (Space play/pause, ArrowLeft/ArrowRight ±10s, M mute)
   useEffect(() => {
     if (!auth?.authenticated || !selectedGuildId || !playerState?.permissions.canControl) {
@@ -246,16 +278,7 @@ export function LivePlayerConsole({
     }
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) {
+      if (isGlobalShortcutBlocked(target) || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       if (e.code === "Space" && (playerState.state === "playing" || playerState.state === "paused")) {
@@ -297,22 +320,19 @@ export function LivePlayerConsole({
       } else if ((e.key === "u" || e.key === "U") && playerState.canUndo) {
         e.preventDefault();
         void postAction(`/guilds/${selectedGuildId}/queue/undo`);
-      } else if (e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen((v) => !v);
-      } else if (e.key === "Escape" && shortcutsOpen) {
-        setShortcutsOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [auth?.authenticated, selectedGuildId, playerState, displayPosition, postAction, shortcutsOpen]);
+  }, [auth?.authenticated, selectedGuildId, playerState, displayPosition, postAction]);
 
-  // Load favorites on sign-in
+  // Load favorites and playlists on sign-in / guild switch
   const loadLibrary = useCallback(async () => {
     if (!auth?.authenticated || !selectedGuildId) {
       return;
     }
+    setLibraryLoading(true);
+    setLibraryError(null);
     try {
       const [plRes, favRes] = await Promise.all([
         apiRequest<{ playlists: PlaylistItem[] }>(
@@ -325,7 +345,9 @@ export function LivePlayerConsole({
       setPlaylists(plRes.playlists ?? []);
       setFavorites(favRes.favorites ?? []);
     } catch {
-      // Ignore transient errors
+      setLibraryError("Could not load playlists and favorites.");
+    } finally {
+      setLibraryLoading(false);
     }
   }, [auth?.authenticated, selectedGuildId, apiOpts]);
 
@@ -333,6 +355,8 @@ export function LivePlayerConsole({
     if (!auth?.authenticated || !selectedGuildId) {
       return;
     }
+    setSettingsLoading(true);
+    setSettingsError(null);
     try {
       const res = await apiRequest<{
         canEdit: boolean;
@@ -341,7 +365,9 @@ export function LivePlayerConsole({
       setGuildSettings(res.settings);
       setCanEditSettings(Boolean(res.canEdit));
     } catch {
-      // Ignore transient errors
+      setSettingsError("Could not load server settings.");
+    } finally {
+      setSettingsLoading(false);
     }
   }, [auth?.authenticated, selectedGuildId, apiOpts]);
 
@@ -350,32 +376,54 @@ export function LivePlayerConsole({
       return;
     }
     let active = true;
-    Promise.all([
-      apiRequest<{ playlists: PlaylistItem[] }>(
-        `/guilds/${selectedGuildId}/playlists`,
-        { method: "GET" },
-        apiOpts,
-      ),
-      apiRequest<{ favorites: FavoriteItem[] }>("/favorites", { method: "GET" }, apiOpts),
-      apiRequest<{ canEdit: boolean; settings: GuildSettingsPayload }>(
-        `/guilds/${selectedGuildId}/settings`,
-        { method: "GET" },
-        apiOpts,
-      ),
-      apiRequest<{ stations: RadioStationItem[] }>("/radio/stations", { method: "GET" }, apiOpts),
-    ])
-      .then(([plRes, favRes, stRes, radioRes]) => {
+    Promise.resolve()
+      .then(() => {
         if (!active) {
+          return null;
+        }
+        setLibraryLoading(true);
+        setSettingsLoading(true);
+        setLibraryError(null);
+        setSettingsError(null);
+        return Promise.allSettled([
+          apiRequest<{ playlists: PlaylistItem[] }>(
+            `/guilds/${selectedGuildId}/playlists`,
+            { method: "GET" },
+            apiOpts,
+          ),
+          apiRequest<{ favorites: FavoriteItem[] }>("/favorites", { method: "GET" }, apiOpts),
+          apiRequest<{ canEdit: boolean; settings: GuildSettingsPayload }>(
+            `/guilds/${selectedGuildId}/settings`,
+            { method: "GET" },
+            apiOpts,
+          ),
+          apiRequest<{ stations: RadioStationItem[] }>("/radio/stations", {
+            method: "GET",
+          }, apiOpts),
+        ]);
+      })
+      .then((results) => {
+        if (!active || !results) {
           return;
         }
-        setPlaylists(plRes.playlists ?? []);
-        setFavorites(favRes.favorites ?? []);
-        setGuildSettings(stRes.settings);
-        setCanEditSettings(Boolean(stRes.canEdit));
-        setRadioStations(radioRes.stations ?? []);
-      })
-      .catch(() => {
-        // Ignore transient errors
+        const [plRes, favRes, stRes, radioRes] = results;
+        if (plRes.status === "fulfilled" && favRes.status === "fulfilled") {
+          setPlaylists(plRes.value.playlists ?? []);
+          setFavorites(favRes.value.favorites ?? []);
+        } else {
+          setLibraryError("Could not load playlists and favorites.");
+        }
+        if (stRes.status === "fulfilled") {
+          setGuildSettings(stRes.value.settings);
+          setCanEditSettings(Boolean(stRes.value.canEdit));
+        } else {
+          setSettingsError("Could not load server settings.");
+        }
+        if (radioRes.status === "fulfilled") {
+          setRadioStations(radioRes.value.stations ?? []);
+        }
+        setLibraryLoading(false);
+        setSettingsLoading(false);
       });
     return () => {
       active = false;
@@ -386,9 +434,11 @@ export function LivePlayerConsole({
   const fetchLyricsForCurrent = useCallback(async () => {
     if (!selectedGuildId || !currentTrackUrl) {
       setLyrics(null);
+      setLyricsError(null);
       return;
     }
     setLyricsLoading(true);
+    setLyricsError(null);
     try {
       const res = await apiRequest<{ lyrics: LyricsPayload | null }>(
         `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
@@ -399,6 +449,7 @@ export function LivePlayerConsole({
       setLyricsTrackKey(currentTrackUrl);
     } catch {
       setLyrics(null);
+      setLyricsError("Could not load lyrics from LRCLIB. Check your connection and retry.");
     } finally {
       setLyricsLoading(false);
     }
@@ -409,13 +460,21 @@ export function LivePlayerConsole({
       return;
     }
     let active = true;
-    apiRequest<{ lyrics: LyricsPayload | null }>(
-      `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
-      { method: "GET" },
-      apiOpts,
-    )
+    Promise.resolve()
+      .then(() => {
+        if (!active) {
+          return null;
+        }
+        setLyricsLoading(true);
+        setLyricsError(null);
+        return apiRequest<{ lyrics: LyricsPayload | null }>(
+          `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
+          { method: "GET" },
+          apiOpts,
+        );
+      })
       .then((res) => {
-        if (active) {
+        if (active && res) {
           setLyrics(res.lyrics);
           setLyricsTrackKey(currentTrackUrl);
         }
@@ -423,6 +482,12 @@ export function LivePlayerConsole({
       .catch(() => {
         if (active) {
           setLyrics(null);
+          setLyricsError("Could not load lyrics from LRCLIB. Check your connection and retry.");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLyricsLoading(false);
         }
       });
     return () => {
@@ -465,9 +530,12 @@ export function LivePlayerConsole({
 
   useEffect(() => {
     if (sideTab === "lyrics" && activeLyricRef.current) {
-      activeLyricRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+      activeLyricRef.current.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
     }
-  }, [activeLyricIndex, sideTab]);
+  }, [activeLyricIndex, sideTab, prefersReducedMotion]);
 
   // Search handler
   const handleSearch = async (e: React.FormEvent) => {
@@ -475,6 +543,7 @@ export function LivePlayerConsole({
     if (!selectedGuildId || !searchQuery.trim()) {
       return;
     }
+    const submittedQuery = searchQuery.trim();
     setSearching(true);
     setNotice(null);
     try {
@@ -482,12 +551,13 @@ export function LivePlayerConsole({
         results: TrackItem[];
         playlist?: { title: string; url: string; count: number; truncated: boolean };
       }>(
-        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=${searchSource}`,
+        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(submittedQuery)}&source=${searchSource}`,
         { method: "GET" },
         apiOpts,
       );
       setSearchResults(res.results ?? []);
       setPlaylistInfo(res.playlist ?? null);
+      setLastSearchQuery(submittedQuery);
     } catch (err) {
       setSearchResults([]);
       setPlaylistInfo(null);
@@ -951,11 +1021,27 @@ export function LivePlayerConsole({
 
   if (guilds.length === 0) {
     return (
-      <div className="rounded-lg border border-white/10 bg-[#121722] p-8 text-center space-y-2">
+      <div className="rounded-lg border border-white/10 bg-[#121722] p-8 text-center space-y-3">
         <p className="text-sm font-semibold text-slate-100">No shared Discord servers found</p>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
           Make sure Szeckbot is invited to at least one server where you are a member, then refresh.
         </p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={onRequestRefresh}
+            className="inline-flex h-10 items-center rounded-md bg-indigo-500 px-4 text-xs font-semibold text-white hover:bg-indigo-400 cursor-pointer"
+          >
+            Refresh servers
+          </button>
+          <button
+            type="button"
+            onClick={onOpenDeployGuide}
+            className="inline-flex h-10 items-center rounded-md border border-white/10 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+          >
+            Invite guide
+          </button>
+        </div>
       </div>
     );
   }
@@ -1089,12 +1175,12 @@ export function LivePlayerConsole({
 
       {notice && (
         <div
-          role="status"
-          aria-live="polite"
+          role={notice.kind === "err" ? "alert" : "status"}
+          aria-live={notice.kind === "err" ? "assertive" : "polite"}
           className={`flex items-center justify-between gap-2 rounded-md border px-3.5 py-2.5 text-xs ${
             notice.kind === "ok"
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-              : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-200"
           }`}
         >
           <span>{notice.text}</span>
@@ -1102,9 +1188,9 @@ export function LivePlayerConsole({
             type="button"
             onClick={() => setNotice(null)}
             aria-label="Dismiss notification"
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded opacity-75 hover:opacity-100 hover:bg-white/10 cursor-pointer"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded opacity-80 hover:opacity-100 hover:bg-white/10 cursor-pointer"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
@@ -1732,14 +1818,14 @@ export function LivePlayerConsole({
             {Boolean(playerState?.queue.length) && (
               <div className="space-y-2">
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
                   <input
                     type="text"
                     value={queueFilter}
                     onChange={(e) => setQueueFilter(e.target.value)}
                     placeholder="Filter queue by title, artist, or requester..."
                     aria-label="Filter queue"
-                    className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                    className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                   />
                   {queueFilter && (
                     <button
@@ -1765,6 +1851,7 @@ export function LivePlayerConsole({
                       <button
                         key={chip.id}
                         type="button"
+                        aria-pressed={queueChip === chip.id}
                         onClick={() => setQueueChip(chip.id)}
                         className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                           queueChip === chip.id
@@ -1820,7 +1907,7 @@ export function LivePlayerConsole({
             )}
 
             {!playerState?.queue.length ? (
-              <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-6 text-center text-xs text-slate-500">
+              <div className="rounded-md border border-dashed border-white/10 bg-[#0D111A] p-6 text-center text-xs text-slate-400">
                 Queue is empty. Search or paste a track URL on the right to queue music.
               </div>
             ) : visibleQueue.length === 0 ? (
@@ -1889,18 +1976,18 @@ export function LivePlayerConsole({
                       )}
                       {canControl && !isQueueFiltered && (
                         <span
-                          className="cursor-grab text-slate-500 hover:text-slate-300"
+                          className="cursor-grab text-slate-400 hover:text-slate-300"
                           title="Drag to reorder"
                         >
                           <GripVertical className="h-4 w-4" />
                         </span>
                       )}
-                      <span className="font-mono text-[11px] text-slate-500 tabular-nums w-6">
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums w-6">
                         #{item.position}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="truncate font-medium text-slate-200">{item.title}</div>
-                        <div className="truncate font-mono text-[11px] text-slate-500">
+                        <div className="truncate font-mono text-[11px] text-slate-400">
                           {item.artist} · {formatDuration(item.duration)} · {item.requesterName}
                         </div>
                       </div>
@@ -2005,7 +2092,11 @@ export function LivePlayerConsole({
         {/* Right Side Panel: Search, Lyrics, Library, Settings */}
         <div className="lg:col-span-5">
           <div className="rounded-lg border border-white/10 bg-[#121722] overflow-hidden">
-            <div className="flex border-b border-white/10 overflow-x-auto">
+            <div
+              role="tablist"
+              aria-label="Studio panels"
+              className="flex border-b border-white/10 overflow-x-auto"
+            >
               {(
                 [
                   { id: "search", label: "Search & Add", icon: Search },
@@ -2019,7 +2110,11 @@ export function LivePlayerConsole({
                 return (
                   <button
                     key={tab.id}
+                    id={`studio-tab-${tab.id}`}
                     type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-controls={`studio-panel-${tab.id}`}
                     onClick={() => setSideTab(tab.id)}
                     className={`flex flex-1 min-h-[44px] items-center justify-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
                       active
@@ -2034,7 +2129,12 @@ export function LivePlayerConsole({
               })}
             </div>
 
-            <div className="p-4 space-y-4">
+            <div
+              id={`studio-panel-${sideTab}`}
+              role="tabpanel"
+              aria-labelledby={`studio-tab-${sideTab}`}
+              className="p-4 space-y-4"
+            >
               {/* TAB: SEARCH & ADD */}
               {sideTab === "search" && (
                 <div className="space-y-4">
@@ -2058,7 +2158,7 @@ export function LivePlayerConsole({
                         value={directQuery}
                         onChange={(e) => setDirectQuery(e.target.value)}
                         placeholder="Paste link or song query..."
-                        className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                        className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                       />
                       <button
                         type="submit"
@@ -2072,7 +2172,13 @@ export function LivePlayerConsole({
                   </form>
 
                   <div className="border-t border-white/10 pt-4 space-y-3">
-                    <form onSubmit={(e) => void handleSearch(e)} className="space-y-2">
+                    <form
+                      role="search"
+                      aria-label="Search catalog"
+                      aria-busy={searching}
+                      onSubmit={(e) => void handleSearch(e)}
+                      className="space-y-2"
+                    >
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
                           Search Catalog
@@ -2096,21 +2202,40 @@ export function LivePlayerConsole({
                       <div className="flex gap-2">
                         <input
                           type="text"
+                          aria-label="Search catalog tracks"
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           placeholder="Search tracks..."
-                          className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                          className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                         />
                         <button
                           type="submit"
                           disabled={searching || !searchQuery.trim()}
+                          aria-label={searching ? "Searching" : "Find tracks"}
                           className="inline-flex h-10 items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3.5 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
                         >
                           <Search className="h-3.5 w-3.5" />
                           {searching ? "..." : "Find"}
                         </button>
                       </div>
+                      <span role="status" aria-live="polite" className="sr-only">
+                        {searching
+                          ? "Searching catalog..."
+                          : lastSearchQuery && searchResults.length > 0
+                            ? `${searchResults.length} results found for ${lastSearchQuery}`
+                            : ""}
+                      </span>
                     </form>
+
+                    {!searching &&
+                      lastSearchQuery &&
+                      searchResults.length === 0 &&
+                      !playlistInfo && (
+                        <p role="status" className="text-xs text-slate-400">
+                          No results found for &lsquo;{lastSearchQuery}&rsquo;. Try a different
+                          spelling or source.
+                        </p>
+                      )}
 
                     {playlistInfo && (
                       <div className="flex items-center justify-between gap-2 rounded-md border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 text-xs">
@@ -2148,7 +2273,7 @@ export function LivePlayerConsole({
                                 <div className="truncate font-medium text-slate-200">
                                   {track.title}
                                 </div>
-                                <div className="truncate font-mono text-[11px] text-slate-500">
+                                <div className="truncate font-mono text-[11px] text-slate-400">
                                   {track.artist} · {formatDuration(track.duration)}
                                 </div>
                               </div>
@@ -2199,10 +2324,11 @@ export function LivePlayerConsole({
                       <div className="flex gap-2">
                         <input
                           type="text"
+                          aria-label="Smart DJ vibe prompt"
                           value={djPrompt}
                           onChange={(e) => setDjPrompt(e.target.value)}
                           placeholder="Describe a vibe (e.g. chill rainy lo-fi)..."
-                          className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                          className="h-10 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                         />
                         <button
                           type="submit"
@@ -2330,11 +2456,25 @@ export function LivePlayerConsole({
                   )}
 
                   {lyricsLoading ? (
-                    <p className="py-8 text-center text-xs text-slate-400">
+                    <p role="status" aria-live="polite" className="py-8 text-center text-xs text-slate-400">
                       Fetching lyrics from LRCLIB...
                     </p>
+                  ) : lyricsError ? (
+                    <div
+                      role="alert"
+                      className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3 text-center text-xs text-rose-200 space-y-2"
+                    >
+                      <p>{lyricsError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void fetchLyricsForCurrent()}
+                        className="inline-flex h-9 items-center rounded-md border border-rose-300/40 px-3 font-medium text-rose-50 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        Retry lyrics
+                      </button>
+                    </div>
                   ) : !lyrics ? (
-                    <p className="py-8 text-center text-xs text-slate-500">
+                    <p className="py-8 text-center text-xs text-slate-400">
                       {current
                         ? "No lyrics found for this track."
                         : "Start playing a track to follow synced lyrics."}
@@ -2360,11 +2500,11 @@ export function LivePlayerConsole({
                               isCurrent
                                 ? "bg-indigo-500/20 text-indigo-100 font-semibold"
                                 : idx < activeLyricIndex
-                                  ? "text-slate-500"
+                                  ? "text-slate-400"
                                   : "text-slate-300 hover:bg-white/5"
                             } ${canControl ? "cursor-pointer" : "cursor-default"}`}
                           >
-                            <span className="font-mono text-[10px] text-slate-500 tabular-nums pt-0.5 shrink-0">
+                            <span className="font-mono text-[10px] text-slate-400 tabular-nums pt-0.5 shrink-0">
                               {formatDuration(line.time)}
                             </span>
                             <span>{line.text || "♪"}</span>
@@ -2383,6 +2523,21 @@ export function LivePlayerConsole({
               {/* TAB: PLAYLISTS & FAVORITES */}
               {sideTab === "library" && (
                 <div className="space-y-4">
+                  {libraryError && (
+                    <div
+                      role="alert"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+                    >
+                      <span>{libraryError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void loadLibrary()}
+                        className="inline-flex h-9 items-center rounded-md border border-rose-300/40 px-3 font-medium text-rose-50 hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
                   <form onSubmit={(e) => void handleCreatePlaylist(e)} className="space-y-2">
                     <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
                       Save Playlist
@@ -2390,11 +2545,12 @@ export function LivePlayerConsole({
                     <div className="flex gap-2">
                       <input
                         type="text"
+                        aria-label="New playlist name"
                         value={newPlaylistName}
                         onChange={(e) => setNewPlaylistName(e.target.value)}
                         maxLength={60}
                         placeholder="Playlist name..."
-                        className="h-9 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                        className="h-9 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                       />
                       <select
                         aria-label="Playlist visibility"
@@ -2433,7 +2589,7 @@ export function LivePlayerConsole({
                       maxLength={24}
                       placeholder="Clone share code (SZK-XXXXXX)"
                       aria-label="Playlist share code"
-                      className="h-8 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
+                      className="h-8 flex-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 font-mono text-[11px] text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                     />
                     <button
                       type="submit"
@@ -2449,7 +2605,13 @@ export function LivePlayerConsole({
                       Server Playlists ({playlists.length})
                     </div>
                     {playlists.length === 0 ? (
-                      <p className="text-xs text-slate-500">No playlists yet.</p>
+                      <p className="text-xs text-slate-400">
+                        {libraryLoading
+                          ? "Loading playlists..."
+                          : libraryError
+                            ? "Playlists could not be loaded."
+                            : "No playlists yet."}
+                      </p>
                     ) : (
                       <ul className="space-y-1.5 max-h-44 overflow-y-auto">
                         {playlists.map((pl) => (
@@ -2459,7 +2621,7 @@ export function LivePlayerConsole({
                           >
                             <div className="min-w-0">
                               <div className="truncate font-medium text-slate-200">{pl.name}</div>
-                              <div className="font-mono text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                              <div className="font-mono text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
                                 <span>
                                   {pl.itemCount} tracks · {pl.visibility}
                                 </span>
@@ -2553,8 +2715,12 @@ export function LivePlayerConsole({
                       )}
                     </div>
                     {favorites.length === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        Click the heart icon on any track to save favorites.
+                      <p className="text-xs text-slate-400">
+                        {libraryLoading
+                          ? "Loading favorites..."
+                          : libraryError
+                            ? "Favorites could not be loaded."
+                            : "Click the heart icon on any track to save favorites."}
                       </p>
                     ) : (
                       <ul className="space-y-1.5 max-h-44 overflow-y-auto">
@@ -2565,7 +2731,7 @@ export function LivePlayerConsole({
                           >
                             <div className="min-w-0">
                               <div className="truncate font-medium text-slate-200">{fav.title}</div>
-                              <div className="truncate font-mono text-[11px] text-slate-500">
+                              <div className="truncate font-mono text-[11px] text-slate-400">
                                 {fav.artist} · {formatDuration(fav.duration)}
                               </div>
                             </div>
@@ -2587,247 +2753,16 @@ export function LivePlayerConsole({
 
               {/* TAB: GUILD SETTINGS */}
               {sideTab === "settings" && (
-                <div className="space-y-3">
-                  {!guildSettings ? (
-                    <p className="py-6 text-center text-xs text-slate-400">
-                      Loading server settings...
-                    </p>
-                  ) : (
-                    <form onSubmit={(e) => void handleSaveSettings(e)} className="space-y-3 text-xs">
-                      {!canEditSettings && (
-                        <div className="flex items-center gap-2 rounded-md border border-white/10 bg-[#0D111A] px-3 py-2 text-slate-400">
-                          <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                          <span>
-                            Read-only: Manage Server or Administrator permission required to edit.
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Default Vol (%)</span>
-                          <input
-                            type="number"
-                            min={0}
-                            max={200}
-                            disabled={!canEditSettings}
-                            value={guildSettings.defaultVolume}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                defaultVolume: Number(e.target.value),
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Crossfade (0-5s)</span>
-                          <input
-                            type="number"
-                            min={0}
-                            max={5}
-                            step={0.5}
-                            disabled={!canEditSettings}
-                            value={guildSettings.crossfadeSeconds}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                crossfadeSeconds: Number(e.target.value),
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Max Queue (10-2000)</span>
-                          <input
-                            type="number"
-                            min={10}
-                            max={2000}
-                            disabled={!canEditSettings}
-                            value={guildSettings.maxQueueSize}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                maxQueueSize: Number(e.target.value),
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Autoplay Mode</span>
-                          <select
-                            disabled={!canEditSettings}
-                            value={guildSettings.autoplayMode}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                autoplayMode: e.target.value as
-                                  | "balanced"
-                                  | "discovery"
-                                  | "artist"
-                                  | "chill",
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2 text-slate-100"
-                          >
-                            <option value="balanced">Balanced</option>
-                            <option value="discovery">Discovery</option>
-                            <option value="artist">Artist Focus</option>
-                            <option value="chill">Chill</option>
-                          </select>
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Bot Language</span>
-                          <select
-                            disabled={!canEditSettings}
-                            value={guildSettings.locale ?? "en"}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                locale: e.target.value,
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2 text-slate-100"
-                          >
-                            <option value="en">English (en)</option>
-                            <option value="es">Español (es)</option>
-                            <option value="pt-BR">Português (pt-BR)</option>
-                            <option value="fr">Français (fr)</option>
-                            <option value="de">Deutsch (de)</option>
-                          </select>
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Audit Channel ID</span>
-                          <input
-                            type="text"
-                            disabled={!canEditSettings}
-                            placeholder="Optional channel ID"
-                            value={guildSettings.auditChannelId ?? ""}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                auditChannelId: e.target.value,
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
-                          />
-                        </label>
-                        <label className="space-y-1 col-span-2">
-                          <span className="text-slate-400">Allowed Text Channel IDs</span>
-                          <input
-                            type="text"
-                            disabled={!canEditSettings}
-                            placeholder="Comma-separated IDs (empty = all)"
-                            value={guildSettings.allowedTextChannelIds ?? ""}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                allowedTextChannelIds: e.target.value,
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Allowed Sources</span>
-                          <input
-                            type="text"
-                            disabled={!canEditSettings}
-                            placeholder="All if blank (e.g. youtube,radio)"
-                            value={guildSettings.enabledSources ?? ""}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                enabledSources: e.target.value,
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">Blocked Sources</span>
-                          <input
-                            type="text"
-                            disabled={!canEditSettings}
-                            placeholder="e.g. twitch,direct"
-                            value={guildSettings.disabledSources ?? ""}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                disabledSources: e.target.value,
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
-                          />
-                        </label>
-                        <label className="space-y-1 col-span-2">
-                          <span className="text-slate-400">Blocked Words / Phrases</span>
-                          <input
-                            type="text"
-                            disabled={!canEditSettings}
-                            placeholder="Comma-separated blocked terms"
-                            value={(guildSettings.blockedWords ?? []).join(", ")}
-                            onChange={(e) =>
-                              setGuildSettings({
-                                ...guildSettings,
-                                blockedWords: e.target.value
-                                  .split(",")
-                                  .map((w) => w.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                            className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 text-slate-100 placeholder:text-slate-600"
-                          />
-                        </label>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2 pt-1">
-                        {(
-                          [
-                            ["stay24_7", "24/7 Mode"],
-                            ["fairQueue", "Fair Queue"],
-                            ["loudnorm", "EBU R128 Loudnorm"],
-                            ["sponsorblock", "SponsorBlock"],
-                            ["autoplayDefault", "Autoplay Default"],
-                            ["djOnlyQueue", "DJ-Only Queue"],
-                            ["soundboardEnabled", "Soundboard"],
-                          ] as const
-                        ).map(([field, label]) => (
-                          <label
-                            key={field}
-                            className="flex items-center justify-between rounded border border-white/10 bg-[#0D111A] px-2.5 py-2 text-slate-300 cursor-pointer"
-                          >
-                            <span>{label}</span>
-                            <input
-                              type="checkbox"
-                              disabled={!canEditSettings}
-                              checked={Boolean(guildSettings[field] ?? false)}
-                              onChange={(e) =>
-                                setGuildSettings({
-                                  ...guildSettings,
-                                  [field]: e.target.checked,
-                                })
-                              }
-                            />
-                          </label>
-                        ))}
-                      </div>
-
-                      {canEditSettings && (
-                        <button
-                          type="submit"
-                          disabled={actionBusy}
-                          className="h-10 w-full rounded-md bg-indigo-500 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
-                        >
-                          {actionBusy ? "Saving..." : "Save Server Settings"}
-                        </button>
-                      )}
-                    </form>
-                  )}
-                </div>
+                <GuildSettingsPanel
+                  guildSettings={guildSettings}
+                  setGuildSettings={setGuildSettings}
+                  canEditSettings={canEditSettings}
+                  settingsError={settingsError}
+                  settingsLoading={settingsLoading}
+                  actionBusy={actionBusy}
+                  onRetry={() => void loadSettings()}
+                  onSave={handleSaveSettings}
+                />
               )}
             </div>
           </div>
@@ -2892,56 +2827,8 @@ export function LivePlayerConsole({
         </>
       )}
 
-      {shortcutsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Keyboard shortcuts"
-          onClick={() => setShortcutsOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-lg border border-white/10 bg-[#121722] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
-                <Keyboard className="h-4 w-4 text-indigo-400" />
-                DJ Keyboard Shortcuts
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShortcutsOpen(false)}
-                aria-label="Close shortcuts dialog"
-                className="inline-flex h-8 w-8 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-slate-100 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <ul className="space-y-2 text-xs text-slate-300">
-              {[
-                ["Space", "Play / Pause"],
-                ["← / →", "Seek -10s / +10s"],
-                ["M", "Mute / Unmute"],
-                ["L", "Open Lyrics tab"],
-                ["F", "Toggle Full-screen Karaoke Stage"],
-                ["U", "Undo last queue action"],
-                ["?", "Show this guide"],
-              ].map(([key, desc]) => (
-                <li
-                  key={key}
-                  className="flex items-center justify-between border-b border-white/5 pb-1.5 last:border-b-0"
-                >
-                  <span>{desc}</span>
-                  <kbd className="rounded border border-white/15 bg-[#0D111A] px-2 py-0.5 font-mono text-[11px] text-indigo-200">
-                    {key}
-                  </kbd>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
+      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
     </div>
   );
 }

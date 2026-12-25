@@ -12,6 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { MotionProvider } from "@/components/motion-provider";
 import { CommandExplorer } from "@/components/dashboard/CommandExplorer";
 import { DeploymentGuide } from "@/components/dashboard/DeploymentGuide";
 import { FilterStudio } from "@/components/dashboard/FilterStudio";
@@ -62,6 +63,9 @@ export default function SzeckbotCompanionPage() {
   // Auth & live bot control state
   const [auth, setAuth] = useState<AuthMePayload | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [guildsError, setGuildsError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [guilds, setGuilds] = useState<GuildSummary[]>([]);
   const [selectedGuildId, setSelectedGuildId] = useState<string | null>(null);
   const [selectedBotIndex, setSelectedBotIndex] = useState<number>(0);
@@ -170,30 +174,46 @@ export default function SzeckbotCompanionPage() {
         }
       });
 
-    apiRequest<AuthMePayload>("/auth/me", { method: "GET" })
-      .then(async (me) => {
+    const bootstrapAuth = async () => {
+      setBootError(null);
+      setGuildsError(null);
+      try {
+        const me = await apiRequest<AuthMePayload>("/auth/me", { method: "GET" });
         if (!active) {
           return;
         }
         setAuth(me);
         if (me.authenticated) {
-          const gRes = await apiRequest<{ guilds: GuildSummary[] }>("/guilds", { method: "GET" });
-          if (!active) {
-            return;
-          }
-          const list = gRes.guilds ?? [];
-          setGuilds(list);
-          setSelectedGuildId((prev) => {
-            if (prev && list.some((g) => g.id === prev)) {
-              return prev;
+          try {
+            const gRes = await apiRequest<{ guilds: GuildSummary[] }>("/guilds", {
+              method: "GET",
+            });
+            if (!active) {
+              return;
             }
-            const activeGuild = list.find((g) => g.activePlayers > 0);
-            return (activeGuild ?? list[0])?.id ?? null;
-          });
+            const list = gRes.guilds ?? [];
+            setGuilds(list);
+            setSelectedGuildId((prev) => {
+              if (prev && list.some((g) => g.id === prev)) {
+                return prev;
+              }
+              const activeGuild = list.find((g) => g.activePlayers > 0);
+              return (activeGuild ?? list[0])?.id ?? null;
+            });
+          } catch {
+            if (active) {
+              setGuilds([]);
+              setGuildsError(
+                "Could not load your Discord servers. The bot API may be restarting — retry in a moment.",
+              );
+            }
+          }
         }
-      })
-      .catch(() => {
+      } catch {
         if (active) {
+          setBootError(
+            "Could not reach the Szeckbot API. Make sure the bot and web proxy are running, then retry.",
+          );
           setAuth({
             authenticated: false,
             oauthConfigured: false,
@@ -201,17 +221,18 @@ export default function SzeckbotCompanionPage() {
             wsUrl: "",
           });
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) {
           setAuthLoading(false);
         }
-      });
+      }
+    };
+    void bootstrapAuth();
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [bootAttempt]);
 
   useEffect(() => {
     lastSeqRef.current = 0;
@@ -453,7 +474,8 @@ export default function SzeckbotCompanionPage() {
       : 0;
 
   return (
-    <div className="min-h-screen bg-[#0B0E14] text-[#F1F5F9]">
+    <MotionProvider>
+      <div className="min-h-screen bg-[#0B0E14] text-[#F1F5F9]">
       {/* 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-20 border-b border-white/10 bg-[#0B0E14]/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3 sm:px-6">
@@ -570,6 +592,24 @@ export default function SzeckbotCompanionPage() {
         </nav>
       </header>
 
+      {(bootError || guildsError) && (
+        <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6">
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-100"
+          >
+            <span>{bootError ?? guildsError}</span>
+            <button
+              type="button"
+              onClick={() => setBootAttempt((n) => n + 1)}
+              className="inline-flex h-10 items-center rounded-md border border-rose-300/40 px-3 font-medium text-rose-50 hover:bg-rose-500/25 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className={`mx-auto max-w-6xl px-4 py-6 sm:px-6 ${showMiniBar ? "pb-24" : ""}`}>
         {activeTab === "player" && (
@@ -638,7 +678,7 @@ export default function SzeckbotCompanionPage() {
 
       {/* Persistent Compact Mini-Player Bar on Secondary Tabs */}
       {showMiniBar && playerState?.current && (
-        <div className="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#121722]/95 backdrop-blur-md">
+        <div className="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#121722]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]">
           <div className="h-[2px] w-full bg-white/10">
             <div
               className="h-full bg-indigo-400 transition-[width] duration-200"
@@ -684,7 +724,7 @@ export default function SzeckbotCompanionPage() {
                     onClick={() => void miniToggleMute()}
                     aria-label={playerState.volume === 0 ? "Unmute" : "Mute"}
                     title={`Volume: ${playerState.volume}%`}
-                    className="hidden sm:inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 font-mono text-[11px] text-slate-300 hover:bg-white/10 cursor-pointer"
+                    className="hidden sm:inline-flex h-11 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-3 font-mono text-[11px] text-slate-300 hover:bg-white/10 cursor-pointer"
                   >
                     {playerState.volume === 0 ? (
                       <VolumeX className="h-3.5 w-3.5 text-rose-400" />
@@ -699,7 +739,7 @@ export default function SzeckbotCompanionPage() {
                       void miniControl(playerState.state === "playing" ? "pause" : "resume")
                     }
                     aria-label={playerState.state === "playing" ? "Pause" : "Resume"}
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-indigo-500 text-white hover:bg-indigo-400 cursor-pointer"
+                    className="inline-flex h-11 w-11 items-center justify-center rounded-md bg-indigo-500 text-white hover:bg-indigo-400 cursor-pointer"
                   >
                     {playerState.state === "playing" ? (
                       <Pause className="h-4 w-4" />
@@ -720,7 +760,7 @@ export default function SzeckbotCompanionPage() {
                     ? "Skip track"
                     : `Vote skip (${playerState.voteSkips.count}/${playerState.voteSkips.threshold})`
                 }
-                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-slate-200 hover:bg-white/10 cursor-pointer"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] text-slate-200 hover:bg-white/10 cursor-pointer"
               >
                 <SkipForward className="h-4 w-4" />
               </button>
@@ -730,7 +770,9 @@ export default function SzeckbotCompanionPage() {
       )}
 
       {/* Quiet Studio Footer */}
-      <footer className="mt-12 border-t border-white/10">
+      <footer
+        className={`mt-12 border-t border-white/10 ${showMiniBar ? "pb-24 sm:pb-28" : ""}`}
+      >
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
             <span className="font-medium text-slate-300">Szeckbot</span>
@@ -758,6 +800,7 @@ export default function SzeckbotCompanionPage() {
           </label>
         </div>
       </footer>
-    </div>
+      </div>
+    </MotionProvider>
   );
 }
