@@ -244,6 +244,15 @@ class SettingsRepository:
             now_playing_message_id=message_id,
         )
 
+    async def list_request_channel_guilds(self) -> list[int]:
+        """Return guild IDs with a dedicated request channel configured."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT guild_id FROM guild_settings WHERE request_channel_id IS NOT NULL"
+            )
+            rows = await cur.fetchall()
+        return [int(row["guild_id"]) for row in rows]
+
 
 class PlaylistRepository:
     """Persistent personal and guild-shared playlists."""

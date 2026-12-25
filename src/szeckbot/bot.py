@@ -81,7 +81,8 @@ class Szeckbot(commands.AutoShardedBot):
     def __init__(self, config: BotConfig) -> None:
         intents = discord.Intents.default()
         intents.voice_states = True
-        intents.message_content = True  # Required only for dedicated request-channel mode
+        # Privileged intent: only requested when explicitly enabled (request-channel mode).
+        intents.message_content = bool(config.message_content_intent)
 
         shard_kwargs: dict[str, Any] = {}
         if config.sharded and config.shard_count is not None:
@@ -490,6 +491,16 @@ class Szeckbot(commands.AutoShardedBot):
                 logger.warning("Opus could not be loaded during startup: %s", opus_detail)
         await self.db.connect()
         _ = self.http_session
+        if not self.config.message_content_intent:
+            configured_channels = await self.settings_repo.list_request_channel_guilds()
+            if configured_channels:
+                logger.warning(
+                    "Message Content intent is disabled, but %d server(s) have a request channel configured (%s). "
+                    "Enable the intent in the Discord Developer Portal, set SZECKBOT_MESSAGE_CONTENT_INTENT=true, "
+                    "and restart to receive song requests from those channels.",
+                    len(configured_channels),
+                    ", ".join(str(gid) for gid in configured_channels),
+                )
 
         self._persistent_view = NowPlayingView(self)
         self.add_view(self._persistent_view)

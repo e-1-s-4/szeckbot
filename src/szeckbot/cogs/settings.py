@@ -57,6 +57,8 @@ class SettingsCog(
         s = await self.bot.settings_repo.get_settings(interaction.guild.id)
         dj = f"<@&{s.dj_role_id}>" if s.dj_role_id else "Not set (Manage Server only)"
         req = f"<#{s.request_channel_id}>" if s.request_channel_id else "Disabled"
+        if s.request_channel_id and not getattr(self.bot.intents, "message_content", False):
+            req += " (⚠ Message Content Intent is disabled)"
         audit = f"<#{s.audit_channel_id}>" if s.audit_channel_id else "Disabled"
         max_dur = f"{s.max_track_duration // 60} min" if s.max_track_duration else "Unlimited"
         allowed_chans = parse_allowed_channel_ids(s.allowed_text_channel_ids)
@@ -140,6 +142,21 @@ class SettingsCog(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        if channel is not None and not getattr(self.bot.intents, "message_content", False):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Message Content Intent Required",
+                    "Dedicated request channels read ordinary chat messages, so Discord's "
+                    "**Message Content Intent** must be enabled.\n"
+                    "1. Open the Discord Developer Portal → your application → **Bot** → "
+                    "**Privileged Gateway Intents**.\n"
+                    "2. Enable **Message Content Intent** and save.\n"
+                    "3. Set `SZECKBOT_MESSAGE_CONTENT_INTENT=true` in `.env` and restart Szeckbot.\n"
+                    "Then run `/settings request-channel` again.",
+                ),
+                ephemeral=True,
+            )
             return
         await interaction.response.defer()
         await self.bot.settings_repo.update_settings(

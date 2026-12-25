@@ -1229,6 +1229,8 @@ class PlaybackCog(commands.Cog):
         """Support Dedicated Request Channel mode when configured."""
         if message.author.bot or message.guild is None:
             return
+        if not getattr(self.bot.intents, "message_content", False):
+            return
         if message.type not in {discord.MessageType.default, discord.MessageType.reply}:
             return
         if message.content.startswith("/") and len(message.content) < 30:
