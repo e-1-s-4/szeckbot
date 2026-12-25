@@ -33,8 +33,16 @@ Fixed defects (each with regression tests):
 - Playback: `on_voice_state_update` no longer creates phantom players for every guild voice event; `/join` resolves the orchestra player by voice channel; request-channel messages enforce play cooldown; corrupt filter preset numeric fields fall back safely (API + `/filter load`); idle fallback PATCH cannot save empty value; OAuth login/callback raise `HTTPFound` (no aiohttp deprecation warnings).
 - Forward migration test against legacy DB copy confirms `lastfm_accounts` table creation/preservation; privacy export omits session key and delete purges Last.fm link.
 
-## Phase 3: Feature gaps
-Pending
+## Phase 3: Feature gaps (in progress, committed on `fix/complete-audit`)
+Research completed against public feature pages/docs (Green-bot, FlaviBot, Hade, Cloudy, Nekotina, Lara, Lavamusic OSS, JMusicBot, Jockie Music, Hydra removed music in 2023) and Spotify/Discord API docs. Parity table added to `FEATURE_MATRIX.md`.
+- [x] Spotify optional own-account linking (metadata-only; never downloads/streams Spotify audio): `/spotify link|unlink|status|playlists|play` cog, signed user-bound OAuth state (`security/oauth_state.py`), encrypted-at-rest token storage (`spotify_accounts`; PyNaCl SecretBox), OAuth callback `/api/auth/spotify/callback` (publicly proxied at `/api/bot/auth/spotify/callback`), token refresh, playlist metadata via current `/playlists/{id}/items` endpoint, privacy export/delete integration, preflight warnings, docs/env vars (`SPOTIFY_CLIENT_ID/SECRET/REDIRECT_URI`). Dev-mode/Premium/5-user quota limits documented in command text and docs. **Test verified**; no live Spotify credentials.
+- [x] Per-server bot profile: `/setup botprofile` sets/clears server nickname/avatar/banner/bio via `guild.me.edit(...)` with Manage Server permission, image validation (PNG/JPEG/WEBP/GIF ≤5 MiB ≤4096px), audit log, and actionable errors. **Test verified**; Discord endpoint not live-verified.
+- [x] Metadata-only Qobuz and JioSaavn OpenGraph resolvers plus provider registry entries (with YouTube Music URL matching to `youtube`). **Test verified**.
+- [x] `DiskAudioCache` wired into `/tts` synthesis cache (cache hit skips subprocess; cached WAV persisted; temp files cleaned). **Test verified**.
+- [x] 24/7 session persistence/restore + empty-channel hold tests (`tests/test_phase3_features.py`); orphan session cleanup when 24/7 is off or channel is gone.
+- [x] Explicit Orchestra `/play` routing test proving a second voice-channel request auto-selects the free worker while primary stays free (`tests/test_orchestra.py`).
+- [x] Localization pass wiring existing 5-locale keys into core playback, queue, filter, favorites, setup, and `/start` responses via `resolve_user_locale`; user locale overrides guild locale. **Test verified**; full command/localization coverage remains partial (many error/detail strings remain English).
+- [x] Verified existing core feature tests cover request channel (intent guard, cooldown, on_message), vote skip, synced lyrics, quiz, playlists/import/share, Now-Playing panels/voice status. **Test verified** only; live Discord/Lavalink/Spotify/Last.fm flows remain **Not verified**.
 
 ## Phase 4: UX/perf/code health (incl. splitting >3k-line files)
 Pending
