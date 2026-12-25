@@ -83,7 +83,7 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `SZECKBOT_LOG_LEVEL` | No | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `SZECKBOT_LOG_DIR` | No | `./logs` | Rotating log file directory (empty disables file logging) |
 | `SZECKBOT_HEALTH_FILE` | No | `<temp>/szeckbot.health` | Heartbeat file path for Docker `HEALTHCHECK` |
-| `SZECKBOT_USER_AGENT` | No | `Szeckbot/2.0.0 (...)` | `User-Agent` sent to LRCLIB and metadata endpoints |
+| `SZECKBOT_USER_AGENT` | No | `Szeckbot/2.5.1 (...)` | `User-Agent` sent to LRCLIB and metadata endpoints |
 | `SZECKBOT_SPONSORBLOCK_ENABLED` | No | `true` | Global toggle for SponsorBlock lookups |
 | `SZECKBOT_SHARDED` / `SZECKBOT_SHARD_COUNT` | No | `false` / — | Enable `AutoShardedBot` for 2,000+ guilds |
 | `SZECKBOT_API_ENABLED` | No | `true` | Enable embedded `aiohttp.web` REST + WebSocket API |

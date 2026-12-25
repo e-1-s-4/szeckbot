@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "szeckbot"
-version = "2.0.0"
+version = "2.5.1"
 description = "Production-grade multi-server Discord music bot with DAVE E2EE voice, persistent queues, filters, and LRCLIB synced lyrics."
 readme = "README.md"
 license = { file = "LICENSE" }
