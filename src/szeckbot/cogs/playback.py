@@ -14,7 +14,16 @@ from discord.ext import commands
 
 from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
-from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
+from szeckbot.providers.models import (
+    AgeRestrictedError,
+    BotCheckError,
+    PlaylistResolution,
+    ProviderError,
+    ProviderRateLimitError,
+    TrackMetadata,
+    TrackNotFoundError,
+    TrackUnavailableError,
+)
 from szeckbot.security.moderation import (
     check_blocked_content,
     is_text_channel_allowed,
@@ -158,6 +167,55 @@ class PlaybackCog(commands.Cog):
             if len(choices) >= 25:
                 break
         return choices
+
+    @staticmethod
+    def _queue_failure_embed(exc: Exception) -> discord.Embed:
+        """Build an actionable queue failure embed with next-step guidance."""
+        detail = str(exc).strip()[:300]
+        if isinstance(exc, TrackNotFoundError):
+            hint = (
+                "Check the spelling, include the artist name, paste a direct song URL, "
+                "or try `/search`."
+            )
+            title = "Track Not Found"
+        elif isinstance(exc, BotCheckError):
+            hint = (
+                "The host IP is being challenged by the provider. Try another source, "
+                "or ask the bot operator to configure `SZECKBOT_YTDLP_COOKIES_FILE`."
+            )
+            title = "Provider Blocked"
+        elif isinstance(exc, AgeRestrictedError):
+            hint = "Try an alternate upload or another source such as SoundCloud."
+            title = "Track Age-Restricted"
+        elif isinstance(exc, ProviderRateLimitError):
+            hint = "Wait a few seconds and try again."
+            title = "Rate Limited"
+        elif isinstance(exc, TrackUnavailableError):
+            hint = (
+                "Try `/search` for an alternate upload, another source like SoundCloud, "
+                "or a direct audio URL/attachment."
+            )
+            title = "Track Unavailable"
+        elif isinstance(exc, ProviderError):
+            hint = (
+                "Try again shortly, or use `/search`, a direct audio URL, or upload an "
+                "audio attachment with `/play`."
+            )
+            title = "Could Not Queue Track"
+        elif isinstance(exc, ValueError):
+            hint = (
+                "Make sure the link is a public song or playlist URL, or search by "
+                "song name with `/play`."
+            )
+            title = "Could Not Queue Track"
+        else:
+            hint = (
+                "Try again in a moment. If it keeps failing, run `/diagnostics` or ask "
+                "the bot operator to check `szeckbot --check`."
+            )
+            title = "Could Not Queue Track"
+        body = f"{detail}\n\n**Try:** {hint}" if detail else f"**Try:** {hint}"
+        return error_embed(title, body)
 
     async def _enqueue_from_source(
         self,
@@ -516,7 +574,18 @@ class PlaybackCog(commands.Cog):
             )
         except (ProviderError, SSRFError, ValueError) as exc:
             await interaction.followup.send(
-                embed=error_embed("Could Not Queue Track", str(exc)),
+                embed=self._queue_failure_embed(exc),
+                ephemeral=True,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Unexpected queue command failure for guild %s: %s",
+                interaction.guild.id,
+                type(exc).__name__,
+                exc_info=exc,
+            )
+            await interaction.followup.send(
+                embed=self._queue_failure_embed(exc),
                 ephemeral=True,
             )
 
@@ -560,7 +629,18 @@ class PlaybackCog(commands.Cog):
             )
         except (ProviderError, SSRFError, ValueError) as exc:
             await interaction.followup.send(
-                embed=error_embed("Could Not Queue Track", str(exc)),
+                embed=self._queue_failure_embed(exc),
+                ephemeral=True,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Unexpected queue command failure for guild %s: %s",
+                interaction.guild.id,
+                type(exc).__name__,
+                exc_info=exc,
+            )
+            await interaction.followup.send(
+                embed=self._queue_failure_embed(exc),
                 ephemeral=True,
             )
 
@@ -1636,7 +1716,18 @@ async def add_to_queue_context_menu(
         )
     except (ProviderError, SSRFError, ValueError) as exc:
         await interaction.followup.send(
-            embed=error_embed("Could Not Queue Track", str(exc)),
+            embed=cog._queue_failure_embed(exc),
+            ephemeral=True,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Unexpected Add to Queue failure for guild %s: %s",
+            interaction.guild.id,
+            type(exc).__name__,
+            exc_info=exc,
+        )
+        await interaction.followup.send(
+            embed=cog._queue_failure_embed(exc),
             ephemeral=True,
         )
 

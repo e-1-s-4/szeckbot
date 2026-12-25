@@ -246,3 +246,47 @@ async def test_localized_user_locale_applies_to_playback_and_queue_commands(
     fallback = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
     await playback.pause_cmd.callback(playback, fallback)  # type: ignore[arg-type]
     assert "Lecture en pause." in fallback.response.sent[0]["embed"].description
+
+
+async def test_queue_failure_guidance_and_unexpected_play_error(
+    db_manager: DatabaseManager,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from helpers import FakeInteraction
+    from szeckbot.cogs.playback import PlaybackCog
+    from szeckbot.providers.models import (
+        BotCheckError,
+        ProviderRateLimitError,
+        TrackNotFoundError,
+    )
+    from test_playback_cog import _make_env
+
+    not_found = PlaybackCog._queue_failure_embed(TrackNotFoundError("No matches"))
+    assert not_found.title == "Track Not Found"
+    assert "/search" in (not_found.description or "")
+
+    blocked = PlaybackCog._queue_failure_embed(BotCheckError("YouTube bot check"))
+    assert blocked.title == "Provider Blocked"
+    assert "SZECKBOT_YTDLP_COOKIES_FILE" in (blocked.description or "")
+
+    limited = PlaybackCog._queue_failure_embed(ProviderRateLimitError("429"))
+    assert limited.title == "Rate Limited"
+    assert "Wait a few seconds" in (limited.description or "")
+
+    invalid = PlaybackCog._queue_failure_embed(ValueError("bad url"))
+    assert "public song or playlist URL" in (invalid.description or "")
+
+    generic = PlaybackCog._queue_failure_embed(RuntimeError("boom"))
+    assert generic.title == "Could Not Queue Track"
+    assert "/diagnostics" in (generic.description or "")
+
+    bot, _player, guild, ch, user = await _make_env(db_manager)
+    cog = PlaybackCog(bot)  # type: ignore[arg-type]
+    cog._enqueue_from_source_with_state = AsyncMock(side_effect=RuntimeError("unexpected"))  # type: ignore[method-assign]
+    inter = FakeInteraction(user=user, guild=guild, channel=ch, client=bot)
+    await cog.play_cmd.callback(cog, inter, "song")  # type: ignore[arg-type]
+    assert inter.response.deferred
+    embed = inter.followup.sent[0]["embed"]
+    assert embed.title == "Could Not Queue Track"
+    assert "/diagnostics" in (embed.description or "")
