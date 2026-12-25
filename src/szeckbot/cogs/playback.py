@@ -1357,6 +1357,7 @@ class PlaybackCog(commands.Cog):
         import os
         import shutil
         import tempfile
+        from pathlib import Path as _Path
 
         synth_bin: str | None = None
         synth_name = ""
@@ -1377,8 +1378,24 @@ class PlaybackCog(commands.Cog):
             return
 
         await interaction.response.defer(ephemeral=True)
+        disk_cache = getattr(self.bot, "disk_cache", None)
+        cache_key = f"tts:{synth_name}:{clean}"
+        cached_audio = None
+        if disk_cache is not None:
+            with contextlib.suppress(Exception):
+                cached_audio = await asyncio.to_thread(disk_cache.get, cache_key, suffix=".wav")
+        if cached_audio is not None:
+            await player.play_soundboard_clip(str(cached_audio), vc)
+            await interaction.followup.send(
+                embed=success_embed(
+                    "TTS Played", f"Spoke: *{escape_discord_md(clean, max_len=140)}*"
+                ),
+                ephemeral=True,
+            )
+            return
         fd, tmp_path = tempfile.mkstemp(prefix="szeckbot_tts_", suffix=".wav")
         os.close(fd)
+        play_path = tmp_path
         try:
             if synth_name == "pico2wave":
                 cmd = [synth_bin, "-w", tmp_path, "--", clean]
@@ -1417,7 +1434,14 @@ class PlaybackCog(commands.Cog):
                 )
                 return
 
-            await player.play_soundboard_clip(tmp_path, vc)
+            if disk_cache is not None:
+                with contextlib.suppress(Exception):
+                    stored = await asyncio.to_thread(
+                        disk_cache.put_file, cache_key, _Path(tmp_path), suffix=".wav"
+                    )
+                    if stored is not None:
+                        play_path = str(stored)
+            await player.play_soundboard_clip(play_path, vc)
             await interaction.followup.send(
                 embed=success_embed(
                     "TTS Played", f"Spoke: *{escape_discord_md(clean, max_len=140)}*"

@@ -509,3 +509,64 @@ async def test_join_grab_and_tts_paths(db_manager: DatabaseManager) -> None:
         assert "TTS Engine Missing" in no_engine.response.sent[0]["embed"].title
     finally:
         shutil.which = orig_which  # type: ignore[assignment]
+
+
+async def test_tts_uses_disk_cache_and_avoids_resynthesis(
+    db_manager: DatabaseManager, tmp_path, monkeypatch
+) -> None:
+    import asyncio
+    import shutil
+    from pathlib import Path
+
+    from szeckbot.audio.disk_cache import DiskAudioCache
+
+    bot, player, guild, ch, _user = await _full_env(db_manager)
+    admin = FakeMember(901, "Admin", admin=True, guild_obj=guild, voice_channel=ch)
+    ch.members = [admin]
+    await bot.settings_repo.update_settings(80, tts_enabled=True, blocked_words_json="[]")
+    bot.disk_cache = DiskAudioCache(tmp_path / "tts-cache", max_bytes=1024 * 1024)
+    player.play_soundboard_clip = AsyncMock()  # type: ignore[method-assign]
+    cog = PlaybackCog(bot)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        shutil,
+        "which",
+        lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None,
+    )
+    synth_calls: list[tuple[str, ...]] = []
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*cmd, **kwargs):
+        synth_calls.append(tuple(cmd))
+        out = Path(cmd[cmd.index("-w") + 1])
+        await asyncio.to_thread(out.write_bytes, b"RIFF" + b"\x00" * 64)
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    first = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.tts_cmd.callback(cog, first, "hello cache")  # type: ignore[arg-type]
+    assert first.response.deferred
+    assert "TTS Played" in first.followup.sent[0]["embed"].title
+    assert len(synth_calls) == 1
+    first_path = player.play_soundboard_clip.await_args.args[0]
+    assert await asyncio.to_thread(Path(first_path).exists)
+    assert Path(first_path).parent == bot.disk_cache.root
+
+    # Second identical request replays the cached WAV without spawning a synthesizer.
+    second = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.tts_cmd.callback(cog, second, "hello cache")  # type: ignore[arg-type]
+    assert "TTS Played" in second.followup.sent[0]["embed"].title
+    assert len(synth_calls) == 1
+    second_path = player.play_soundboard_clip.await_args.args[0]
+    assert second_path == first_path
+    leftover = await asyncio.to_thread(lambda: list(Path(tmp_path).glob("szeckbot_tts_*")))
+    assert leftover == []
