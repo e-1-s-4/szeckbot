@@ -24,8 +24,14 @@ Environment installed: Python 3.12.3 venv (`.venv`), FFmpeg 6.1.1, libopus 1.4, 
 - [x] 7. Removed unused `@google/genai`, `@hookform/resolvers`, `firebase-tools` (+ unused cva/typography/tw-animate-css); overrode `zod` to `^4.6.7` (SDK runtime bundles its own zod and only type-imports external zod; build+tsc+SDK import verified, audit 0).
 - [x] 8. Self-hosted Plus Jakarta Sans & JetBrains Mono via `next/font/local` in `app/fonts/` with OFL licenses; production build verified.
 
-## Phase 2: Systematic bug hunt
-Pending
+## Phase 2: Systematic bug hunt (done)
+Coverage: **78% total**; every cog **80–92%** (discovery 85, lastfm 83, playback 80, playlists 88, queue 84, settings 92, social 90, utility 90); routes 80%, views 87%, player card 89%.
+Fixed defects (each with regression tests):
+- Queue: `dedupe`/`leavecleanup` missing permission checks; import/snapshot duration bool/negative validation; non-list snapshot data crash; snapshot/import SSRF/moderation/quota checks covered.
+- Interaction lifecycle: dangling deferred skip/previous handlers on NowPlayingView + Components V2 card; dislike/filter handlers now defer before slow work and always follow up; duplicate response guard on `/activity` launch failure; `SearchSelectView` enforces text-channel allowlist; empty search/mood/decade results no longer send invalid empty Select components; card Auto-Mix requires Manage Server; API autoplay validates mode before mutating and requires Manage Server for mode changes; unknown filter preset returns 400.
+- Onboarding buttons enforce text-channel whitelist, DJ-only queue, source policy, blocklist and queue quotas; fixed `/settings djrole` hint typo.
+- Playback: `on_voice_state_update` no longer creates phantom players for every guild voice event; `/join` resolves the orchestra player by voice channel; request-channel messages enforce play cooldown; corrupt filter preset numeric fields fall back safely (API + `/filter load`); idle fallback PATCH cannot save empty value; OAuth login/callback raise `HTTPFound` (no aiohttp deprecation warnings).
+- Forward migration test against legacy DB copy confirms `lastfm_accounts` table creation/preservation; privacy export omits session key and delete purges Last.fm link.
 
 ## Phase 3: Feature gaps
 Pending

@@ -3,17 +3,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
-import discord
-import pytest
-
-from szeckbot.audio.queue import GuildQueue
-from szeckbot.cogs.utility import StartOnboardingView, UtilityCog, build_onboarding_summary
-from szeckbot.db.database import DatabaseManager
-from szeckbot.db.models import GuildSettings
-from szeckbot.db.repositories import SettingsRepository, UserPreferencesRepository
-from szeckbot.providers.models import TrackMetadata
 from helpers import (
     FakeChannel,
     FakeGuild,
@@ -21,6 +12,12 @@ from helpers import (
     FakeMember,
     FakeVoiceClient,
 )
+from szeckbot.audio.queue import GuildQueue
+from szeckbot.cogs.utility import StartOnboardingView, UtilityCog, build_onboarding_summary
+from szeckbot.db.database import DatabaseManager
+from szeckbot.db.models import GuildSettings
+from szeckbot.db.repositories import SettingsRepository, UserPreferencesRepository
+from szeckbot.providers.models import TrackMetadata
 
 
 def test_onboarding_summary_uses_real_dj_command_name() -> None:
@@ -48,7 +45,13 @@ async def _make_onboarding_env(db_manager: DatabaseManager):
     bot = SimpleNamespace(
         settings_repo=settings_repo,
         user_prefs_repo=prefs_repo,
-        players=SimpleNamespace(for_voice=lambda gid, cid: player, get=lambda *a, **k: player),
+        players=SimpleNamespace(
+            for_voice=lambda gid, cid: player,
+            for_interaction=lambda interaction: player,
+            get=lambda *a, **k: player,
+            active_count=lambda: 1,
+            total_queued_count=lambda: 0,
+        ),
         media_resolver=SimpleNamespace(
             resolve_query=AsyncMock(
                 return_value=TrackMetadata(
@@ -66,6 +69,10 @@ async def _make_onboarding_env(db_manager: DatabaseManager):
             disable_youtube=False,
             public_url="http://localhost:3000",
             audio_backend="ffmpeg",
+            repo_url="https://github.com/e-1-s-4/szeckbot",
+            discord_token="dummy",
+            lavalink_nodes=(),
+            db_path=db_manager.path,
         ),
         refresh_now_playing_panel=AsyncMock(),
         track_task=lambda coro, **kw: getattr(coro, "close", lambda: None)(),
@@ -136,7 +143,7 @@ async def test_onboarding_station_respects_channel_whitelist_and_queue_limit(
 async def test_activity_command_handles_launch_failure_without_double_response(
     db_manager: DatabaseManager,
 ) -> None:
-    bot, player, guild, ch, user, _ = await _make_onboarding_env(db_manager)
+    bot, _player, guild, ch, user, _ = await _make_onboarding_env(db_manager)
     cog = UtilityCog(bot)  # type: ignore[arg-type]
     inter = FakeInteraction(user=user, guild=guild, channel=ch, client=bot)
 

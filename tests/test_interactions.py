@@ -7,6 +7,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from helpers import (
+    FakeChannel,
+    FakeGuild,
+    FakeInteraction,
+    FakeMember,
+    FakeVoiceClient,
+)
 from szeckbot.audio.player import GuildPlayer
 from szeckbot.audio.queue import QueuedTrack
 from szeckbot.audio.state import PlayerState
@@ -15,13 +22,6 @@ from szeckbot.db.repositories import SettingsRepository
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.ui.player_card import MoreMenuView, NowPlayingCardView, supports_components_v2
 from szeckbot.ui.views import NowPlayingView
-from helpers import (
-    FakeChannel,
-    FakeGuild,
-    FakeInteraction,
-    FakeMember,
-    FakeVoiceClient,
-)
 
 
 def _track(title: str = "Song", requester_id: int = 501) -> QueuedTrack:
@@ -142,7 +142,7 @@ async def test_card_skip_and_previous_send_followup(
 async def test_automix_button_requires_manage_server_permission(
     db_manager: DatabaseManager,
 ) -> None:
-    bot, player, guild, ch, _ = await _make_env(db_manager)
+    bot, _player, guild, ch, _ = await _make_env(db_manager)
     await bot.settings_repo.update_settings(90, dj_role_id=777)
     dj = FakeMember(601, "DJ", dj_role_id=777, guild_obj=guild, voice_channel=ch)
     ch.members = [dj]

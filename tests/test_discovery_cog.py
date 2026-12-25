@@ -3,18 +3,8 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
-import pytest
-
-from szeckbot.audio.player import GuildPlayer
-from szeckbot.audio.queue import QueuedTrack
-from szeckbot.audio.state import PlayerState
-from szeckbot.cogs.discovery import DiscoveryCog, DiscoverRadioCog, FilterCog
-from szeckbot.db.database import DatabaseManager
-from szeckbot.db.repositories import SettingsRepository, UserPreferencesRepository
-from szeckbot.providers.models import LyricsResult, ProviderError, TrackMetadata
-from szeckbot.ui.views import SearchSelectView
 from helpers import (
     FakeChannel,
     FakeGuild,
@@ -22,6 +12,12 @@ from helpers import (
     FakeMember,
     FakeVoiceClient,
 )
+from szeckbot.audio.player import GuildPlayer
+from szeckbot.cogs.discovery import DiscoverRadioCog, DiscoveryCog
+from szeckbot.db.database import DatabaseManager
+from szeckbot.db.repositories import SettingsRepository, UserPreferencesRepository
+from szeckbot.providers.models import TrackMetadata
+from szeckbot.ui.views import SearchSelectView
 
 
 async def _make_env(
@@ -89,7 +85,7 @@ async def _make_env(
 async def test_search_mood_and_decade_handle_empty_results_without_empty_select(
     db_manager: DatabaseManager,
 ) -> None:
-    bot, player, guild, ch, user = await _make_env(db_manager)
+    bot, _player, guild, ch, user = await _make_env(db_manager)
     bot.media_resolver.search_tracks = AsyncMock(return_value=[])  # type: ignore[attr-defined]
     cog = DiscoveryCog(bot)  # type: ignore[arg-type]
     radio_cog = DiscoverRadioCog(bot)  # type: ignore[arg-type]

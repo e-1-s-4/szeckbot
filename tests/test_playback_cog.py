@@ -3,18 +3,10 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import discord
-import pytest
 
-from szeckbot.audio.player import GuildPlayer
-from szeckbot.audio.queue import QueuedTrack
-from szeckbot.audio.state import PlayerState
-from szeckbot.cogs.playback import PlaybackCog
-from szeckbot.db.database import DatabaseManager
-from szeckbot.db.repositories import SettingsRepository, UserPreferencesRepository
-from szeckbot.providers.models import TrackMetadata
 from helpers import (
     FakeChannel,
     FakeGuild,
@@ -23,6 +15,12 @@ from helpers import (
     FakeResponseMessage,
     FakeVoiceClient,
 )
+from szeckbot.audio.player import GuildPlayer
+from szeckbot.audio.queue import QueuedTrack
+from szeckbot.cogs.playback import PlaybackCog
+from szeckbot.db.database import DatabaseManager
+from szeckbot.db.repositories import SettingsRepository, UserPreferencesRepository
+from szeckbot.providers.models import TrackMetadata
 
 
 def _track(idx: int = 1, title: str = "Song", requester_id: int = 501) -> QueuedTrack:
@@ -95,7 +93,7 @@ async def _make_env(db_manager: DatabaseManager):
 async def test_voice_state_listener_does_not_create_players_for_other_guilds(
     db_manager: DatabaseManager,
 ) -> None:
-    bot, player, guild, ch, user = await _make_env(db_manager)
+    bot, _player, _guild, ch, user = await _make_env(db_manager)
     created: list[int] = []
     bot.players = SimpleNamespace(
         get=lambda gid, **kw: created.append(gid),  # type: ignore[arg-type]
@@ -112,7 +110,7 @@ async def test_voice_state_listener_does_not_create_players_for_other_guilds(
 async def test_join_command_targets_selected_orchestra_voice_player(
     db_manager: DatabaseManager,
 ) -> None:
-    bot, player, guild, ch, user = await _make_env(db_manager)
+    bot, _player, guild, ch, user = await _make_env(db_manager)
     guild.voice_client = None
     worker = SimpleNamespace(
         active_backend="ffmpeg",
@@ -134,7 +132,7 @@ async def test_join_command_targets_selected_orchestra_voice_player(
 
 
 async def test_request_channel_enforces_play_cooldown(db_manager: DatabaseManager) -> None:
-    bot, player, guild, ch, user = await _make_env(db_manager)
+    bot, _player, guild, ch, user = await _make_env(db_manager)
     await bot.settings_repo.update_settings(80, request_channel_id=ch.id)
     bot.cooldowns = SimpleNamespace(
         check=lambda *a, **k: SimpleNamespace(allowed=False, retry_after=4.2)

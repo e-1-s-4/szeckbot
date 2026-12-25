@@ -4,18 +4,9 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any
+from unittest.mock import AsyncMock
 
-import pytest
-
-from szeckbot.audio.player import GuildPlayer
-from szeckbot.audio.queue import QueuedTrack
-from szeckbot.audio.state import PlayerState
-from szeckbot.cogs.queue import QueueCog, parse_queue_import_payload
-from szeckbot.db.database import DatabaseManager
-from szeckbot.db.models import GuildSettings
-from szeckbot.db.repositories import SettingsRepository
-from szeckbot.providers.models import TrackMetadata
 from helpers import (
     FakeChannel,
     FakeGuild,
@@ -23,6 +14,12 @@ from helpers import (
     FakeMember,
     FakeVoiceClient,
 )
+from szeckbot.audio.player import GuildPlayer
+from szeckbot.audio.queue import QueuedTrack
+from szeckbot.cogs.queue import QueueCog, parse_queue_import_payload
+from szeckbot.db.database import DatabaseManager
+from szeckbot.db.repositories import SettingsRepository
+from szeckbot.providers.models import TrackMetadata
 
 
 def _track(idx: int, *, requester_id: int = 1, title: str | None = None) -> QueuedTrack:
@@ -131,7 +128,7 @@ def test_queue_import_payload_rejects_invalid_durations() -> None:
 
 
 async def test_snapshot_load_handles_non_list_snapshot_data(db_manager: DatabaseManager) -> None:
-    bot, player, guild, ch = await _make_queue_env(db_manager)
+    bot, _player, guild, ch = await _make_queue_env(db_manager)
     bot.queue_snapshot_repo = SimpleNamespace(
         get_snapshot=AsyncMock(
             return_value=SimpleNamespace(name="bad", tracks_json="123", track_count=1)

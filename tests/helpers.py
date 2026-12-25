@@ -38,11 +38,14 @@ class FakeResponse:
     def is_done(self) -> bool:
         return self._done
 
-    async def send_message(self, **kwargs: Any) -> FakeMessage:
+    async def send_message(self, *args: Any, **kwargs: Any) -> FakeMessage:
         if self._done:
             raise AssertionError("Interaction already acknowledged (send_message)")
         self._done = True
-        self.sent.append(kwargs)
+        payload = dict(kwargs)
+        if args:
+            payload["content"] = args[0]
+        self.sent.append(payload)
         return FakeMessage()
 
     async def defer(self, **kwargs: Any) -> None:
@@ -171,7 +174,7 @@ class FakeResponseMessage:
         return None
 
 
-class FakeChannel:
+class FakeChannel(discord.abc.Messageable):
     def __init__(
         self,
         cid: int,

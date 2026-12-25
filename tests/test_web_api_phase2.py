@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 
+from szeckbot.audio.queue import QueuedTrack
 from szeckbot.config import BotConfig
 from szeckbot.db.repositories import FilterPresetRepository
-from szeckbot.audio.queue import QueuedTrack
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.web.auth import UserGuildClaim
 from test_web_api import _make_test_env
