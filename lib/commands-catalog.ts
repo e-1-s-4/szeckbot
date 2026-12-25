@@ -268,10 +268,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
   },
   {
-    command: "/setup idlefallback / controls / tts",
+    command: "/setup idlefallback / controls / tts / botprofile",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Configure idle fallback (radio or shared playlist), custom Now-Playing button selection/order, and optional TTS toggle.",
+    description: "Configure idle fallback, custom Now-Playing buttons, optional TTS, and per-server bot nickname/avatar/banner/bio.",
   },
   {
     command: "/notforme [skip] [undo]",

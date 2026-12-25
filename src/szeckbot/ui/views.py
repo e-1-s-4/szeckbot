@@ -1686,7 +1686,7 @@ class HelpView(discord.ui.View):
             "Fine-tune automation, loudness normalization & track limits\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
-            "`/setup idlefallback|controls|tts` — Idle fallback, custom Now-Playing buttons & optional TTS toggle\n"
+            "`/setup idlefallback|controls|tts|botprofile` — Idle fallback, custom Now-Playing buttons, optional TTS & per-server bot profile\n"
             "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy optout|export|delete` / `/stats bot|server|me` — Privacy controls, playtime & server stats\n"

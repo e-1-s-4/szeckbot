@@ -236,3 +236,98 @@ async def test_setup_idlefallback_controls_tts(db_manager: DatabaseManager) -> N
     denied = FakeInteraction(user=member, guild=guild, channel=ch, client=bot)
     await cog.tts_cmd.callback(cog, denied, True)  # type: ignore[arg-type]
     assert "Permission" in denied.response.sent[0]["embed"].title
+
+
+async def test_botprofile_command_validation_and_edits(db_manager: DatabaseManager) -> None:
+    import io
+    from unittest.mock import AsyncMock
+
+    import discord
+    from PIL import Image
+
+    from szeckbot.cogs.settings import SetupCog, validate_bot_profile_image
+
+    # Image validator accepts PNG and rejects garbage/oversize dimensions.
+    img = Image.new("RGB", (32, 32), (10, 20, 30))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_png = buf.getvalue()
+    assert validate_bot_profile_image(raw_png) == "PNG"
+    for bad in (b"", b"not-an-image", b"x" * (6 * 1024 * 1024)):
+        with pytest.raises(ValueError):
+            validate_bot_profile_image(bad)
+
+    bot, guild, ch, admin, member = await _env(db_manager)
+    me = SimpleNamespace(edit=AsyncMock(return_value=None))
+    guild.me = me
+    cog = SetupCog(bot)  # type: ignore[arg-type]
+
+    # Permission guard.
+    denied = FakeInteraction(user=member, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, denied)  # type: ignore[arg-type]
+    assert "Permission" in denied.response.sent[0]["embed"].title
+
+    # Empty update / invalid values.
+    empty = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, empty)  # type: ignore[arg-type]
+    assert "Nothing to Update" in empty.response.sent[0]["embed"].title
+
+    class _Att:
+        def __init__(self, data: bytes, size: int | None = None) -> None:
+            self._data = data
+            self.size = size if size is not None else len(data)
+
+        async def read(self) -> bytes:
+            return self._data
+
+    class _Resp:
+        pass
+
+    # Valid updates.
+    ok = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(  # type: ignore[arg-type]
+        cog, ok, "Szeckbot DJ", "Music host", _Att(raw_png), _Att(raw_png)
+    )
+    assert ok.response.deferred
+    kwargs = me.edit.await_args.kwargs
+    assert kwargs["nick"] == "Szeckbot DJ"
+    assert kwargs["bio"] == "Music host"
+    assert kwargs["avatar"] == raw_png and kwargs["banner"] == raw_png
+    assert "Bot Profile Updated" in ok.followup.sent[0]["embed"].title
+
+    # Too long nickname/bio.
+    long_nick = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, long_nick, "x" * 40)  # type: ignore[arg-type]
+    assert "Too Long" in long_nick.response.sent[0]["embed"].title
+    long_bio = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, long_bio, bio="x" * 200)  # type: ignore[arg-type]
+    assert "Too Long" in long_bio.response.sent[0]["embed"].title
+    big_avatar = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, big_avatar, avatar=_Att(b"x", size=10**8))  # type: ignore[arg-type]
+    assert "Too Large" in big_avatar.response.sent[0]["embed"].title
+    bad_avatar = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, bad_avatar, avatar=_Att(b"garbage"))  # type: ignore[arg-type]
+    assert "Invalid Avatar" in bad_avatar.response.sent[0]["embed"].title
+
+    # Reset and Discord errors.
+    me.edit = AsyncMock(return_value=None)
+    reset = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, reset, reset=True)  # type: ignore[arg-type]
+    assert me.edit.await_args.kwargs == {"nick": None, "avatar": None, "banner": None, "bio": None}
+
+    class _HTTPErr(discord.HTTPException):
+        def __init__(self) -> None:
+            self.status = 400
+            self.code = 50035
+            super().__init__(SimpleNamespace(status=400, reason="Bad Request"), "bad")
+
+    me.edit = AsyncMock(
+        side_effect=discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+    )
+    forb = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, forb, "nick")  # type: ignore[arg-type]
+    assert "Missing Permission" in forb.followup.sent[0]["embed"].title
+    me.edit = AsyncMock(side_effect=_HTTPErr())
+    httperr = FakeInteraction(user=admin, guild=guild, channel=ch, client=bot)
+    await cog.botprofile_cmd.callback(cog, httperr, "nick")  # type: ignore[arg-type]
+    assert "Profile Update Failed" in httperr.followup.sent[0]["embed"].title
