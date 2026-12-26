@@ -1,3 +1,4 @@
+<img width="1493" height="640" alt="Audio_mastering_studio_profile_b…_d139e09f" src="https://github.com/user-attachments/assets/267388cd-c249-4cf9-b4c3-aeb77807b306" />
 # Szeckbot
 
 A free, MIT-licensed, multi-server Discord music bot built in Python 3.12+ with `discord.py` + `davey` + `PyNaCl` (**DAVE E2EE**), `yt-dlp[default]` + **Deno**, **FFmpeg**, `aiohttp.web`, and **SQLite** (`WAL` mode), paired with a Next.js Companion Console and a first-class Discord Activity.
