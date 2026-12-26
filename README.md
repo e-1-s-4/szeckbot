@@ -16,7 +16,7 @@
 End-to-end encrypted voice · 27 DSP presets · Synced lyrics · Web console · Discord Activity
 
 [![CI](https://img.shields.io/github/actions/workflow/status/e-1-s-4/szeckbot/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/e-1-s-4/szeckbot/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-2.5.1-success?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.6.0-success?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.12%E2%80%933.14-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=nextdotjs&logoColor=white)](package.json)
 [![DAVE E2EE](https://img.shields.io/badge/Voice-DAVE%20E2EE-5865F2?style=flat-square&logo=discord&logoColor=white)](docs/ARCHITECTURE.md)
@@ -432,7 +432,7 @@ All settings live in `.env`. Only **`DISCORD_TOKEN`** is required to run the bot
 | `SZECKBOT_YTDLP_COOKIES_FILE` | — | Cookie file for `yt-dlp` |
 | `SZECKBOT_YTDLP_COOKIES_FROM_BROWSER` | — | Browser profile for cookies |
 | `SZECKBOT_YTDLP_HEALTH_PROBE` | `false` | Startup extraction probe |
-| `SZECKBOT_USER_AGENT` | `Szeckbot/2.5.1 (...)` | Sent to LRCLIB and metadata APIs |
+| `SZECKBOT_USER_AGENT` | `Szeckbot/2.6.0 (...)` | Sent to LRCLIB and metadata APIs |
 | `SZECKBOT_DISK_CACHE_DIR` / `SZECKBOT_DISK_CACHE_MAX_MB` | — / `256` | Disk cache (currently TTS output) |
 
 </details>

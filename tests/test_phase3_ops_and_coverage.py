@@ -51,7 +51,7 @@ def _fake_bot(
     player = GuildPlayer(SimpleNamespace(get_guild=lambda gid: guild), guild_id=guild_id)  # type: ignore[arg-type]
     bot = SimpleNamespace(
         config=SimpleNamespace(
-            version="2.5.1",
+            version="2.6.0",
             session_secret=session_secret,
             public_url="http://localhost:3000",
             cors_origins=(),
