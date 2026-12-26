@@ -756,7 +756,16 @@ def check_emoji_pack() -> tuple[str, str]:
     """Verify bundled Application Emoji manifest and PNG/GIF/SVG asset parity."""
     import json
 
-    assets_root = Path(__file__).resolve().parents[2] / "assets" / "emojis"
+    env_override = os.getenv("SZECKBOT_ASSETS_DIR", "").strip()
+    candidates = [
+        Path(env_override) / "emojis" if env_override else None,
+        Path(__file__).resolve().parents[2] / "assets" / "emojis",
+        Path.cwd() / "assets" / "emojis",
+    ]
+    assets_root = next(
+        (c for c in candidates if c is not None and (c / "manifest.json").is_file()),
+        candidates[1] if candidates[1] is not None else Path.cwd() / "assets" / "emojis",
+    )
     manifest_path = assets_root / "manifest.json"
     if not manifest_path.is_file():
         return "warn", "assets/emojis/manifest.json not found (Unicode fallback will be used)"

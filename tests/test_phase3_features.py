@@ -290,3 +290,67 @@ async def test_queue_failure_guidance_and_unexpected_play_error(
     embed = inter.followup.sent[0]["embed"]
     assert embed.title == "Could Not Queue Track"
     assert "/diagnostics" in (embed.description or "")
+
+
+def test_minimal_env_zero_setup_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from szeckbot.config import BotConfig
+
+    for key in list(os.environ):
+        if key.startswith(("SZECKBOT_", "SPOTIFY_", "DISCORD_", "LAVALINK_", "YT_CIPHER_")):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("DISCORD_TOKEN", "test-token-not-real-1234567890")
+    cfg = BotConfig.from_env()
+    assert cfg.audio_backend == "ffmpeg"
+    assert cfg.message_content_intent is False
+    assert cfg.default_search_source == "youtube"
+    assert cfg.api_enabled is True
+    assert cfg.spotify_redirect_uri == "http://127.0.0.1:3000/api/bot/auth/spotify/callback"
+    assert cfg.disk_cache_dir is None
+
+
+def test_check_emoji_pack_resolves_cwd_and_env_override_in_installed_layout(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import szeckbot.diagnostics as diagnostics
+
+    def _write_pack(root):
+        emoji_dir = root / "emojis"
+        (emoji_dir / "png").mkdir(parents=True)
+        (emoji_dir / "svg").mkdir(parents=True)
+        (emoji_dir / "png" / "test_emoji.png").write_bytes(b"png")
+        (emoji_dir / "svg" / "test_emoji.svg").write_text("<svg/>")
+        (emoji_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "emojis": {
+                        "test_emoji": {"file": "png/test_emoji.png", "svg": "svg/test_emoji.svg"}
+                    }
+                }
+            )
+        )
+
+    # Simulate an installed wheel in site-packages without adjacent assets/.
+    site_pkg = tmp_path / "site" / "lib" / "python3.12" / "site-packages" / "szeckbot"
+    site_pkg.mkdir(parents=True)
+    monkeypatch.setattr(diagnostics, "__file__", str(site_pkg / "diagnostics.py"))
+    monkeypatch.delenv("SZECKBOT_ASSETS_DIR", raising=False)
+
+    # Docker-style layout: process cwd has assets/emojis (copied to /app/assets).
+    _write_pack(tmp_path / "cwd" / "assets")
+    monkeypatch.chdir(tmp_path / "cwd")
+    status, detail = diagnostics.check_emoji_pack()
+    assert status == "ok" and "1 bundled Application Emojis verified" in detail
+
+    # Operator override takes precedence over cwd.
+    override_root = tmp_path / "override"
+    _write_pack(override_root)
+    empty_cwd = tmp_path / "empty"
+    empty_cwd.mkdir()
+    monkeypatch.setenv("SZECKBOT_ASSETS_DIR", str(override_root))
+    monkeypatch.chdir(empty_cwd)
+    status2, detail2 = diagnostics.check_emoji_pack()
+    assert status2 == "ok" and detail2 == detail
