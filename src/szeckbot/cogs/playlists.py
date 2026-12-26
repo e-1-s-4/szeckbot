@@ -379,10 +379,21 @@ class PlaylistCog(
             )
         )
 
-    @app_commands.command(name="play", description="Queue all tracks from a saved playlist")
+    @app_commands.command(name="play", description="Queue tracks from a saved playlist")
+    @app_commands.describe(
+        name="Playlist name",
+        first="Play only the first N tracks (mutually exclusive with last)",
+        last="Play only the last N tracks (mutually exclusive with first)",
+    )
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
-    async def play_cmd(self, interaction: discord.Interaction, name: str) -> None:
-        await self._queue_saved_playlist(interaction, name, shuffle=False)
+    async def play_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        first: app_commands.Range[int, 1, 500] | None = None,
+        last: app_commands.Range[int, 1, 500] | None = None,
+    ) -> None:
+        await self._queue_saved_playlist(interaction, name, shuffle=False, first=first, last=last)
 
     @app_commands.command(
         name="shuffle", description="Queue and shuffle all tracks from a saved playlist"
@@ -392,7 +403,13 @@ class PlaylistCog(
         await self._queue_saved_playlist(interaction, name, shuffle=True)
 
     async def _queue_saved_playlist(
-        self, interaction: discord.Interaction, name: str, *, shuffle: bool
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        *,
+        shuffle: bool,
+        first: int | None = None,
+        last: int | None = None,
     ) -> None:
         vc = await ensure_same_voice(interaction)
         if (
@@ -400,6 +417,18 @@ class PlaylistCog(
             or interaction.guild is None
             or not isinstance(interaction.user, discord.Member)
         ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if first is not None and last is not None:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("playlist_slice_conflict", locale=loc),
+                ),
+                ephemeral=True,
+            )
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
             interaction.guild.id, interaction.user.id, name
@@ -417,20 +446,28 @@ class PlaylistCog(
                 ephemeral=True,
             )
             return
+        if first is not None:
+            items = items[:first]
+        elif last is not None:
+            items = items[-last:]
+        if not items:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Empty Playlist",
+                    translate("playlist_slice_empty", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
         if shuffle:
             random.shuffle(items)
 
         player = self.bot.players.for_voice(interaction.guild.id, vc.id)
-        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
-            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate(
-                        "channel_not_allowed",
-                        locale=resolve_locale(prefs.locale, settings.locale),
-                    ),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -439,8 +476,18 @@ class PlaylistCog(
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ-Only Queue",
-                    "This server currently restricts queueing to DJs and server managers.",
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("dj_only_queue_body", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
                 ),
                 ephemeral=True,
             )

@@ -1643,6 +1643,8 @@ class HelpView(discord.ui.View):
             "`/queue move <from> <to>` / `/queue swap <a> <b>` — Reorder queued tracks\n"
             "`/queue jump <index>` — Jump directly to a queued track\n"
             "`/queue shuffle` / `/queue smartshuffle` / `/queue reverse` — Random, artist-spaced, or reversed order\n"
+            "`/queue sort <by>` / `/queue moveuser <member>` — Sort queue or move one member's tracks\n"
+            "`/queue lockdown <minutes>` — Temporarily restrict queueing to DJs and managers (`0` lifts)\n"
             "`/queue dedupe` / `/queue leavecleanup` / `/queue clear` / `/queue undo` — Clean or restore queue\n"
             "`/queue snapshot-save|snapshot-load` — Save or restore queue snapshots\n"
             "`/queue export` / `/queue import <file>` — Export or import JSON queues",
@@ -1650,7 +1652,7 @@ class HelpView(discord.ui.View):
         "library": (
             "Playlists, Discovery, Radio & Games",
             "`/playlist create|delete|rename|visibility|vote|export` — Personal & shared playlists\n"
-            "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists\n"
+            "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists (`play` supports `first`/`last`)\n"
             "`/playlist share|join|save-queue|import` — Collaborative share codes & imports\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
             "`/history [scope] [page]` — Paginated history with persistent `#ID` replay (`/play #45` or `/play 45 16 15`)\n"
@@ -1659,8 +1661,8 @@ class HelpView(discord.ui.View):
             "`/dj <prompt>` — Natural-language Smart DJ playlist builder\n"
             "`/quiz` / `/soundboard` — Guess the Song game & built-in audio cues\n"
             "`/wrapped` / `/leaderboard` — Listening cards & top guild listeners\n"
-            "`/lastfm link|unlink|status` — Link Last.fm for Now Playing updates & scrobbling\n"
-            "`/spotify link|unlink|status|playlists|play` — Optional own-Spotify playlist linking (metadata-only)",
+            "`/lastfm link|unlink|status|scrobbling` — Code-confirmed Last.fm linking & listener-aware scrobbling\n"
+            "`/spotify link|unlink|status|playlists|play` — Code-confirmed own-Spotify playlist linking (metadata-only)",
         ),
         "audio": (
             "Search, Lyrics, EQ & Filters",

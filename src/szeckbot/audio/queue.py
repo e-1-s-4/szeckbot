@@ -257,6 +257,40 @@ class GuildQueue:
         self._items.reverse()
         return len(self._items)
 
+    def sort_by(self, field: str, *, reverse: bool = False) -> int:
+        """Sort upcoming tracks by title, artist, duration, or requester (undo-aware)."""
+        norm_field = (field or "title").strip().lower()
+        if norm_field not in {"title", "artist", "duration", "requester"}:
+            raise ValueError(f"Unsupported sort field: {field}")
+        if len(self._items) < 2:
+            return len(self._items)
+        self._push_undo(f"sort ({norm_field})")
+        if norm_field == "duration":
+            known = [t for t in self._items if t.metadata.duration and t.metadata.duration > 0]
+            unknown = [
+                t for t in self._items if not (t.metadata.duration and t.metadata.duration > 0)
+            ]
+            known.sort(key=lambda t: int(t.metadata.duration or 0), reverse=reverse)
+            self._items = known + unknown
+        elif norm_field == "artist":
+            self._items.sort(key=lambda t: (t.metadata.artist or "").lower(), reverse=reverse)
+        elif norm_field == "requester":
+            self._items.sort(key=lambda t: (t.requester_name or "").lower(), reverse=reverse)
+        else:
+            self._items.sort(key=lambda t: (t.metadata.title or "").lower(), reverse=reverse)
+        return len(self._items)
+
+    def move_user_tracks(self, user_id: int, *, to_top: bool = True) -> int:
+        """Move all queued tracks requested by ``user_id`` to the top or bottom (undo-aware)."""
+        target_uid = int(user_id)
+        matching = [t for t in self._items if int(t.requester_id or 0) == target_uid]
+        if not matching:
+            return 0
+        others = [t for t in self._items if int(t.requester_id or 0) != target_uid]
+        self._push_undo(f"moveuser ({len(matching)} {'top' if to_top else 'bottom'})")
+        self._items = matching + others if to_top else others + matching
+        return len(matching)
+
     def smart_shuffle(self, *, recent_urls: set[str] | None = None) -> None:
         """Shuffle while spacing out identical artists and pushing recently played tracks later."""
         if len(self._items) < 2:

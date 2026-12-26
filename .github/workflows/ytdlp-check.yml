@@ -1,0 +1,39 @@
+name: yt-dlp Version Check
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-ytdlp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compare installed/pinned yt-dlp against latest PyPI release
+        run: |
+          python - <<'PY'
+          import json
+          import re
+          import urllib.request
+          from pathlib import Path
+
+          pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
+          match = re.search(r'yt-dlp\[default\][><=~!]*([0-9][0-9.]*)', pyproject)
+          pinned = match.group(1) if match else "unpinned"
+
+          with urllib.request.urlopen("https://pypi.org/pypi/yt-dlp/json", timeout=20) as resp:
+              data = json.load(resp)
+          latest = data["info"]["version"]
+
+          print(f"Pinned/minimum yt-dlp: {pinned}")
+          print(f"Latest PyPI yt-dlp:    {latest}")
+          if pinned != "unpinned" and pinned != latest:
+              print(f"::notice title=yt-dlp update available::Latest yt-dlp is {latest} (pyproject references {pinned})")
+          PY

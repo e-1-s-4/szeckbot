@@ -1,4 +1,4 @@
-"""Optional Spotify account linking and metadata-only playlist browsing."""
+"""Optional Spotify account linking (code-confirmed) and metadata-only playlist browsing."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.providers.spotify import (
     MAX_PLAYLIST_ITEMS,
@@ -33,16 +33,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_SPOTIFY_LIMITS_NOTE = (
-    "Spotify currently requires a Spotify **Premium** account to register a developer app, "
-    "and development-mode apps are limited to a small number of test users unless approved "
-    "for extended quota. Szeckbot only reads your own playlist metadata and matches tracks "
-    "to open playable sources — it never downloads or streams Spotify audio."
-)
-
 
 def _spotify_state_secret(bot: Szeckbot) -> str:
     return bot.config.session_secret or bot.config.discord_token
+
+
+async def _loc(bot: Szeckbot, interaction: discord.Interaction) -> str:
+    guild = getattr(interaction, "guild", None)
+    guild_locale = ""
+    if guild is not None and hasattr(bot, "settings_repo"):
+        try:
+            settings = await bot.settings_repo.get_settings(guild.id)
+            guild_locale = settings.locale
+        except Exception:
+            guild_locale = ""
+    return await resolve_user_locale(bot, interaction.user.id, guild_locale)
 
 
 class SpotifyPlaylistSelectView(discord.ui.View):
@@ -66,7 +71,7 @@ class SpotifyPlaylistSelectView(discord.ui.View):
         options = [
             discord.SelectOption(
                 label=pl.name[:100],
-                description=f"{pl.track_count} track(s) • {pl.owner_name or 'Spotify'}"[:100],
+                description=f"{pl.track_count} track(s) \u2022 {pl.owner_name or 'Spotify'}"[:100],
                 value=str(idx),
             )
             for idx, pl in enumerate(playlists[:25])
@@ -75,11 +80,12 @@ class SpotifyPlaylistSelectView(discord.ui.View):
             self.add_item(_SpotifyPlaylistSelect(options=options))
 
     async def handle_selection(self, interaction: discord.Interaction, values: list[str]) -> None:
+        loc = await _loc(self.cog.bot, interaction)
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Not Your Playlist List",
-                    "Only the user who ran `/spotify playlists` can pick from this list.",
+                    translate("spotify_not_your_list_title", locale=loc),
+                    translate("spotify_not_your_list_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -89,7 +95,10 @@ class SpotifyPlaylistSelectView(discord.ui.View):
         idx = int(values[0])
         if idx < 0 or idx >= len(self.playlists):
             await interaction.response.send_message(
-                embed=error_embed("Playlist Not Found", "That playlist is no longer in the list."),
+                embed=error_embed(
+                    translate("spotify_playlist_missing_title", locale=loc),
+                    translate("spotify_playlist_missing_body", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -104,14 +113,22 @@ class SpotifyPlaylistSelectView(discord.ui.View):
     async def cancel_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[SpotifyPlaylistSelectView]
     ) -> None:
+        loc = await _loc(self.cog.bot, interaction)
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                embed=error_embed("Not Your Playlist List", "Only the requester can cancel."),
+                embed=error_embed(
+                    translate("spotify_not_your_list_title", locale=loc),
+                    translate("spotify_not_your_cancel_body", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.response.edit_message(
-            embed=info_embed("Spotify Playlists", "Selection cancelled."), view=None
+            embed=info_embed(
+                translate("spotify_playlists_title", locale=loc),
+                translate("spotify_selection_cancelled", locale=loc),
+            ),
+            view=None,
         )
         self.stop()
 
@@ -162,16 +179,18 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
 
     @app_commands.command(
         name="link",
-        description="Get a link to connect your Spotify account for own-playlist browsing",
+        description="Get a link or enter your confirmation code to connect Spotify",
     )
-    async def link_cmd(self, interaction: discord.Interaction) -> None:
+    @app_commands.describe(
+        code="One-time confirmation code shown after approving Spotify in your browser"
+    )
+    async def link_cmd(self, interaction: discord.Interaction, code: str | None = None) -> None:
+        loc = await _loc(self.bot, interaction)
         if not self._configured():
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Spotify Not Configured",
-                    "An administrator must set `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, "
-                    "and `SPOTIFY_REDIRECT_URI` (or `SZECKBOT_PUBLIC_URL`) in `.env`, register "
-                    "the exact redirect URI in the Spotify developer dashboard, and restart.",
+                    translate("spotify_not_configured_title", locale=loc),
+                    translate("spotify_not_configured_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -180,64 +199,123 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         if repo is None or not getattr(repo, "can_store", False):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Encrypted Storage Unavailable",
-                    "Set `SZECKBOT_SESSION_SECRET` so Spotify tokens can be encrypted at rest, "
-                    "then restart Szeckbot.",
+                    translate("storage_unavailable_title", locale=loc),
+                    translate("storage_unavailable_body", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
+
+        if code is not None and code.strip():
+            store = getattr(self.bot, "pending_links", None)
+            payload = (
+                store.consume(user_id=interaction.user.id, provider="spotify", code=code)
+                if store is not None
+                else None
+            )
+            if not isinstance(payload, dict):
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        translate("spotify_code_invalid_title", locale=loc),
+                        translate("spotify_code_invalid_body", locale=loc),
+                    ),
+                    ephemeral=True,
+                )
+                return
+            try:
+                await repo.link_account(
+                    interaction.user.id,
+                    spotify_user_id=str(payload["spotify_user_id"]),
+                    display_name=str(payload["display_name"]),
+                    access_token=str(payload["access_token"]),
+                    refresh_token=str(payload["refresh_token"]),
+                    expires_at=float(payload["expires_at"]),
+                    scope=str(payload.get("scope", "")),
+                )
+            except ValueError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed(translate("spotify_save_failed_title", locale=loc), str(exc)),
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.send_message(
+                embed=success_embed(
+                    translate("spotify_linked_title", locale=loc),
+                    translate(
+                        "spotify_linked_body",
+                        locale=loc,
+                        display_name=str(payload["display_name"]),
+                    ),
+                ),
+                ephemeral=True,
+            )
+            return
+
         state = build_oauth_state(_spotify_state_secret(self.bot), interaction.user.id)
         try:
             url = self.bot.spotify_client.authorization_url(state)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Spotify Not Configured", str(exc)), ephemeral=True
+                embed=error_embed(translate("spotify_not_configured_title", locale=loc), str(exc)),
+                ephemeral=True,
             )
             return
-        embed = info_embed(
-            "Link Spotify Account",
-            f"1. Open [Authorize Spotify]({url}) and approve read access for your playlists.\n"
-            "2. Spotify will redirect back to Szeckbot and confirm the link.\n\n"
-            f"**Limits & privacy:** {_SPOTIFY_LIMITS_NOTE}\n"
-            "Tokens are encrypted at rest; `/spotify unlink` deletes them.",
+        await interaction.response.send_message(
+            embed=info_embed(
+                translate("spotify_link_title", locale=loc),
+                translate("spotify_link_body", locale=loc, url=url),
+            ),
+            ephemeral=True,
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="status", description="Show your Spotify link status")
     async def status_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await _loc(self.bot, interaction)
         repo = getattr(self.bot, "spotify_repo", None)
         name = (
             await repo.get_display_name(interaction.user.id)
             if repo is not None and hasattr(repo, "get_display_name")
             else None
         )
+        relink = (
+            await repo.needs_relink(interaction.user.id)
+            if repo is not None and hasattr(repo, "needs_relink") and name
+            else False
+        )
         configured = self._configured()
-        lines = [
-            f"**Bot integration:** {'Configured' if configured else 'Not configured'}",
-            f"**Your account:** {f'Linked as **{name}**' if name else 'Not linked'}",
-        ]
-        if not configured:
-            lines.append(
-                "An administrator can configure `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, "
-                "and `SPOTIFY_REDIRECT_URI` in `.env`."
-            )
-        elif name is None:
-            lines.append("Run `/spotify link` to connect your account.")
+        state_str = translate(
+            "state_configured" if configured else "state_not_configured", locale=loc
+        )
+        lines = [translate("lastfm_status_configured", locale=loc, state=state_str)]
+        if name and relink:
+            lines.append(translate("spotify_status_relink", locale=loc, name=name))
+        elif name:
+            lines.append(translate("spotify_status_linked", locale=loc, name=name))
         else:
-            lines.append("Run `/spotify playlists` to browse and queue your own playlists.")
+            lines.append(translate("spotify_status_not_linked", locale=loc))
+        if not configured:
+            lines.append(translate("spotify_status_hint_admin", locale=loc))
+        elif name is None or relink:
+            lines.append(translate("spotify_status_hint_link", locale=loc))
+        else:
+            lines.append(translate("spotify_status_hint_browse", locale=loc))
         await interaction.response.send_message(
-            embed=info_embed("Spotify Account", "\n".join(lines)), ephemeral=True
+            embed=info_embed(translate("spotify_account_title", locale=loc), "\n".join(lines)),
+            ephemeral=True,
         )
 
     @app_commands.command(
         name="unlink", description="Unlink your Spotify account and delete its tokens"
     )
     async def unlink_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await _loc(self.bot, interaction)
         repo = getattr(self.bot, "spotify_repo", None)
         if repo is None:
             await interaction.response.send_message(
-                embed=info_embed("Spotify Account", "No Spotify account is linked."),
+                embed=info_embed(
+                    translate("spotify_account_title", locale=loc),
+                    translate("spotify_not_linked_body", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -245,14 +323,17 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         if removed:
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Spotify Unlinked",
-                    "Your Spotify account was unlinked and its stored tokens were deleted.",
+                    translate("spotify_unlinked_title", locale=loc),
+                    translate("spotify_unlinked_body", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
-            embed=info_embed("Spotify Account", "No Spotify account is linked."),
+            embed=info_embed(
+                translate("spotify_account_title", locale=loc),
+                translate("spotify_not_linked_body", locale=loc),
+            ),
             ephemeral=True,
         )
 
@@ -260,19 +341,23 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         name="playlists", description="Browse your linked Spotify playlists and queue one"
     )
     async def playlists_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await _loc(self.bot, interaction)
         if not self._configured():
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Spotify Not Configured",
-                    "Set `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, and "
-                    "`SPOTIFY_REDIRECT_URI` in `.env` to enable Spotify linking.",
+                    translate("spotify_not_configured_title", locale=loc),
+                    translate("spotify_not_configured_body", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         if interaction.guild is None:
             await interaction.response.send_message(
-                embed=error_embed("Server Only", "Run this inside a server."), ephemeral=True
+                embed=error_embed(
+                    translate("server_only_title", locale=loc),
+                    translate("server_only_body", locale=loc),
+                ),
+                ephemeral=True,
             )
             return
         await interaction.response.defer(ephemeral=True)
@@ -284,8 +369,8 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         except SpotifyAPIError as exc:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Spotify Error",
-                    f"{exc} If your link expired, run `/spotify link` again.",
+                    translate("spotify_error_title", locale=loc),
+                    translate("spotify_error_body", locale=loc, error=str(exc)),
                 ),
                 ephemeral=True,
             )
@@ -293,22 +378,21 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         if not playlists:
             await interaction.followup.send(
                 embed=info_embed(
-                    "Your Spotify Playlists",
-                    "No playlists found on your Spotify account. Create one in Spotify and try again.",
+                    translate("spotify_playlists_title", locale=loc),
+                    translate("spotify_empty_playlists", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         lines = [
-            f"`{idx:02d}` **{pl.name[:80]}** — {pl.track_count} track(s)"
+            f"`{idx:02d}` **{pl.name[:80]}** \u2014 {pl.track_count} track(s)"
             for idx, pl in enumerate(playlists[:15], start=1)
         ]
         if len(playlists) > 15:
-            lines.append(f"-# ...and {len(playlists) - 15} more; use `/spotify play` with a name.")
+            lines.append(translate("spotify_playlists_more", locale=loc, count=len(playlists) - 15))
         embed = info_embed(
-            "Your Spotify Playlists",
-            "\n".join(lines)
-            + "\n\nPick one from the menu below or use `/spotify play playlist:<name or ID>`.",
+            translate("spotify_playlists_title", locale=loc),
+            "\n".join(lines) + "\n\n" + translate("spotify_playlists_footer", locale=loc),
         )
         view = SpotifyPlaylistSelectView(
             self,
@@ -324,12 +408,12 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
     )
     @app_commands.describe(playlist="Playlist name or Spotify playlist ID")
     async def play_cmd(self, interaction: discord.Interaction, playlist: str) -> None:
+        loc = await _loc(self.bot, interaction)
         if not self._configured():
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Spotify Not Configured",
-                    "Set `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, and "
-                    "`SPOTIFY_REDIRECT_URI` in `.env` to enable Spotify linking.",
+                    translate("spotify_not_configured_title", locale=loc),
+                    translate("spotify_not_configured_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -360,7 +444,8 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                    translate("permission_required", locale=loc),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -369,8 +454,19 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ-Only Queue",
-                    "This server currently restricts queueing to DJs and server managers.",
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("dj_only_queue_body", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
                 ),
                 ephemeral=True,
             )
@@ -382,7 +478,10 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
             disabled_sources_csv=settings.disabled_sources,
         ):
             await interaction.response.send_message(
-                embed=error_embed("Source Disabled", translate("source_blocked", locale=loc)),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("source_blocked", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -414,9 +513,8 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
             )
         except SpotifyAPIError as exc:
             embed = error_embed(
-                "Spotify Playlist Unavailable",
-                f"{exc} Note: Spotify only returns full items for playlists you own or "
-                "collaborate on; run `/spotify link` again if your session expired.",
+                translate("spotify_playlist_unavailable_title", locale=loc),
+                translate("spotify_playlist_unavailable_body", locale=loc, error=str(exc)),
             )
             if replace_original:
                 await interaction.edit_original_response(embed=embed, view=None)
@@ -425,8 +523,8 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
             return
         if not tracks:
             embed = info_embed(
-                "Empty Playlist",
-                f"**{loaded_playlist.name}** has no readable tracks (local files are skipped).",
+                translate("spotify_empty_playlist_title", locale=loc),
+                translate("spotify_empty_playlist_body", locale=loc, name=loaded_playlist.name),
             )
             if replace_original:
                 await interaction.edit_original_response(embed=embed, view=None)
@@ -434,7 +532,6 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
                 await interaction.followup.send(embed=embed, ephemeral=True)
             return
 
-        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         existing_user_count = player.queue.count_for_requester(member.id)
         queued: list[QueuedTrack] = []
         skipped_blocked = 0
@@ -481,8 +578,8 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
             )
         if not queued:
             embed = error_embed(
-                "Cannot Queue Playlist",
-                "No tracks from this playlist fit the server queue, duration, or blocklist limits.",
+                translate("spotify_cannot_queue_title", locale=loc),
+                translate("spotify_cannot_queue_body", locale=loc),
             )
             if replace_original:
                 await interaction.edit_original_response(embed=embed, view=None)
@@ -504,15 +601,22 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
             notes.append(f"{skipped_blocked} blocked")
         if skipped_duration:
             notes.append(f"{skipped_duration} over duration limit")
-        note_line = f"\n-# Skipped: {' · '.join(notes)}" if notes else ""
-        verb = "Started" if started_now else "Queued"
+        note_line = f"\n-# Skipped: {' \u00b7 '.join(notes)}" if notes else ""
+        verb = translate(
+            "spotify_verb_started" if started_now else "spotify_verb_queued", locale=loc
+        )
         total_dur = sum(t.duration or 0 for t in tracks if t.duration)
         embed = success_embed(
-            "Spotify Playlist Queued",
-            f"{verb} **{len(queued)}** metadata-matched track(s) from **{loaded_playlist.name}**"
-            f" (`{format_compact_duration(total_dur)}`).\n"
-            f"-# Tracks are matched to open playable sources; Spotify audio is never downloaded."
-            + note_line,
+            translate("spotify_queued_title", locale=loc),
+            translate(
+                "spotify_queued_body",
+                locale=loc,
+                verb=verb,
+                count=len(queued),
+                name=loaded_playlist.name,
+                duration=format_compact_duration(total_dur),
+                note=note_line,
+            ),
         )
         if replace_original:
             await interaction.edit_original_response(embed=embed, view=None)

@@ -59,6 +59,7 @@ class TrackMetadata:
     encoded_track: str | None = None
     isrc: str | None = None
     search_query: str | None = None
+    scrobble_eligible: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

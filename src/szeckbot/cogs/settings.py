@@ -716,6 +716,7 @@ class SettingsCog(
         )
 
 
+@app_commands.default_permissions(manage_guild=True)
 class SetupCog(
     commands.GroupCog,
     name="setup",
@@ -727,10 +728,25 @@ class SetupCog(
         self.bot = bot
         super().__init__()
 
+    async def _loc(self, interaction: discord.Interaction) -> str:
+        guild = getattr(interaction, "guild", None)
+        guild_locale = ""
+        if guild is not None and hasattr(self.bot, "settings_repo"):
+            try:
+                settings = await self.bot.settings_repo.get_settings(guild.id)
+                guild_locale = settings.locale
+            except Exception:
+                guild_locale = ""
+        return await resolve_user_locale(self.bot, interaction.user.id, guild_locale)
+
     async def _require_manage_guild(self, interaction: discord.Interaction) -> bool:
+        loc = await self._loc(interaction)
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message(
-                embed=error_embed("Server Only", "Use this command inside a Discord server."),
+                embed=error_embed(
+                    translate("server_only_title", locale=loc),
+                    translate("server_only_body", locale=loc),
+                ),
                 ephemeral=True,
             )
             return False
@@ -739,8 +755,8 @@ class SetupCog(
             return True
         await interaction.response.send_message(
             embed=error_embed(
-                "Permission Required",
-                "You need **Manage Server** or **Administrator** permission to change settings.",
+                translate("permission_required", locale=loc),
+                translate("manage_guild_required", locale=loc),
             ),
             ephemeral=True,
         )
@@ -769,13 +785,19 @@ class SetupCog(
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
+        loc = await self._loc(interaction)
         chosen_mode = "none" if mode.value == "off" else mode.value
         clean_val = (value or "").strip()[:160]
         if chosen_mode != "none" and not clean_val:
+            body_key = (
+                "setup_missing_target_radio"
+                if chosen_mode == "radio"
+                else "setup_missing_target_playlist"
+            )
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Missing Target",
-                    f"Provide a {'station key (e.g. lofi, synthwave, jazz)' if chosen_mode == 'radio' else 'shared playlist name or ID'} for `value`.",
+                    translate("setup_missing_target_title", locale=loc),
+                    translate(body_key, locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -797,8 +819,8 @@ class SetupCog(
             if record is None:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Shared Playlist Not Found",
-                        f"No **shared** server playlist named `{clean_val}` was found. Save one with visibility `shared` first.",
+                        translate("setup_playlist_not_found_title", locale=loc),
+                        translate("setup_playlist_not_found_body", locale=loc, name=clean_val),
                     ),
                     ephemeral=True,
                 )
@@ -822,14 +844,14 @@ class SetupCog(
         if chosen_mode == "none":
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Idle Fallback Disabled",
+                    translate("setup_idle_disabled_title", locale=loc),
                     translate("idle_fallback_disabled", locale=loc),
                 )
             )
             return
         await interaction.response.send_message(
             embed=success_embed(
-                "Idle Fallback Updated",
+                translate("setup_idle_updated_title", locale=loc),
                 translate(
                     "idle_fallback_updated",
                     locale=loc,
@@ -849,6 +871,7 @@ class SetupCog(
     async def controls_cmd(self, interaction: discord.Interaction, buttons: str) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
+        loc = await self._loc(interaction)
         from szeckbot.ui.views import DEFAULT_NP_CONTROLS, VALID_NP_CONTROLS, parse_np_controls
 
         raw = buttons.strip()
@@ -857,8 +880,8 @@ class SetupCog(
             await self.bot.refresh_now_playing_panel(interaction.guild.id)
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Controls Reset",
-                    "Now-Playing controller restored to the default layout.",
+                    translate("setup_controls_reset_title", locale=loc),
+                    translate("setup_controls_reset_body", locale=loc),
                 )
             )
             return
@@ -870,8 +893,8 @@ class SetupCog(
             valid_list = ", ".join(f"`{k}`" for k in DEFAULT_NP_CONTROLS)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Invalid Controls List",
-                    f"No valid control keys recognized.\nAvailable keys: {valid_list}",
+                    translate("setup_controls_invalid_title", locale=loc),
+                    translate("setup_controls_invalid_body", locale=loc, keys=valid_list),
                 ),
                 ephemeral=True,
             )
@@ -888,8 +911,12 @@ class SetupCog(
         )
         await interaction.response.send_message(
             embed=success_embed(
-                "Controls Updated",
-                f"Now-Playing layout set to: {', '.join(f'`{k}`' for k in parsed)}.",
+                translate("setup_controls_updated_title", locale=loc),
+                translate(
+                    "setup_controls_updated_body",
+                    locale=loc,
+                    keys=", ".join(f"`{k}`" for k in parsed),
+                ),
             )
         )
 
@@ -900,6 +927,7 @@ class SetupCog(
     async def tts_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
+        loc = await self._loc(interaction)
         await self.bot.settings_repo.update_settings(interaction.guild.id, tts_enabled=enabled)
         await log_audit_event(
             self.bot,
@@ -908,10 +936,11 @@ class SetupCog(
             f"Server TTS set to **{enabled}**.",
             actor_id=interaction.user.id,
         )
+        state = translate("state_enabled" if enabled else "state_paused", locale=loc)
         await interaction.response.send_message(
             embed=success_embed(
-                "Settings Updated",
-                f"Server `/tts` command is now **{'enabled' if enabled else 'disabled'}**.",
+                translate("settings_updated", locale=loc),
+                translate("setup_tts_updated_body", locale=loc, state=state),
             )
         )
 
@@ -937,12 +966,13 @@ class SetupCog(
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
+        loc = await self._loc(interaction)
         me = getattr(interaction.guild, "me", None)
         if me is None or not hasattr(me, "edit"):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Bot Member Unavailable",
-                    "Could not resolve this server's bot member for profile editing.",
+                    translate("setup_bot_unavailable_title", locale=loc),
+                    translate("setup_bot_unavailable_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -954,8 +984,8 @@ class SetupCog(
             if nickname is None and bio is None and avatar is None and banner is None:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Nothing to Update",
-                        "Provide a nickname, bio, avatar, banner, or `reset:True`.",
+                        translate("setup_nothing_update_title", locale=loc),
+                        translate("setup_nothing_update_body", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -965,7 +995,8 @@ class SetupCog(
                 if len(clean_nick) > 32:
                     await interaction.response.send_message(
                         embed=error_embed(
-                            "Nickname Too Long", "Server nicknames are limited to 32 characters."
+                            translate("setup_nick_long_title", locale=loc),
+                            translate("setup_nick_long_body", locale=loc),
                         ),
                         ephemeral=True,
                     )
@@ -976,7 +1007,8 @@ class SetupCog(
                 if len(clean_bio) > 190:
                     await interaction.response.send_message(
                         embed=error_embed(
-                            "Bio Too Long", "Per-server bot bios are limited to 190 characters."
+                            translate("setup_bio_long_title", locale=loc),
+                            translate("setup_bio_long_body", locale=loc),
                         ),
                         ephemeral=True,
                     )
@@ -991,7 +1023,8 @@ class SetupCog(
                 if attachment.size > MAX_BOT_PROFILE_IMAGE_BYTES:
                     await interaction.response.send_message(
                         embed=error_embed(
-                            f"{label} Too Large", "Profile images must be 5 MiB or smaller."
+                            translate("setup_image_large_title", locale=loc, label=label),
+                            translate("setup_image_large_body", locale=loc),
                         ),
                         ephemeral=True,
                     )
@@ -1001,7 +1034,11 @@ class SetupCog(
                     validate_bot_profile_image(raw)
                 except ValueError as exc:
                     await interaction.response.send_message(
-                        embed=error_embed(f"Invalid {label}", str(exc)), ephemeral=True
+                        embed=error_embed(
+                            translate("setup_image_invalid_title", locale=loc, label=label),
+                            str(exc),
+                        ),
+                        ephemeral=True,
                     )
                     return
                 kwargs[key] = raw
@@ -1011,10 +1048,8 @@ class SetupCog(
         except discord.Forbidden:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Missing Permission",
-                    "Discord rejected the profile update. Szeckbot needs the **Change Nickname** "
-                    "permission (or Manage Nicknames) to set its server nickname; avatar, banner, "
-                    "and bio require Discord's per-server bot profile API to be available.",
+                    translate("missing_permission_title", locale=loc),
+                    translate("setup_profile_forbidden_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1022,17 +1057,21 @@ class SetupCog(
         except discord.HTTPException as exc:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Profile Update Failed",
-                    f"Discord returned HTTP {getattr(exc, 'status', '?')} "
-                    f"(code `{getattr(exc, 'code', 'unknown')}`). Try a smaller image or keep "
-                    "the nickname within Discord's rules.",
+                    translate("setup_profile_failed_title", locale=loc),
+                    translate(
+                        "setup_profile_http_body",
+                        locale=loc,
+                        status=getattr(exc, "status", "?"),
+                        code=getattr(exc, "code", "unknown"),
+                    ),
                 ),
                 ephemeral=True,
             )
             return
         except ValueError as exc:
             await interaction.followup.send(
-                embed=error_embed("Profile Update Failed", str(exc)), ephemeral=True
+                embed=error_embed(translate("setup_profile_failed_title", locale=loc), str(exc)),
+                ephemeral=True,
             )
             return
         await log_audit_event(
@@ -1043,12 +1082,13 @@ class SetupCog(
             actor_id=interaction.user.id,
         )
         if reset:
-            summary = "Cleared the per-server bot nickname, avatar, banner, and bio."
+            summary = translate("setup_profile_reset_body", locale=loc)
         else:
             changed = ", ".join(f"`{k}`" for k in sorted(kwargs.keys()))
-            summary = f"Updated this server's bot profile: {changed}."
+            summary = translate("setup_profile_changed_body", locale=loc, fields=changed)
         await interaction.followup.send(
-            embed=success_embed("Bot Profile Updated", summary), ephemeral=True
+            embed=success_embed(translate("setup_profile_updated_title", locale=loc), summary),
+            ephemeral=True,
         )
 
 

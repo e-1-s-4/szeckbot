@@ -119,6 +119,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         self._active_streams: dict[int, int] = {}
         self._artwork_cache: OrderedDict[str, tuple[float, str, bytes]] = OrderedDict()
         self._used_spotify_states: OrderedDict[str, float] = OrderedDict()
+        self._used_lastfm_states: OrderedDict[str, float] = OrderedDict()
 
     def _allowed_origin(self, origin: str) -> bool:
         clean = origin.strip().rstrip("/")
@@ -163,6 +164,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         app.router.add_get("/api/auth/me", self.auth_me)
         app.router.add_post("/api/auth/activity", self.auth_activity)
         app.router.add_get("/api/auth/spotify/callback", self.auth_spotify_callback)
+        app.router.add_get("/api/auth/lastfm/callback", self.auth_lastfm_callback)
 
         app.router.add_get("/api/guilds", self.list_guilds)
         app.router.add_get("/api/guilds/{guild_id}/players", self.guild_players)
@@ -665,8 +667,48 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             },
         )
 
+    def _pending_links_store(self) -> Any:
+        from szeckbot.security.pending_links import PendingLinkStore
+
+        store = getattr(self.bot, "pending_links", None)
+        if store is None:
+            store = PendingLinkStore()
+            self.bot.pending_links = store
+        return store
+
+    def _oauth_code_html_response(
+        self, title: str, intro: str, code: str, command_hint: str
+    ) -> web.Response:
+        safe_title = html.escape(title, quote=True)
+        safe_intro = html.escape(intro, quote=True)
+        safe_code = html.escape(code, quote=True)
+        safe_hint = html.escape(command_hint, quote=True)
+        page = (
+            '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{safe_title} \u2014 Szeckbot</title></head>"
+            '<body style="font-family:system-ui,sans-serif;max-width:36rem;margin:3rem auto;'
+            'padding:0 1rem;line-height:1.5;color:#111;background:#fff">'
+            f"<h1>{safe_title}</h1><p>{safe_intro}</p>"
+            '<div style="font-family:ui-monospace,monospace;font-size:1.75rem;font-weight:700;'
+            "letter-spacing:0.12em;padding:0.9rem 1.2rem;margin:1.25rem 0;border:2px solid #222;"
+            f'border-radius:8px;text-align:center;user-select:all">{safe_code}</div>'
+            f"<p>{safe_hint}</p>"
+            '<p style="color:#555;font-size:0.9rem">If you did not start this link in Discord, '
+            "do not share this code and close this tab.</p></body></html>"
+        )
+        return web.Response(
+            text=page,
+            status=200,
+            content_type="text/html",
+            headers={
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+                "Cache-Control": "no-store",
+            },
+        )
+
     async def auth_spotify_callback(self, request: web.Request) -> web.Response:
-        """OAuth2 redirect endpoint for optional Spotify account linking (signed user-bound state)."""
+        """OAuth2 redirect endpoint holding Spotify tokens behind a one-time confirmation code."""
         self._check_limit(f"spotify_cb:{_client_ip(request)}", limit=20, window=60.0)
         error = (request.query.get("error") or "").strip()
         if error:
@@ -704,8 +746,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         client = getattr(self.bot, "spotify_client", None)
         repo = getattr(self.bot, "spotify_repo", None)
         if (
-            code is None
-            or not code
+            not code
             or client is None
             or repo is None
             or not getattr(client, "configured", False)
@@ -720,15 +761,6 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             token, spotify_user = await client.exchange_code(
                 self.bot.http_session, code=code, redirect_uri=client.redirect_uri
             )
-            await repo.link_account(
-                user_id,
-                spotify_user_id=spotify_user.id,
-                display_name=spotify_user.display_name,
-                access_token=token.access_token,
-                refresh_token=token.refresh_token,
-                expires_at=token.expires_at,
-                scope=token.scope,
-            )
         except SpotifyAPIError as exc:
             logger.warning("Spotify OAuth callback failed: %s", exc)
             return self._spotify_html_response(
@@ -738,10 +770,90 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             )
         except ValueError as exc:
             return self._spotify_html_response("Spotify Link Failed", str(exc), status=400)
-        return self._spotify_html_response(
-            "Spotify Linked",
-            f"Linked to {spotify_user.display_name}. You can close this tab and return to "
-            "Discord to run `/spotify playlists` or `/spotify play`.",
+        pending_code = self._pending_links_store().put(
+            user_id=user_id,
+            provider="spotify",
+            payload={
+                "spotify_user_id": spotify_user.id,
+                "display_name": spotify_user.display_name,
+                "access_token": token.access_token,
+                "refresh_token": token.refresh_token,
+                "expires_at": token.expires_at,
+                "scope": token.scope,
+            },
+        )
+        return self._oauth_code_html_response(
+            "Confirm Spotify Link in Discord",
+            f"Authorized Spotify account: {spotify_user.display_name}. "
+            "No link has been saved yet. Enter this one-time confirmation code in Discord:",
+            pending_code,
+            f"Run: /spotify link code:{pending_code} (expires in 10 minutes).",
+        )
+
+    async def auth_lastfm_callback(self, request: web.Request) -> web.Response:
+        """Callback endpoint holding a Last.fm session behind a one-time confirmation code."""
+        self._check_limit(f"lastfm_cb:{_client_ip(request)}", limit=20, window=60.0)
+        token = (request.query.get("token") or "").strip()
+        state = (request.query.get("state") or "").strip()
+        secret = self.bot.config.session_secret or self.bot.config.discord_token
+        verified = verify_oauth_state(secret, state)
+        if verified is None:
+            return self._spotify_html_response(
+                "Invalid Link",
+                "This Last.fm link is invalid or has expired. Run `/lastfm link` again in Discord.",
+                status=400,
+            )
+        user_id, nonce = verified
+        now = time.time()
+        while self._used_lastfm_states:
+            oldest_key, oldest_exp = next(iter(self._used_lastfm_states.items()))
+            if oldest_exp < now or len(self._used_lastfm_states) > 2000:
+                self._used_lastfm_states.pop(oldest_key, None)
+            else:
+                break
+        if nonce in self._used_lastfm_states:
+            return self._spotify_html_response(
+                "Link Already Used",
+                "This Last.fm link was already processed. Run `/lastfm link` again if needed.",
+                status=400,
+            )
+        self._used_lastfm_states[nonce] = now + 900.0
+        client = getattr(self.bot, "lastfm_client", None)
+        repo = getattr(self.bot, "lastfm_repo", None)
+        if (
+            not token
+            or client is None
+            or repo is None
+            or not getattr(client, "configured", False)
+            or not getattr(repo, "can_store", False)
+        ):
+            return self._spotify_html_response(
+                "Last.fm Not Configured",
+                "Last.fm linking is not configured on this Szeckbot instance.",
+                status=503,
+            )
+        result = await client.get_session(self.bot.http_session, token=token)
+        if not result.ok:
+            return self._spotify_html_response(
+                "Last.fm Link Failed",
+                f"Last.fm authorization could not be completed ({result.message}). "
+                "Run `/lastfm link` again.",
+                status=502,
+            )
+        pending_code = self._pending_links_store().put(
+            user_id=user_id,
+            provider="lastfm",
+            payload={
+                "username": result.username,
+                "session_key": result.session_key,
+            },
+        )
+        return self._oauth_code_html_response(
+            "Confirm Last.fm Link in Discord",
+            f"Authorized Last.fm account: {result.username}. "
+            "No link has been saved yet. Enter this one-time confirmation code in Discord:",
+            pending_code,
+            f"Run: /lastfm link code:{pending_code} (expires in 10 minutes).",
         )
 
     async def list_guilds(self, request: web.Request) -> web.Response:

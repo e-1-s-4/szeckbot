@@ -728,6 +728,20 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
             )
         )
 
+    session_secret = getattr(config, "session_secret", "")
+    if ((lastfm_key and lastfm_secret) or (spotify_id and spotify_secret)) and not session_secret:
+        checks.append(
+            DiagnosticCheck(
+                name="session_secret",
+                status="warn",
+                detail=(
+                    "SZECKBOT_SESSION_SECRET is not set; Last.fm/Spotify linked-account "
+                    "encryption requires it so rotating DISCORD_TOKEN will not break links."
+                ),
+                required=False,
+            )
+        )
+
     return PreflightReport(checks=checks)
 
 

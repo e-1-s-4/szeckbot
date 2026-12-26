@@ -334,6 +334,46 @@ def main() -> int:
                         f"en={sorted(en_ph)} vs {loc}={sorted(loc_ph)}"
                     )
 
+    # 5. Guard against hardcoded English strings in migrated i18n targets
+    i18n_guard_targets: tuple[tuple[str, str | None], ...] = (
+        ("src/szeckbot/cogs/lastfm.py", None),
+        ("src/szeckbot/cogs/spotify.py", None),
+        ("src/szeckbot/cogs/settings.py", "SetupCog"),
+        ("src/szeckbot/cogs/social.py", "PrivacyCog"),
+        ("src/szeckbot/cogs/social.py", "PrivacyDeleteConfirmView"),
+    )
+    embed_helpers = {"error_embed", "info_embed", "success_embed"}
+    hardcoded_hits: list[str] = []
+    for rel_path, cls_name in i18n_guard_targets:
+        text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=rel_path)
+        roots: list[ast.AST] = []
+        if cls_name is None:
+            roots = [tree]
+        else:
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and node.name == cls_name:
+                    roots.append(node)
+        for root in roots:
+            for node in ast.walk(root):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id in embed_helpers
+                ):
+                    for arg in node.args[:2]:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                            hardcoded_hits.append(
+                                f"{rel_path}:{getattr(node, 'lineno', '?')} {node.func.id}({arg.value!r})"
+                            )
+                        elif isinstance(arg, ast.JoinedStr):
+                            hardcoded_hits.append(
+                                f"{rel_path}:{getattr(node, 'lineno', '?')} {node.func.id}(f-string)"
+                            )
+    print(f"i18n cog guard: scanned {len(i18n_guard_targets)} migrated target(s)")
+    if hardcoded_hits:
+        issues.append(f"Hardcoded embed strings in migrated i18n targets: {hardcoded_hits}")
+
     if issues:
         print("\nDRIFT DETECTED:", file=sys.stderr)
         for item in issues:

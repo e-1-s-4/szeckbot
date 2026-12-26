@@ -1491,11 +1491,22 @@ class QueueSnapshotRepository:
 class LastFmRepository:
     """Stores per-user Last.fm session keys encrypted at rest."""
 
-    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager,
+        *,
+        encryption_secret: str,
+        legacy_secret: str = "",
+    ) -> None:
         self._db = db
+        primary = (encryption_secret or "").strip()
+        legacy = (legacy_secret or "").strip()
         self._key = (
-            derive_encryption_key(encryption_secret, context="szeckbot-lastfm-v1")
-            if encryption_secret and encryption_secret.strip()
+            derive_encryption_key(primary, context="szeckbot-lastfm-v1") if primary else None
+        )
+        self._legacy_key = (
+            derive_encryption_key(legacy, context="szeckbot-lastfm-v1")
+            if legacy and legacy != primary
             else None
         )
 
@@ -1516,11 +1527,14 @@ class LastFmRepository:
         async with self._db.lock:
             await self._db.conn.execute(
                 """
-                INSERT INTO lastfm_accounts (user_id, username, session_key_encrypted, linked_at)
-                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                INSERT INTO lastfm_accounts (
+                    user_id, username, session_key_encrypted, needs_relink, linked_at
+                )
+                VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)
                 ON CONFLICT(user_id) DO UPDATE SET
                     username = excluded.username,
                     session_key_encrypted = excluded.session_key_encrypted,
+                    needs_relink = 0,
                     linked_at = CURRENT_TIMESTAMP
                 """,
                 (user_id, clean_username, encrypted),
@@ -1533,22 +1547,90 @@ class LastFmRepository:
             return None
         async with self._db.lock:
             cur = await self._db.conn.execute(
-                "SELECT user_id, username, session_key_encrypted, linked_at "
+                "SELECT user_id, username, session_key_encrypted, needs_relink, linked_at "
                 "FROM lastfm_accounts WHERE user_id = ?",
                 (user_id,),
             )
             row = await cur.fetchone()
         if row is None:
             return None
-        decrypted = decrypt_secret(self._key, str(row["session_key_encrypted"]))
+        enc = str(row["session_key_encrypted"])
+        decrypted = decrypt_secret(self._key, enc)
+        if decrypted is None and self._legacy_key is not None:
+            legacy_plain = decrypt_secret(self._legacy_key, enc)
+            if legacy_plain is not None:
+                re_enc = encrypt_secret(self._key, legacy_plain)
+                async with self._db.lock:
+                    await self._db.conn.execute(
+                        "UPDATE lastfm_accounts SET session_key_encrypted = ?, needs_relink = 0 "
+                        "WHERE user_id = ?",
+                        (re_enc, user_id),
+                    )
+                    await self._db.conn.commit()
+                decrypted = legacy_plain
         if decrypted is None:
+            async with self._db.lock:
+                await self._db.conn.execute(
+                    "UPDATE lastfm_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (user_id,),
+                )
+                await self._db.conn.commit()
             return None
         return LastFmAccount(
             user_id=int(row["user_id"]),
             username=str(row["username"]),
             session_key=decrypted,
             linked_at=str(row["linked_at"]),
+            needs_relink=bool(row["needs_relink"]),
         )
+
+    async def migrate_legacy_accounts(self) -> tuple[int, int]:
+        """Migrate rows encrypted with the legacy DISCORD_TOKEN-derived key.
+
+        Returns ``(migrated_count, needs_relink_count)``.
+        """
+        if self._key is None:
+            return 0, 0
+        migrated = 0
+        unreadable = 0
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, session_key_encrypted FROM lastfm_accounts"
+            )
+            rows = await cur.fetchall()
+            for row in rows:
+                uid = int(row["user_id"])
+                enc = str(row["session_key_encrypted"])
+                if decrypt_secret(self._key, enc) is not None:
+                    continue
+                if self._legacy_key is not None:
+                    legacy_plain = decrypt_secret(self._legacy_key, enc)
+                    if legacy_plain is not None:
+                        re_enc = encrypt_secret(self._key, legacy_plain)
+                        await self._db.conn.execute(
+                            "UPDATE lastfm_accounts SET session_key_encrypted = ?, needs_relink = 0 "
+                            "WHERE user_id = ?",
+                            (re_enc, uid),
+                        )
+                        migrated += 1
+                        continue
+                await self._db.conn.execute(
+                    "UPDATE lastfm_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (uid,),
+                )
+                unreadable += 1
+            if migrated or unreadable:
+                await self._db.conn.commit()
+        return migrated, unreadable
+
+    async def needs_relink(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT needs_relink FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return bool(row["needs_relink"]) if row is not None else False
 
     async def get_username(self, user_id: int) -> str | None:
         async with self._db.lock:
@@ -1572,11 +1654,22 @@ class LastFmRepository:
 class SpotifyRepository:
     """Stores per-user Spotify OAuth tokens encrypted at rest."""
 
-    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager,
+        *,
+        encryption_secret: str,
+        legacy_secret: str = "",
+    ) -> None:
         self._db = db
+        primary = (encryption_secret or "").strip()
+        legacy = (legacy_secret or "").strip()
         self._key = (
-            derive_encryption_key(encryption_secret, context="szeckbot-spotify-v1")
-            if encryption_secret and encryption_secret.strip()
+            derive_encryption_key(primary, context="szeckbot-spotify-v1") if primary else None
+        )
+        self._legacy_key = (
+            derive_encryption_key(legacy, context="szeckbot-spotify-v1")
+            if legacy and legacy != primary
             else None
         )
 
@@ -1612,9 +1705,10 @@ class SpotifyRepository:
                 """
                 INSERT INTO spotify_accounts (
                     user_id, spotify_user_id, display_name, access_token_encrypted,
-                    refresh_token_encrypted, expires_at, scope, linked_at, updated_at
+                    refresh_token_encrypted, expires_at, scope, needs_relink,
+                    linked_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 ON CONFLICT(user_id) DO UPDATE SET
                     spotify_user_id = excluded.spotify_user_id,
                     display_name = excluded.display_name,
@@ -1622,6 +1716,7 @@ class SpotifyRepository:
                     refresh_token_encrypted = excluded.refresh_token_encrypted,
                     expires_at = excluded.expires_at,
                     scope = excluded.scope,
+                    needs_relink = 0,
                     linked_at = CURRENT_TIMESTAMP,
                     updated_at = CURRENT_TIMESTAMP
                 """,
@@ -1656,7 +1751,7 @@ class SpotifyRepository:
                     """
                     UPDATE spotify_accounts
                     SET access_token_encrypted = ?, refresh_token_encrypted = ?,
-                        expires_at = ?, updated_at = CURRENT_TIMESTAMP
+                        expires_at = ?, needs_relink = 0, updated_at = CURRENT_TIMESTAMP
                     WHERE user_id = ?
                     """,
                     (enc_access, enc_refresh, float(expires_at), user_id),
@@ -1666,7 +1761,7 @@ class SpotifyRepository:
                     """
                     UPDATE spotify_accounts
                     SET access_token_encrypted = ?, expires_at = ?,
-                        updated_at = CURRENT_TIMESTAMP
+                        needs_relink = 0, updated_at = CURRENT_TIMESTAMP
                     WHERE user_id = ?
                     """,
                     (enc_access, float(expires_at), user_id),
@@ -1684,9 +1779,34 @@ class SpotifyRepository:
             row = await cur.fetchone()
         if row is None:
             return None
-        access = decrypt_secret(self._key, str(row["access_token_encrypted"]))
-        refresh = decrypt_secret(self._key, str(row["refresh_token_encrypted"]))
+        enc_access = str(row["access_token_encrypted"])
+        enc_refresh = str(row["refresh_token_encrypted"])
+        access = decrypt_secret(self._key, enc_access)
+        refresh = decrypt_secret(self._key, enc_refresh)
+        if (access is None or refresh is None) and self._legacy_key is not None:
+            leg_access = decrypt_secret(self._legacy_key, enc_access)
+            leg_refresh = decrypt_secret(self._legacy_key, enc_refresh)
+            if leg_access is not None and leg_refresh is not None:
+                async with self._db.lock:
+                    await self._db.conn.execute(
+                        "UPDATE spotify_accounts "
+                        "SET access_token_encrypted = ?, refresh_token_encrypted = ?, "
+                        "needs_relink = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                        (
+                            encrypt_secret(self._key, leg_access),
+                            encrypt_secret(self._key, leg_refresh),
+                            user_id,
+                        ),
+                    )
+                    await self._db.conn.commit()
+                access, refresh = leg_access, leg_refresh
         if access is None or refresh is None:
+            async with self._db.lock:
+                await self._db.conn.execute(
+                    "UPDATE spotify_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (user_id,),
+                )
+                await self._db.conn.commit()
             return None
         return SpotifyAccount(
             user_id=int(row["user_id"]),
@@ -1697,7 +1817,65 @@ class SpotifyRepository:
             expires_at=float(row["expires_at"]),
             scope=str(row["scope"]),
             linked_at=str(row["linked_at"]),
+            needs_relink=bool(row["needs_relink"])
+            if "needs_relink" in row.keys()  # noqa: SIM118
+            else False,
         )
+
+    async def migrate_legacy_accounts(self) -> tuple[int, int]:
+        """Migrate Spotify rows encrypted with the legacy DISCORD_TOKEN-derived key."""
+        if self._key is None:
+            return 0, 0
+        migrated = 0
+        unreadable = 0
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, access_token_encrypted, refresh_token_encrypted "
+                "FROM spotify_accounts"
+            )
+            rows = await cur.fetchall()
+            for row in rows:
+                uid = int(row["user_id"])
+                enc_access = str(row["access_token_encrypted"])
+                enc_refresh = str(row["refresh_token_encrypted"])
+                if (
+                    decrypt_secret(self._key, enc_access) is not None
+                    and decrypt_secret(self._key, enc_refresh) is not None
+                ):
+                    continue
+                if self._legacy_key is not None:
+                    leg_access = decrypt_secret(self._legacy_key, enc_access)
+                    leg_refresh = decrypt_secret(self._legacy_key, enc_refresh)
+                    if leg_access is not None and leg_refresh is not None:
+                        await self._db.conn.execute(
+                            "UPDATE spotify_accounts "
+                            "SET access_token_encrypted = ?, refresh_token_encrypted = ?, "
+                            "needs_relink = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                            (
+                                encrypt_secret(self._key, leg_access),
+                                encrypt_secret(self._key, leg_refresh),
+                                uid,
+                            ),
+                        )
+                        migrated += 1
+                        continue
+                await self._db.conn.execute(
+                    "UPDATE spotify_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (uid,),
+                )
+                unreadable += 1
+            if migrated or unreadable:
+                await self._db.conn.commit()
+        return migrated, unreadable
+
+    async def needs_relink(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT needs_relink FROM spotify_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return bool(row["needs_relink"]) if row is not None else False
 
     async def get_display_name(self, user_id: int) -> str | None:
         async with self._db.lock:
@@ -1731,6 +1909,7 @@ class UserPreferencesRepository:
             row = await cur.fetchone()
             if row is None:
                 return UserPreferences(user_id=user_id)
+            keys = row.keys()
             return UserPreferences(
                 user_id=int(row["user_id"]),
                 preferred_lyrics_offset=float(row["preferred_lyrics_offset"]),
@@ -1738,6 +1917,9 @@ class UserPreferencesRepository:
                 compact_mode=bool(row["compact_mode"]),
                 analytics_opt_out=bool(row["analytics_opt_out"]),
                 locale=str(row["locale"]),
+                scrobble_enabled=bool(row["scrobble_enabled"])
+                if "scrobble_enabled" in keys
+                else True,
             )
 
     async def update_preferences(
@@ -1749,6 +1931,7 @@ class UserPreferencesRepository:
         compact_mode: bool | None = None,
         analytics_opt_out: bool | None = None,
         locale: str | None = None,
+        scrobble_enabled: bool | None = None,
     ) -> UserPreferences:
         current = await self.get_preferences(user_id)
         offset = (
@@ -1764,24 +1947,34 @@ class UserPreferencesRepository:
         compact = compact_mode if compact_mode is not None else current.compact_mode
         opt_out = analytics_opt_out if analytics_opt_out is not None else current.analytics_opt_out
         loc = _clip(locale, 12) if locale is not None else current.locale
+        scrobble = scrobble_enabled if scrobble_enabled is not None else current.scrobble_enabled
 
         async with self._db.lock:
             await self._db.conn.execute(
                 """
                 INSERT INTO user_preferences (
                     user_id, preferred_lyrics_offset, preferred_source,
-                    compact_mode, analytics_opt_out, locale
+                    compact_mode, analytics_opt_out, scrobble_enabled, locale
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     preferred_lyrics_offset = excluded.preferred_lyrics_offset,
                     preferred_source = excluded.preferred_source,
                     compact_mode = excluded.compact_mode,
                     analytics_opt_out = excluded.analytics_opt_out,
+                    scrobble_enabled = excluded.scrobble_enabled,
                     locale = excluded.locale,
                     updated_at = CURRENT_TIMESTAMP
                 """,
-                (user_id, offset, source, 1 if compact else 0, 1 if opt_out else 0, loc),
+                (
+                    user_id,
+                    offset,
+                    source,
+                    1 if compact else 0,
+                    1 if opt_out else 0,
+                    1 if scrobble else 0,
+                    loc,
+                ),
             )
             await self._db.conn.commit()
         return UserPreferences(
@@ -1791,6 +1984,7 @@ class UserPreferencesRepository:
             compact_mode=compact,
             analytics_opt_out=opt_out,
             locale=loc,
+            scrobble_enabled=scrobble,
         )
 
     async def export_user_data(self, user_id: int) -> dict[str, Any]:
@@ -1809,26 +2003,41 @@ class UserPreferencesRepository:
             )
             pls = [dict(r) for r in await pl_cur.fetchall()]
 
+            votes_cur = await self._db.conn.execute(
+                "SELECT playlist_id, vote, created_at FROM playlist_votes WHERE user_id = ?",
+                (user_id,),
+            )
+            playlist_votes = [dict(r) for r in await votes_cur.fetchall()]
+
+            quiz_cur = await self._db.conn.execute(
+                "SELECT guild_id, points, wins, games_played, updated_at "
+                "FROM quiz_scores WHERE user_id = ?",
+                (user_id,),
+            )
+            quiz_scores = [dict(r) for r in await quiz_cur.fetchall()]
+
             hist_cur = await self._db.conn.execute(
-                "SELECT guild_id, title, artist, url, duration, provider, played_at FROM play_history WHERE user_id = ? ORDER BY id DESC LIMIT 500",
+                "SELECT guild_id, title, artist, url, duration, provider, played_at "
+                "FROM play_history WHERE user_id = ? ORDER BY id DESC LIMIT 500",
                 (user_id,),
             )
             hist = [dict(r) for r in await hist_cur.fetchall()]
 
             preset_cur = await self._db.conn.execute(
-                "SELECT name, filter_key, speed, pitch, bass, treble, loudnorm FROM filter_presets WHERE user_id = ?",
+                "SELECT name, filter_key, speed, pitch, bass, treble, loudnorm "
+                "FROM filter_presets WHERE user_id = ?",
                 (user_id,),
             )
             presets = [dict(r) for r in await preset_cur.fetchall()]
 
             lastfm_cur = await self._db.conn.execute(
-                "SELECT username FROM lastfm_accounts WHERE user_id = ?",
+                "SELECT username, needs_relink FROM lastfm_accounts WHERE user_id = ?",
                 (user_id,),
             )
             lastfm_row = await lastfm_cur.fetchone()
 
             spotify_cur = await self._db.conn.execute(
-                "SELECT display_name FROM spotify_accounts WHERE user_id = ?",
+                "SELECT display_name, needs_relink FROM spotify_accounts WHERE user_id = ?",
                 (user_id,),
             )
             spotify_row = await spotify_cur.fetchone()
@@ -1840,15 +2049,24 @@ class UserPreferencesRepository:
                 "preferred_source": prefs.preferred_source,
                 "compact_mode": prefs.compact_mode,
                 "analytics_opt_out": prefs.analytics_opt_out,
+                "scrobble_enabled": prefs.scrobble_enabled,
                 "locale": prefs.locale,
             },
             "favorites": favs,
             "playlists": pls,
+            "playlist_votes": playlist_votes,
+            "quiz_scores": quiz_scores,
             "recent_history": hist,
             "filter_presets": presets,
             "lastfm_username": str(lastfm_row["username"]) if lastfm_row is not None else None,
+            "lastfm_needs_relink": (
+                bool(lastfm_row["needs_relink"]) if lastfm_row is not None else False
+            ),
             "spotify_display_name": (
                 str(spotify_row["display_name"]) if spotify_row is not None else None
+            ),
+            "spotify_needs_relink": (
+                bool(spotify_row["needs_relink"]) if spotify_row is not None else False
             ),
         }
 

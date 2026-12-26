@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import re
 import sqlite3
 import sys
 import types
@@ -314,7 +315,10 @@ class TestDiagnosticsChecks(unittest.TestCase):
         l_status, l_detail = diag.check_locale_catalog()
         self.assertEqual(l_status, "ok", msg=l_detail)
         self.assertIn("5 locales", l_detail)
-        self.assertIn("60 keys", l_detail)
+        match = re.search(r"(\d+)\s+keys", l_detail)
+        self.assertIsNotNone(match, msg=l_detail)
+        assert match is not None
+        self.assertGreaterEqual(int(match.group(1)), 120, msg=l_detail)
 
 
 class TestSafeIntValidation(unittest.TestCase):

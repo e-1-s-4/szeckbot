@@ -267,8 +267,14 @@ class PlaybackCog(commands.Cog):
 
         if settings.dj_only_queue and not is_dj:
             return error_embed(
-                "DJ-Only Queue",
-                "This server currently restricts queueing to DJs and server managers.",
+                translate("dj_only_queue_title", locale=loc),
+                translate("dj_only_queue_body", locale=loc),
+            ), False
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            return error_embed(
+                translate("queue_lockdown_title", locale=loc),
+                translate("queue_lockdown_active", locale=loc, minutes=mins),
             ), False
 
         if query:

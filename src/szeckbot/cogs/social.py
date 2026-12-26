@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.quiz import (
     STARTER_QUIZ_POOL,
     QuizGame,
@@ -243,9 +243,10 @@ class PrivacyDeleteConfirmView(discord.ui.View):
     async def confirm_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[PrivacyDeleteConfirmView]
     ) -> None:
+        loc = await resolve_user_locale(self.bot, interaction.user.id)
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                "Only the requester can confirm.", ephemeral=True
+                translate("privacy_only_requester_confirm", locale=loc), ephemeral=True
             )
             return
         counts = await self.bot.user_prefs_repo.delete_user_data(self.user_id)
@@ -255,8 +256,8 @@ class PrivacyDeleteConfirmView(discord.ui.View):
         total_deleted = sum(counts.values())
         await interaction.response.edit_message(
             embed=success_embed(
-                "Personal Data Deleted",
-                f"Removed **{total_deleted}** personal records across history, favorites, filter presets, quiz scores, and preferences.",
+                translate("privacy_deleted_title", locale=loc),
+                translate("privacy_deleted_body", locale=loc, count=total_deleted),
             ),
             view=self,
         )
@@ -265,9 +266,13 @@ class PrivacyDeleteConfirmView(discord.ui.View):
     async def cancel_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[PrivacyDeleteConfirmView]
     ) -> None:
+        loc = await resolve_user_locale(self.bot, interaction.user.id)
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                embed=error_embed("Not Allowed", "Only the requesting user can cancel this."),
+                embed=error_embed(
+                    translate("not_your_action_title", locale=loc),
+                    translate("privacy_only_requester_cancel", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -275,7 +280,10 @@ class PrivacyDeleteConfirmView(discord.ui.View):
             if isinstance(child, discord.ui.Button):
                 child.disabled = True
         await interaction.response.edit_message(
-            embed=info_embed("Cancelled", "No personal data was deleted."),
+            embed=info_embed(
+                translate("cancelled_title", locale=loc),
+                translate("privacy_delete_cancelled", locale=loc),
+            ),
             view=self,
         )
 
@@ -530,22 +538,24 @@ class PrivacyCog(
         description="Opt in or out of personal listening history and server leaderboards",
     )
     async def optout_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_user_locale(self.bot, interaction.user.id)
         await self.bot.user_prefs_repo.update_preferences(
             interaction.user.id, analytics_opt_out=enabled
         )
-        msg = (
-            "Analytics opt-out **enabled**. New tracks will not be logged to your history and you are hidden from leaderboards."
-            if enabled
-            else "Analytics opt-out **disabled**. Personal Wrapped summaries and leaderboards are active."
-        )
+        msg_key = "privacy_optout_on" if enabled else "privacy_optout_off"
         await interaction.response.send_message(
-            embed=success_embed("Privacy Updated", msg), ephemeral=True
+            embed=success_embed(
+                translate("privacy_updated_title", locale=loc),
+                translate(msg_key, locale=loc),
+            ),
+            ephemeral=True,
         )
 
     @app_commands.command(
         name="export", description="Export all of your stored Szeckbot personal data as JSON"
     )
     async def export_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_user_locale(self.bot, interaction.user.id)
         await interaction.response.defer(ephemeral=True)
         payload = await self.bot.user_prefs_repo.export_user_data(interaction.user.id)
         file = discord.File(
@@ -554,7 +564,8 @@ class PrivacyCog(
         )
         await interaction.followup.send(
             embed=success_embed(
-                "Personal Data Export", "Attached your complete stored JSON archive."
+                translate("privacy_export_title", locale=loc),
+                translate("privacy_export_body", locale=loc),
             ),
             file=file,
             ephemeral=True,
@@ -564,11 +575,12 @@ class PrivacyCog(
         name="delete", description="Permanently delete your history, favorites, presets, and scores"
     )
     async def delete_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_user_locale(self.bot, interaction.user.id)
         view = PrivacyDeleteConfirmView(self.bot, interaction.user.id)
         await interaction.response.send_message(
             embed=info_embed(
-                "Confirm Personal Data Deletion",
-                "This permanently erases your listening history, favorites, saved filter presets, quiz scores, and preferences.",
+                translate("privacy_delete_prompt_title", locale=loc),
+                translate("privacy_delete_prompt_body", locale=loc),
             ),
             view=view,
             ephemeral=True,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,71 @@ LASTFM_API_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
 LASTFM_AUTH_URL = "https://www.last.fm/api/auth/"
 MIN_SCROBBLE_DURATION_SECONDS = 30.0
 MAX_SCROBBLE_WAIT_SECONDS = 240.0
+
+_TITLE_NOISE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\s*[\(\[]\s*(?:official\s+(?:music\s+)?video|official\s+audio|official\s+visualizer|"
+        r"official\s+lyric\s+video|lyric\s+video|lyrics?|visualizer|music\s+video|"
+        r"audio|hd|4k|hq|mv|m/v|explicit|clean(?:\s+version)?|remaster(?:ed)?(?:\s+\d{4})?|"
+        r"full\s+song|video\s+clip)\s*[\)\]]\s*",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\s*[\(\[]\s*(?:prod\.?\s+by|directed\s+by)\s+[^\)\]]+[\)\]]\s*", re.IGNORECASE),
+)
+_ARTIST_TITLE_SPLIT = re.compile(r"\s+(?:-|\u2013|\u2014)\s+")
+_UNKNOWN_ARTISTS = frozenset({"", "unknown", "unknown artist", "various artists"})
+
+
+def clean_track_title(raw_title: str) -> str:
+    """Strip common video/upload noise tags from a track title for scrobbling."""
+    cleaned = (raw_title or "").strip()
+    for pat in _TITLE_NOISE_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -\u2013\u2014")
+    return cleaned
+
+
+def parse_artist_title(raw_title: str) -> tuple[str, str] | None:
+    """Parse ``'Artist - Title'`` from a video title; return ``None`` if ambiguous."""
+    cleaned = clean_track_title(raw_title)
+    if not cleaned:
+        return None
+    parts = _ARTIST_TITLE_SPLIT.split(cleaned, maxsplit=1)
+    if len(parts) != 2:
+        return None
+    artist = parts[0].strip(" -\u2013\u2014")
+    track = parts[1].strip(" -\u2013\u2014")
+    if not artist or not track or artist.lower() in _UNKNOWN_ARTISTS:
+        return None
+    return artist, track
+
+
+def resolve_scrobble_metadata(
+    *,
+    title: str,
+    artist: str,
+    track_field: str | None = None,
+    structured_artist: str | None = None,
+    artist_is_fallback: bool = False,
+) -> tuple[str, str] | None:
+    """Determine reliable ``(artist, track)`` metadata for Last.fm or return ``None``."""
+    s_artist = (structured_artist or "").strip()
+    s_track = clean_track_title(track_field or "")
+    if s_artist and s_track and s_artist.lower() not in _UNKNOWN_ARTISTS:
+        return s_artist, s_track
+
+    parsed = parse_artist_title(title)
+    if parsed is not None:
+        return parsed
+
+    if artist_is_fallback:
+        return None
+
+    clean_artist = (artist or "").strip()
+    clean_title = clean_track_title(title)
+    if not clean_artist or not clean_title or clean_artist.lower() in _UNKNOWN_ARTISTS:
+        return None
+    return clean_artist, clean_title
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,12 +149,16 @@ class LastFmClient:
     def configured(self) -> bool:
         return bool(self._api_key and self._api_secret)
 
-    def auth_url(self, token: str) -> str:
-        """Return the Last.fm authorization URL for a pending request token."""
+    def auth_url(self, token: str = "", *, callback_url: str | None = None) -> str:
+        """Return the Last.fm authorization URL for a request token or callback URL."""
         if not self._api_key:
             raise ValueError("Last.fm api_key is not configured.")
-        query = urlencode({"api_key": self._api_key, "token": token.strip()})
-        return f"{LASTFM_AUTH_URL}?{query}"
+        params: dict[str, str] = {"api_key": self._api_key}
+        if token and token.strip():
+            params["token"] = token.strip()
+        if callback_url and callback_url.strip():
+            params["cb"] = callback_url.strip()
+        return f"{LASTFM_AUTH_URL}?{urlencode(params)}"
 
     async def get_token(self, http_session: aiohttp.ClientSession) -> LastFmTokenResult:
         """Request a temporary token for the browser-based Last.fm authorization flow."""

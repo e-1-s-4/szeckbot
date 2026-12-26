@@ -63,3 +63,17 @@ Research sources: official/public feature pages, docs, and support articles (che
 | Paywalls / vote locks | Green-bot/FlaviBot/Hade/Jockie have premium tiers | **None — all features free/MIT** | — | Keep free |
 
 > Verification reminder: this workspace has no `.env`, Discord token, Spotify/Last.fm credentials, or live Lavalink v4 node, so every OAuth/voice/gateway/Lavalink integration is **Not verified** live. See `docs/MANUAL_TEST_PLAN.md` and `WORKLOG.md`.
+
+## 4. Round 2 Open-Source Competitor Research & License Decisions (2026-12-26)
+
+Zero code was copied from any non-MIT or copyleft repository; ideas were reimplemented cleanly from scratch in Szeckbot's MIT codebase.
+
+| Source repo | Verified license | Idea evaluated | Szeckbot decision & status |
+| --- | --- | --- | --- |
+| `zoltrons/lbbot` | AGPL-3.0-or-later (ideas only — no code copied) | ListenBrainz scrobbling & personal stats | Deferred (documented roadmap option; Last.fm listener-aware scrobbling & metadata accuracy hardened in Round 2) |
+| `LucasSantana-Dev/Lucky` | ISC | Opt-in weekly server recap building on `/wrapped` | Deferred (existing `/wrapped` PNG card remains on-demand; scheduled opt-in recap noted for future round) |
+| `xxczaki/discord-bot` | FSL-1.1-MIT (ideas only — no code copied) | Queue sort, move all of one member's tracks, playlist head/tail slicing, temporary lockdown mode | **Implemented (Round 2):** `/queue sort`, `/queue moveuser`, `/queue lockdown`, `/playlist play first|last` (**Test verified** offline; live Discord **Not verified**) |
+| `xxczaki/discord-bot` | FSL-1.1-MIT (ideas only — no code copied) | Optional natural-language queue control with AI key & confirmation | Deferred (keeps zero-API-key default footprint; existing deterministic `/dj` covers mood/era prompts) |
+| `appujet/lavamusic` | Apache-2.0 / GPL-3.0 notes (ideas only — no code copied) | Multi-locale coverage & modular command hygiene | **Hardened (Round 2):** expanded all 5 locales (`en`, `es`, `pt-BR`, `fr`, `de`) + AST guard in `scripts/check_sync.py` (**Test verified**) |
+| Dependency/extractor ops | GitHub Actions / Dependabot | Automated weekly dependency PRs & `yt-dlp` release check | **Implemented (Round 2):** `.github/dependabot.yml` and `.github/workflows/ytdlp-check.yml` |
+

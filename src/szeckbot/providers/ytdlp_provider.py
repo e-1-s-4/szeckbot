@@ -311,15 +311,55 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
         if stream_url:
             expires_at = time.monotonic() + STREAM_URL_TTL_SECONDS
 
-    title = sanitize_input_text(str(info.get("title") or "Unknown Title"), max_length=250)
-    raw_artist = str(
-        info.get("artist")
-        or info.get("creator")
-        or info.get("uploader")
-        or info.get("channel")
-        or "Unknown"
+    from szeckbot.providers.lastfm import clean_track_title, resolve_scrobble_metadata
+
+    raw_title_val = sanitize_input_text(str(info.get("title") or "Unknown Title"), max_length=250)
+    raw_track_field = info.get("track")
+    track_field = (
+        sanitize_input_text(str(raw_track_field), max_length=250)
+        if isinstance(raw_track_field, str) and raw_track_field.strip()
+        else None
     )
+    raw_artists_list = info.get("artists")
+    structured_artist_raw = info.get("artist") or info.get("creator")
+    if not structured_artist_raw and isinstance(raw_artists_list, list) and raw_artists_list:
+        first_artist = raw_artists_list[0]
+        if isinstance(first_artist, str) and first_artist.strip():
+            structured_artist_raw = first_artist
+    structured_artist = (
+        normalize_artist_name(sanitize_input_text(str(structured_artist_raw), max_length=160))
+        if structured_artist_raw
+        else None
+    )
+    fallback_artist_raw = info.get("uploader") or info.get("channel") or "Unknown"
+    artist_is_fallback = structured_artist is None
+    raw_artist = structured_artist if structured_artist is not None else str(fallback_artist_raw)
     artist = normalize_artist_name(sanitize_input_text(raw_artist, max_length=160))
+    title = raw_title_val or "Unknown Title"
+    scrobble_eligible: bool | None = None
+
+    if is_live:
+        scrobble_eligible = False
+    else:
+        resolved = resolve_scrobble_metadata(
+            title=title,
+            artist=artist,
+            track_field=track_field,
+            structured_artist=structured_artist,
+            artist_is_fallback=artist_is_fallback,
+        )
+        if resolved is not None:
+            resolved_artist, resolved_title = resolved
+            if track_field and structured_artist:
+                title = resolved_title
+                artist = normalize_artist_name(resolved_artist)
+            elif artist_is_fallback:
+                artist = normalize_artist_name(resolved_artist)
+                title = clean_track_title(resolved_title) or title
+            scrobble_eligible = True
+        else:
+            scrobble_eligible = False
+
     album = info.get("album")
     album_clean = sanitize_input_text(str(album), max_length=160) if album else None
     thumb = info.get("thumbnail")
@@ -349,6 +389,7 @@ def _info_to_track(info: dict[str, Any], *, include_stream: bool) -> TrackMetada
         chapters=_parse_chapters(info),
         needs_stream_refresh=not bool(stream_url),
         http_headers=headers,
+        scrobble_eligible=scrobble_eligible,
     )
 
 

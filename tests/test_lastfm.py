@@ -187,11 +187,20 @@ def _player_with_lastfm() -> tuple[GuildPlayer, MagicMock, MagicMock, list]:
         tasks.append(coro)
         return None
 
+    listener_member = SimpleNamespace(
+        id=7,
+        bot=False,
+        voice=SimpleNamespace(self_deaf=False, deaf=False),
+    )
+    guild = SimpleNamespace(
+        voice_client=SimpleNamespace(channel=SimpleNamespace(members=[listener_member]))
+    )
     fake_bot = SimpleNamespace(
         lastfm_repo=repo,
         lastfm_client=client,
         http_session=object(),
         user=SimpleNamespace(id=999),
+        get_guild=lambda _gid: guild,
         track_task=_track_task,
         settings_repo=SimpleNamespace(get_settings=AsyncMock()),
         refresh_now_playing_panel=AsyncMock(),
@@ -298,9 +307,9 @@ async def test_lastfm_cog_link_status_unlink_flow(db_manager: DatabaseManager) -
             channel=None,
         )
 
-    # Link creates a token and returns an auth link + button view.
+    # Link creates a token and returns an auth link + button view (username required without web callback).
     inter = _interaction()
-    await cog.link_cmd.callback(cog, inter)  # type: ignore[arg-type]
+    await cog.link_cmd.callback(cog, inter, username="Listener")  # type: ignore[arg-type]
     assert inter.response.deferred is True
     assert len(inter.followup.messages) == 1
     embed, ephemeral = inter.followup.messages[0]
@@ -363,7 +372,12 @@ async def test_lastfm_link_view_finish_and_user_isolation() -> None:
         async def send(self, *, embed=None, ephemeral=False, **kw) -> None:
             self.sent.append((embed, ephemeral))
 
-    view = _LastFmLinkView(bot, user_id=55, token="tok")  # type: ignore[arg-type]
+    view = _LastFmLinkView(
+        bot,
+        user_id=55,
+        token="tok",
+        expected_username="listener",
+    )  # type: ignore[arg-type]
 
     # Another user cannot complete someone else's link.
     other = SimpleNamespace(

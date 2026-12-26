@@ -35,6 +35,21 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "signal_type",
         "TEXT NOT NULL DEFAULT 'skip' CHECK (signal_type IN ('skip', 'dislike'))",
     ),
+    (
+        "user_preferences",
+        "scrobble_enabled",
+        "INTEGER NOT NULL DEFAULT 1 CHECK (scrobble_enabled IN (0, 1))",
+    ),
+    (
+        "lastfm_accounts",
+        "needs_relink",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1))",
+    ),
+    (
+        "spotify_accounts",
+        "needs_relink",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1))",
+    ),
 )
 
 

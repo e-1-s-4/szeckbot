@@ -204,6 +204,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self.inline_lyrics_enabled: bool = False
         self.inline_lyrics_result: Any = None
         self.inline_lyrics_track_id: str | None = None
+        self.lockdown_until: float | None = None
 
         self._volume_loaded: bool = False
         self._active_source: ManagedFFmpegAudio | CrossfadeAudioSource | None = None
@@ -240,6 +241,29 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._sticky_ffmpeg_until: float = 0.0
         self._panel_tick_count: int = 0
         self._auto_paused_empty_vc: bool = False
+
+    @property
+    def is_locked_down(self) -> bool:
+        if self.lockdown_until is None:
+            return False
+        if time.monotonic() >= self.lockdown_until:
+            self.lockdown_until = None
+            return False
+        return True
+
+    @property
+    def lockdown_remaining_seconds(self) -> int:
+        if not self.is_locked_down or self.lockdown_until is None:
+            return 0
+        return max(0, int(self.lockdown_until - time.monotonic()))
+
+    def set_lockdown(self, minutes: int) -> int:
+        clamped = max(1, min(1440, int(minutes)))
+        self.lockdown_until = time.monotonic() + (clamped * 60.0)
+        return clamped
+
+    def clear_lockdown(self) -> None:
+        self.lockdown_until = None
 
     @property
     def bot_index(self) -> int:

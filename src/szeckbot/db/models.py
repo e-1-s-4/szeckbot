@@ -52,6 +52,7 @@ class LastFmAccount:
     username: str
     session_key: str = field(repr=False)
     linked_at: str = ""
+    needs_relink: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +65,7 @@ class SpotifyAccount:
     expires_at: float = 0.0
     scope: str = ""
     linked_at: str = ""
+    needs_relink: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +176,7 @@ class UserPreferences:
     compact_mode: bool = False
     analytics_opt_out: bool = False
     locale: str = ""
+    scrobble_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)

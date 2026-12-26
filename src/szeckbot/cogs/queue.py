@@ -763,6 +763,20 @@ class QueueCog(
 
         await interaction.response.defer()
         player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            loc = resolve_locale(
+                (await self.bot.user_prefs_repo.get_preferences(interaction.user.id)).locale,
+                settings.locale,
+            )
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.followup.send(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
         user_queued = player.queue.count_for_requester(interaction.user.id)
         registry = getattr(self.bot, "provider_registry", None)
         queued: list[QueuedTrack] = []
@@ -936,6 +950,20 @@ class QueueCog(
             return
 
         player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            loc = resolve_locale(
+                (await self.bot.user_prefs_repo.get_preferences(interaction.user.id)).locale,
+                settings.locale,
+            )
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.followup.send(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
         user_queued = player.queue.count_for_requester(interaction.user.id)
         registry = getattr(self.bot, "provider_registry", None)
         queued: list[QueuedTrack] = []
@@ -1009,6 +1037,210 @@ class QueueCog(
             embed=success_embed(
                 "Queue Imported",
                 f"Queued **{len(queued)}** track(s) from `{file.filename}`.{note}",
+            )
+        )
+
+    @app_commands.command(
+        name="sort",
+        description="Sort upcoming queued tracks by title, artist, duration, or requester",
+    )
+    @app_commands.choices(
+        by=[
+            app_commands.Choice(name="Title", value="title"),
+            app_commands.Choice(name="Artist", value="artist"),
+            app_commands.Choice(name="Duration", value="duration"),
+            app_commands.Choice(name="Requester", value="requester"),
+        ]
+    )
+    async def sort_cmd(
+        self,
+        interaction: discord.Interaction,
+        by: app_commands.Choice[str],
+        descending: bool = False,
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_dj_or_admin(interaction.user, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_only", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        async with player.lock:
+            if len(player.queue) < 2:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        translate("queue_sorted_title", locale=loc),
+                        translate("queue_empty", locale=loc),
+                    ),
+                    ephemeral=True,
+                )
+                return
+            count = player.queue.sort_by(by.value, reverse=descending)
+            player.schedule_preresolve()
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Queue Sorted",
+            f"Sorted **{count}** track(s) by **{by.value}** (desc={descending}).",
+            actor_id=interaction.user.id,
+        )
+        order = translate("queue_order_desc" if descending else "queue_order_asc", locale=loc)
+        await interaction.response.send_message(
+            embed=success_embed(
+                translate("queue_sorted_title", locale=loc),
+                translate(
+                    "queue_sorted_body",
+                    locale=loc,
+                    count=count,
+                    field=by.value,
+                    order=order,
+                ),
+            )
+        )
+
+    @app_commands.command(
+        name="moveuser", description="Move all queued tracks from a member to the top or bottom"
+    )
+    @app_commands.choices(
+        position=[
+            app_commands.Choice(name="Top", value="top"),
+            app_commands.Choice(name="Bottom", value="bottom"),
+        ]
+    )
+    async def moveuser_cmd(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        position: app_commands.Choice[str] | None = None,
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_dj_or_admin(interaction.user, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_only", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
+        to_top = (position.value if position is not None else "top") == "top"
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        async with player.lock:
+            moved = player.queue.move_user_tracks(member.id, to_top=to_top)
+            if moved:
+                player.schedule_preresolve()
+        if not moved:
+            await interaction.response.send_message(
+                embed=info_embed(
+                    translate("queue_moveuser_title", locale=loc),
+                    translate("queue_moveuser_none", locale=loc, member=member.display_name),
+                ),
+                ephemeral=True,
+            )
+            return
+        await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Member Tracks Moved",
+            f"Moved **{moved}** track(s) from <@{member.id}> to {'top' if to_top else 'bottom'}.",
+            actor_id=interaction.user.id,
+        )
+        pos_label = translate("queue_pos_top" if to_top else "queue_pos_bottom", locale=loc)
+        await interaction.response.send_message(
+            embed=success_embed(
+                translate("queue_moveuser_title", locale=loc),
+                translate(
+                    "queue_moveuser_body",
+                    locale=loc,
+                    count=moved,
+                    member=member.display_name,
+                    position=pos_label,
+                ),
+            )
+        )
+
+    @app_commands.command(
+        name="lockdown",
+        description="Temporarily restrict queueing to DJs and managers (0 clears lockdown)",
+    )
+    @app_commands.describe(minutes="Duration in minutes (1-1440), or 0 to lift lockdown")
+    async def lockdown_cmd(
+        self,
+        interaction: discord.Interaction,
+        minutes: app_commands.Range[int, 0, 1440],
+    ) -> None:
+        vc = await ensure_same_voice(interaction)
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_dj_or_admin(interaction.user, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_only", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if minutes <= 0:
+            player.clear_lockdown()
+            await log_audit_event(
+                self.bot,
+                interaction.guild.id,
+                "Queue Lockdown Cleared",
+                "Temporary queue lockdown was lifted.",
+                actor_id=interaction.user.id,
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_cleared", locale=loc),
+                )
+            )
+            return
+        applied = player.set_lockdown(minutes)
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Queue Lockdown Enabled",
+            f"Queue locked for **{applied}** minute(s) (DJs and managers only).",
+            actor_id=interaction.user.id,
+        )
+        await interaction.response.send_message(
+            embed=success_embed(
+                translate("queue_lockdown_title", locale=loc),
+                translate("queue_lockdown_set", locale=loc, minutes=applied),
             )
         )
 

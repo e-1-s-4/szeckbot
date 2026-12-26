@@ -136,6 +136,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Save reusable server queue snapshots to SQLite or export/import validated JSON queues.",
   },
   {
+    command: "/queue sort / moveuser / lockdown",
+    category: "Queue",
+    permission: "DJ / Manage Server",
+    description: "Sort upcoming tracks, move all of a member's tracks to top or bottom, or temporarily lock queueing.",
+  },
+  {
     command: "/playlist create|delete|rename|visibility",
     category: "Playlists & Library",
     permission: "Everyone",
@@ -178,10 +184,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Upload and trigger short server soundboard clips (<= 1 MiB, <= 10s, disabled until admin enables).",
   },
   {
-    command: "/lastfm link|unlink|status",
+    command: "/lastfm link|unlink|status|scrobbling",
     category: "Playlists & Library",
     permission: "Everyone",
-    description: "Link your Last.fm account with encrypted session-key storage for Now Playing updates and scrobbling.",
+    description: "Link your Last.fm account (one-time code confirmation) with encrypted session-key storage for listener-aware Now Playing updates, scrobbling, and per-user opt-out.",
   },
   {
     command: "/spotify link|unlink|status|playlists|play",

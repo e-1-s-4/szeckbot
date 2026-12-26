@@ -21,9 +21,15 @@
 5. **Emergency fallback:** To fail back immediately to the default in-process FFmpeg engine, set `SZECKBOT_AUDIO_BACKEND=ffmpeg` in `.env` and restart `szeckbot`.
 
 ## 3. Token & Secret Rotation
-- **Discord Bot Token / Worker Tokens:** Rotate in Discord Developer Portal → update `DISCORD_TOKEN` / `SZECKBOT_WORKER_TOKENS` in `.env` → restart `szeckbot`.
+- **Discord Bot Token / Worker Tokens:** Rotate in Discord Developer Portal → update `DISCORD_TOKEN` / `SZECKBOT_WORKER_TOKENS` in `.env` → restart `szeckbot`. When `SZECKBOT_SESSION_SECRET` is configured, rotating `DISCORD_TOKEN` does **not** break linked Last.fm or Spotify accounts.
 - **OAuth Client Secret:** Rotate in Developer Portal → update `DISCORD_CLIENT_SECRET` → restart `szeckbot`.
-- **Session Signing Secret:** Generate a new 32+ byte secret for `SZECKBOT_SESSION_SECRET` → restart `szeckbot` (invalidates all existing web/Activity sessions cleanly).
+- **Session & Credential Encryption Secret (`SZECKBOT_SESSION_SECRET`):**
+  - Always set a dedicated 32+ byte random `SZECKBOT_SESSION_SECRET` when enabling Last.fm or Spotify account linking.
+  - Legacy deployments without `SZECKBOT_SESSION_SECRET` previously derived encryption keys from `DISCORD_TOKEN`. On startup, `szeckbot` automatically attempts to migrate legacy rows to `SZECKBOT_SESSION_SECRET` (when newly configured). Any row that cannot be decrypted after a token/secret rotation is flagged `needs_relink = 1`; affected users see a relink prompt in `/lastfm status` or `/spotify status` and are skipped during scrobbling/API calls until they relink.
+  - Rotating `SZECKBOT_SESSION_SECRET` invalidates existing web/Activity sessions and marks previously encrypted Last.fm/Spotify links for relinking until users re-run `/lastfm link` or `/spotify link`.
+- **Account-Linking Confirmation Codes (Anti-Hijack):**
+  - Both `/spotify link` and `/lastfm link` (when the web callback API is reachable) hold incoming OAuth/session credentials in an ephemeral, single-use, user-bound in-memory store (10-minute TTL) and display an 8-character confirmation code (`XXXX-XXXX`) on the callback page.
+  - The callback alone **never** persists a link. The initiating Discord user must run `/spotify link code:<CODE>` or `/lastfm link code:<CODE>` in Discord to finalize the link.
 
 ## 4. SQLite Backup & Restore (WAL Mode)
 Never copy only `szeckbot.db` while the bot is running without checkpointing WAL files.

@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     preferred_source TEXT NOT NULL DEFAULT 'youtube',
     compact_mode INTEGER NOT NULL DEFAULT 0 CHECK (compact_mode IN (0, 1)),
     analytics_opt_out INTEGER NOT NULL DEFAULT 0 CHECK (analytics_opt_out IN (0, 1)),
+    scrobble_enabled INTEGER NOT NULL DEFAULT 1 CHECK (scrobble_enabled IN (0, 1)),
     locale TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -233,6 +234,7 @@ CREATE TABLE IF NOT EXISTS lastfm_accounts (
     user_id INTEGER PRIMARY KEY,
     username TEXT NOT NULL,
     session_key_encrypted TEXT NOT NULL,
+    needs_relink INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1)),
     linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -244,6 +246,7 @@ CREATE TABLE IF NOT EXISTS spotify_accounts (
     refresh_token_encrypted TEXT NOT NULL,
     expires_at REAL NOT NULL DEFAULT 0,
     scope TEXT NOT NULL DEFAULT '',
+    needs_relink INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1)),
     linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

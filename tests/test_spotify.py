@@ -502,12 +502,27 @@ async def test_spotify_oauth_callback_route(bot_config: BotConfig) -> None:
         assert bad.status == 400
         cancelled = await client.get("/api/auth/spotify/callback?error=access_denied")
         assert cancelled.status == 400
+        import re
+
         ok = await client.get(f"/api/auth/spotify/callback?code=code1&state={state}")
         assert ok.status == 200
         text = await ok.text()
-        assert "Spotify Linked" in text and "Listener" in text
-        account = await bot.spotify_repo.get_account(1001)
-        assert account is not None and account.access_token == "at"
+        assert "Confirm Spotify Link in Discord" in text and "Listener" in text
+        code_match = re.search(r"\b([A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4})\b", text)
+        assert code_match is not None, text
+        confirm_code = code_match.group(1)
+        # Callback alone must NEVER save the Spotify account link.
+        assert await bot.spotify_repo.get_account(1001) is None
+        # Another Discord user cannot claim the code.
+        assert (
+            bot.pending_links.consume(user_id=9999, provider="spotify", code=confirm_code) is None
+        )
+        # Initiating Discord user can claim it exactly once.
+        claimed = bot.pending_links.consume(user_id=1001, provider="spotify", code=confirm_code)
+        assert claimed is not None and claimed["access_token"] == "at"
+        assert (
+            bot.pending_links.consume(user_id=1001, provider="spotify", code=confirm_code) is None
+        )
         replay = await client.get(f"/api/auth/spotify/callback?code=code1&state={state}")
         assert replay.status == 400
         bot.spotify_client.exchange_code = AsyncMock(

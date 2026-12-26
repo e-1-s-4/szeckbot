@@ -58,6 +58,7 @@ from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.providers.spotify import SpotifyClient
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
+from szeckbot.security.pending_links import PendingLinkStore
 from szeckbot.security.ssrf import validate_http_url_async
 from szeckbot.ui.assets import ensure_ui_application_emojis
 from szeckbot.ui.embeds import build_now_playing_embed, error_embed
@@ -121,12 +122,15 @@ class Szeckbot(commands.AutoShardedBot):
         self.skip_signal_repo = SkipSignalRepository(self.db)
         self.lastfm_repo = LastFmRepository(
             self.db,
-            encryption_secret=config.session_secret or config.discord_token,
+            encryption_secret=config.session_secret,
+            legacy_secret=config.discord_token,
         )
         self.spotify_repo = SpotifyRepository(
             self.db,
-            encryption_secret=config.session_secret or config.discord_token,
+            encryption_secret=config.session_secret,
+            legacy_secret=config.discord_token,
         )
+        self.pending_links: PendingLinkStore[dict[str, Any]] = PendingLinkStore()
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)
@@ -508,6 +512,20 @@ class Szeckbot(commands.AutoShardedBot):
             else:
                 logger.warning("Opus could not be loaded during startup: %s", opus_detail)
         await self.db.connect()
+        l_mig, l_relink = await self.lastfm_repo.migrate_legacy_accounts()
+        if l_mig or l_relink:
+            logger.info(
+                "Last.fm account migration: %d re-encrypted, %d marked needs_relink",
+                l_mig,
+                l_relink,
+            )
+        s_mig, s_relink = await self.spotify_repo.migrate_legacy_accounts()
+        if s_mig or s_relink:
+            logger.info(
+                "Spotify account migration: %d re-encrypted, %d marked needs_relink",
+                s_mig,
+                s_relink,
+            )
         _ = self.http_session
         if not self.config.message_content_intent:
             configured_channels = await self.settings_repo.list_request_channel_guilds()
