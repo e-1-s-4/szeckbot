@@ -1,4 +1,5 @@
 <div align="center">
+<img width="1024" height="1024" alt="Vinyl_record_music_bot_logo_af12c90e" src="https://github.com/user-attachments/assets/e8937768-d02d-4542-b6e8-9fcb675a01f5" />
 
 <img width="1493" height="640" alt="Szeckbot banner" src="https://github.com/user-attachments/assets/267388cd-c249-4cf9-b4c3-aeb77807b306" />
 
