@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img width="100%" alt="Szeckbot banner" src="https://github.com/user-attachments/assets/267388cd-c249-4cf9-b4c3-aeb77807b306" />
+<img width="50%" alt="Szeckbot banner" src="https://github.com/user-attachments/assets/267388cd-c249-4cf9-b4c3-aeb77807b306" />
 
 <br />
 <br />
