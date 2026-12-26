@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 if TYPE_CHECKING:
     import aiohttp
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LASTFM_API_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
+LASTFM_AUTH_URL = "https://www.last.fm/api/auth/"
 MIN_SCROBBLE_DURATION_SECONDS = 30.0
 MAX_SCROBBLE_WAIT_SECONDS = 240.0
 
@@ -23,6 +25,21 @@ class LastFmResult:
     ok: bool
     status_code: int
     message: str
+
+
+@dataclass(frozen=True, slots=True)
+class LastFmTokenResult:
+    ok: bool
+    token: str = ""
+    message: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class LastFmSessionResult:
+    ok: bool
+    username: str = ""
+    session_key: str = field(default="", repr=False)
+    message: str = ""
 
 
 def build_api_sig(params: dict[str, str], api_secret: str) -> str:
@@ -65,6 +82,60 @@ class LastFmClient:
     @property
     def configured(self) -> bool:
         return bool(self._api_key and self._api_secret)
+
+    def auth_url(self, token: str) -> str:
+        """Return the Last.fm authorization URL for a pending request token."""
+        if not self._api_key:
+            raise ValueError("Last.fm api_key is not configured.")
+        query = urlencode({"api_key": self._api_key, "token": token.strip()})
+        return f"{LASTFM_AUTH_URL}?{query}"
+
+    async def get_token(self, http_session: aiohttp.ClientSession) -> LastFmTokenResult:
+        """Request a temporary token for the browser-based Last.fm authorization flow."""
+        if not self.configured:
+            return LastFmTokenResult(ok=False, message="Last.fm not configured.")
+        result, body = await self._post_signed_payload(
+            http_session,
+            {"method": "auth.getToken", "api_key": self._api_key},
+        )
+        if not result.ok:
+            return LastFmTokenResult(ok=False, message=result.message)
+        token = str(body.get("token") or "").strip()
+        if not token:
+            return LastFmTokenResult(ok=False, message="Last.fm returned no auth token.")
+        return LastFmTokenResult(ok=True, token=token, message="ok")
+
+    async def get_session(
+        self, http_session: aiohttp.ClientSession, *, token: str
+    ) -> LastFmSessionResult:
+        """Exchange an authorized request token for a persistent user session key."""
+        if not self.configured:
+            return LastFmSessionResult(ok=False, message="Last.fm not configured.")
+        clean_token = (token or "").strip()
+        if not clean_token:
+            return LastFmSessionResult(ok=False, message="Missing auth token.")
+        result, body = await self._post_signed_payload(
+            http_session,
+            {
+                "method": "auth.getSession",
+                "api_key": self._api_key,
+                "token": clean_token,
+            },
+        )
+        if not result.ok:
+            return LastFmSessionResult(ok=False, message=result.message)
+        raw_session = body.get("session")
+        session = raw_session if isinstance(raw_session, dict) else {}
+        session_key = str(session.get("key") or "").strip()
+        username = str(session.get("name") or "").strip()
+        if not session_key or not username:
+            return LastFmSessionResult(ok=False, message="Last.fm returned an incomplete session.")
+        return LastFmSessionResult(
+            ok=True,
+            username=username,
+            session_key=session_key,
+            message="ok",
+        )
 
     async def update_now_playing(
         self,
@@ -125,11 +196,11 @@ class LastFmClient:
             params["album[0]"] = album.strip()[:200]
         return await self._post_signed(http_session, params)
 
-    async def _post_signed(
+    async def _post_signed_payload(
         self,
         http_session: aiohttp.ClientSession,
         params: dict[str, str],
-    ) -> LastFmResult:
+    ) -> tuple[LastFmResult, dict[str, Any]]:
         import aiohttp
 
         signed = dict(params)
@@ -148,8 +219,25 @@ class LastFmClient:
                         if isinstance(body, dict)
                         else f"HTTP {resp.status}"
                     )
-                    return LastFmResult(ok=False, status_code=resp.status, message=err_msg[:200])
-                return LastFmResult(ok=True, status_code=resp.status, message="ok")
+                    return (
+                        LastFmResult(ok=False, status_code=resp.status, message=err_msg[:200]),
+                        body if isinstance(body, dict) else {},
+                    )
+                return (
+                    LastFmResult(ok=True, status_code=resp.status, message="ok"),
+                    body if isinstance(body, dict) else {},
+                )
         except Exception as exc:
             logger.debug("Last.fm request failed: %s", type(exc).__name__)
-            return LastFmResult(ok=False, status_code=0, message=type(exc).__name__)
+            return (
+                LastFmResult(ok=False, status_code=0, message=type(exc).__name__),
+                {},
+            )
+
+    async def _post_signed(
+        self,
+        http_session: aiohttp.ClientSession,
+        params: dict[str, str],
+    ) -> LastFmResult:
+        result, _ = await self._post_signed_payload(http_session, params)
+        return result

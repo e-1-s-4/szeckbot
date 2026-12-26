@@ -15,10 +15,11 @@ from szeckbot.audio.filters import (
     FilterProfile,
     clamp_extended_values,
     clamp_filter_values,
+    finite_float,
     normalize_eq_bands,
 )
 from szeckbot.audio.queue import QueuedTrack
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import ProviderError, TrackMetadata
 from szeckbot.providers.radio_provider import CURATED_STATIONS
 from szeckbot.providers.smart_dj import plan_smart_dj
@@ -129,6 +130,16 @@ class DiscoveryCog(commands.Cog):
             )
             return
 
+        if not results:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Results",
+                    f"No **{provider_source.title()}** results found for `{query}`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
@@ -217,9 +228,16 @@ class DiscoveryCog(commands.Cog):
                 candidates = [fallback]
 
         if not candidates:
+            settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+            loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
             await interaction.followup.send(
                 embed=error_embed(
-                    "Lyrics Not Found", f"No lyrics found on LRCLIB for **{target_query}**."
+                    "Lyrics Not Found",
+                    translate(
+                        "lyrics_not_found",
+                        locale=loc,
+                        title=escape_discord_md(target_query, max_len=120),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -558,9 +576,11 @@ class DiscoveryCog(commands.Cog):
         ):
             return
         player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "No track is currently playing."),
+                embed=error_embed("Idle", translate("idle", locale=loc)),
                 ephemeral=True,
             )
             return
@@ -576,10 +596,11 @@ class DiscoveryCog(commands.Cog):
             removed = await skip_repo.remove_dislike(
                 guild_id=interaction.guild.id, track_key=meta.webpage_url
             )
+            safe_title = escape_discord_md(meta.title, max_len=80)
             msg = (
-                f"Removed **Not for me** mark for **{escape_discord_md(meta.title, max_len=80)}**."
+                translate("not_for_me_undone", locale=loc, title=safe_title)
                 if removed
-                else f"**{escape_discord_md(meta.title, max_len=80)}** was not marked as Not for me."
+                else f"**{safe_title}** was not marked as Not for me."
             )
             await interaction.response.send_message(
                 embed=info_embed("Feedback Updated", msg), ephemeral=True
@@ -591,7 +612,6 @@ class DiscoveryCog(commands.Cog):
             track_key=meta.webpage_url,
             artist=meta.artist or "",
         )
-        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if skip and can_control_track(interaction.user, player, settings):
             await interaction.response.defer(ephemeral=True)
             await player.skip()
@@ -606,8 +626,11 @@ class DiscoveryCog(commands.Cog):
         await interaction.response.send_message(
             embed=success_embed(
                 "Not for Me",
-                f"Got it — Autoplay will avoid **{escape_discord_md(meta.title, max_len=80)}**"
-                f"{f' and **{escape_discord_md(meta.artist, max_len=50)}**' if meta.artist and meta.artist != 'Unknown' else ''}.",
+                translate(
+                    "not_for_me",
+                    locale=loc,
+                    title=escape_discord_md(meta.title, max_len=80),
+                ),
             ),
             ephemeral=True,
         )
@@ -973,6 +996,16 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        if not results:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Results",
+                    f"No tracks found for the **{mood.name}** mood right now. Try another mood or `/search`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
@@ -1035,6 +1068,16 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        if not results:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Results",
+                    f"No tracks found for the **{decade.name}** decade right now. Try another decade or `/search`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         target_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
         view = SearchSelectView(
             self.bot,
@@ -1104,10 +1147,12 @@ class FilterCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change filters."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1115,7 +1160,10 @@ class FilterCog(
         await interaction.response.defer()
         await player.apply_filter(profile)
         await interaction.followup.send(
-            embed=success_embed("Audio Filter Updated", f"Applied **{profile.label}**.")
+            embed=success_embed(
+                "Audio Filter Updated",
+                translate("filter_applied", locale=loc, label=profile.label),
+            )
         )
 
     @app_commands.command(
@@ -1145,10 +1193,12 @@ class FilterCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change filters."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1207,10 +1257,12 @@ class FilterCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change filters."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1321,10 +1373,12 @@ class FilterCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change filters."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1338,8 +1392,8 @@ class FilterCog(
             extra = {}
 
         sw, rev = clamp_extended_values(
-            stereo_width=float(extra.get("stereo_width", 1.0)),  # type: ignore[arg-type]
-            reverb=float(extra.get("reverb", 0.0)),  # type: ignore[arg-type]
+            stereo_width=finite_float(extra.get("stereo_width"), 1.0),
+            reverb=finite_float(extra.get("reverb"), 0.0),
         )
         raw_eq = extra.get("eq_bands")
         eq = normalize_eq_bands(raw_eq if isinstance(raw_eq, list) else None)
@@ -1362,7 +1416,10 @@ class FilterCog(
         await interaction.response.defer()
         await player.apply_filter(profile)
         await interaction.followup.send(
-            embed=success_embed("Loaded Filter Preset", f"Applied **{preset.name}**.")
+            embed=success_embed(
+                "Loaded Filter Preset",
+                translate("filter_applied", locale=loc, label=preset.name),
+            )
         )
 
     @app_commands.command(name="list", description="List your saved personal filter presets")

@@ -90,12 +90,7 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+        run: npm ci
 
       - name: Type check Next.js app
         run: npx tsc --noEmit
@@ -112,12 +107,7 @@ jobs:
         run: npm run build
 
       - name: Security audit (runtime dependencies)
-        run: |
-          if [ -f package-lock.json ]; then
-            npm audit --omit=dev --audit-level=high
-          else
-            echo "Skipping npm audit (no package-lock.json committed)"
-          fi
+        run: npm audit --omit=dev --audit-level=high
 
   docker:
     runs-on: ubuntu-latest
@@ -127,3 +117,14 @@ jobs:
 
       - name: Build Szeckbot Docker image
         run: docker build -t szeckbot:ci .
+
+      - name: Validate Compose configuration (default profile, no Lavalink secrets)
+        run: |
+          cp .env.example .env
+          docker compose config -q
+
+      - name: Validate Compose configuration (lavalink profile)
+        env:
+          LAVALINK_SERVER_PASSWORD: ci-lavalink-password
+          YT_CIPHER_PASSWORD: ci-cipher-password
+        run: docker compose --profile lavalink config -q

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { useModalFocus } from "@/hooks/use-modal-focus";
 import {
   ArrowDown,
   ArrowUp,
@@ -54,6 +55,7 @@ export function PlaylistEditorModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const dialogRef = useModalFocus<HTMLDivElement>(open, onClose);
 
   const loadDetail = useCallback(
     async (targetName: string) => {
@@ -86,19 +88,6 @@ export function PlaylistEditorModal({
     }, 0);
     return () => window.clearTimeout(timer);
   }, [open, playlistName, loadDetail]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
 
   const activeName = playlist?.name ?? playlistName ?? "";
   const isOwner = Boolean(playlist?.isOwner);
@@ -260,12 +249,14 @@ export function PlaylistEditorModal({
           onClick={onClose}
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
             initial={{ scale: 0.96, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.96, opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-xl border border-white/10 bg-[#121722] p-5 text-slate-100 shadow-2xl space-y-4 max-h-[85vh] flex flex-col"
+            className="w-full max-w-lg rounded-xl border border-white/10 bg-[#121722] p-5 text-slate-100 shadow-2xl space-y-4 max-h-[85vh] flex flex-col focus:outline-none"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">

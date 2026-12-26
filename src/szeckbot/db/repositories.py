@@ -15,14 +15,17 @@ from szeckbot.db.models import (
     GuildSessionRecord,
     GuildSettings,
     HistoryRecord,
+    LastFmAccount,
     PlaylistItemRecord,
     PlaylistRecord,
     QueueSnapshotRecord,
     QuizScoreRecord,
     RankedEntry,
     SoundboardClipRecord,
+    SpotifyAccount,
     UserPreferences,
 )
+from szeckbot.security.secretbox import decrypt_secret, derive_encryption_key, encrypt_secret
 
 MAX_PLAYLISTS_PER_USER = 50
 MAX_ITEMS_PER_PLAYLIST = 500
@@ -243,6 +246,15 @@ class SettingsRepository:
             now_playing_channel_id=channel_id,
             now_playing_message_id=message_id,
         )
+
+    async def list_request_channel_guilds(self) -> list[int]:
+        """Return guild IDs with a dedicated request channel configured."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT guild_id FROM guild_settings WHERE request_channel_id IS NOT NULL"
+            )
+            rows = await cur.fetchall()
+        return [int(row["guild_id"]) for row in rows]
 
 
 class PlaylistRepository:
@@ -1476,6 +1488,234 @@ class QueueSnapshotRepository:
             return cur.rowcount > 0
 
 
+class LastFmRepository:
+    """Stores per-user Last.fm session keys encrypted at rest."""
+
+    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+        self._db = db
+        self._key = (
+            derive_encryption_key(encryption_secret, context="szeckbot-lastfm-v1")
+            if encryption_secret and encryption_secret.strip()
+            else None
+        )
+
+    @property
+    def can_store(self) -> bool:
+        return self._key is not None
+
+    async def link_account(self, user_id: int, username: str, session_key: str) -> bool:
+        if self._key is None:
+            raise ValueError(
+                "Last.fm session-key encryption is not configured; set SZECKBOT_SESSION_SECRET."
+            )
+        clean_username = _clip(username, 64)
+        clean_key = (session_key or "").strip()
+        if not clean_username or not clean_key:
+            raise ValueError("Last.fm username and session key are required.")
+        encrypted = encrypt_secret(self._key, clean_key)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO lastfm_accounts (user_id, username, session_key_encrypted, linked_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    session_key_encrypted = excluded.session_key_encrypted,
+                    linked_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, clean_username, encrypted),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def get_account(self, user_id: int) -> LastFmAccount | None:
+        if self._key is None:
+            return None
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, username, session_key_encrypted, linked_at "
+                "FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        decrypted = decrypt_secret(self._key, str(row["session_key_encrypted"]))
+        if decrypted is None:
+            return None
+        return LastFmAccount(
+            user_id=int(row["user_id"]),
+            username=str(row["username"]),
+            session_key=decrypted,
+            linked_at=str(row["linked_at"]),
+        )
+
+    async def get_username(self, user_id: int) -> str | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT username FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return str(row["username"]) if row is not None else None
+
+    async def unlink_account(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
+class SpotifyRepository:
+    """Stores per-user Spotify OAuth tokens encrypted at rest."""
+
+    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+        self._db = db
+        self._key = (
+            derive_encryption_key(encryption_secret, context="szeckbot-spotify-v1")
+            if encryption_secret and encryption_secret.strip()
+            else None
+        )
+
+    @property
+    def can_store(self) -> bool:
+        return self._key is not None
+
+    async def link_account(
+        self,
+        user_id: int,
+        *,
+        spotify_user_id: str,
+        display_name: str,
+        access_token: str,
+        refresh_token: str,
+        expires_at: float,
+        scope: str = "",
+    ) -> bool:
+        if self._key is None:
+            raise ValueError(
+                "Spotify token encryption is not configured; set SZECKBOT_SESSION_SECRET."
+            )
+        clean_uid = _clip(spotify_user_id, 128)
+        clean_access = (access_token or "").strip()
+        clean_refresh = (refresh_token or "").strip()
+        clean_name = _clip(display_name, 128) or "Spotify User"
+        if not clean_uid or not clean_access or not clean_refresh:
+            raise ValueError("Spotify account id, access token, and refresh token are required.")
+        enc_access = encrypt_secret(self._key, clean_access)
+        enc_refresh = encrypt_secret(self._key, clean_refresh)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO spotify_accounts (
+                    user_id, spotify_user_id, display_name, access_token_encrypted,
+                    refresh_token_encrypted, expires_at, scope, linked_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    spotify_user_id = excluded.spotify_user_id,
+                    display_name = excluded.display_name,
+                    access_token_encrypted = excluded.access_token_encrypted,
+                    refresh_token_encrypted = excluded.refresh_token_encrypted,
+                    expires_at = excluded.expires_at,
+                    scope = excluded.scope,
+                    linked_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    user_id,
+                    clean_uid,
+                    clean_name,
+                    enc_access,
+                    enc_refresh,
+                    float(expires_at),
+                    _clip(scope, 512),
+                ),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def update_tokens(
+        self,
+        user_id: int,
+        *,
+        access_token: str,
+        expires_at: float,
+        refresh_token: str | None = None,
+    ) -> bool:
+        if self._key is None:
+            return False
+        enc_access = encrypt_secret(self._key, (access_token or "").strip())
+        async with self._db.lock:
+            if refresh_token:
+                enc_refresh = encrypt_secret(self._key, refresh_token.strip())
+                cur = await self._db.conn.execute(
+                    """
+                    UPDATE spotify_accounts
+                    SET access_token_encrypted = ?, refresh_token_encrypted = ?,
+                        expires_at = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE user_id = ?
+                    """,
+                    (enc_access, enc_refresh, float(expires_at), user_id),
+                )
+            else:
+                cur = await self._db.conn.execute(
+                    """
+                    UPDATE spotify_accounts
+                    SET access_token_encrypted = ?, expires_at = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE user_id = ?
+                    """,
+                    (enc_access, float(expires_at), user_id),
+                )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+    async def get_account(self, user_id: int) -> SpotifyAccount | None:
+        if self._key is None:
+            return None
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM spotify_accounts WHERE user_id = ?", (user_id,)
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        access = decrypt_secret(self._key, str(row["access_token_encrypted"]))
+        refresh = decrypt_secret(self._key, str(row["refresh_token_encrypted"]))
+        if access is None or refresh is None:
+            return None
+        return SpotifyAccount(
+            user_id=int(row["user_id"]),
+            spotify_user_id=str(row["spotify_user_id"]),
+            display_name=str(row["display_name"]),
+            access_token=access,
+            refresh_token=refresh,
+            expires_at=float(row["expires_at"]),
+            scope=str(row["scope"]),
+            linked_at=str(row["linked_at"]),
+        )
+
+    async def get_display_name(self, user_id: int) -> str | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT display_name FROM spotify_accounts WHERE user_id = ?", (user_id,)
+            )
+            row = await cur.fetchone()
+        return str(row["display_name"]) if row is not None else None
+
+    async def unlink_account(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM spotify_accounts WHERE user_id = ?", (user_id,)
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
 class UserPreferencesRepository:
     """Per-user playback/UX preferences and privacy controls."""
 
@@ -1581,6 +1821,18 @@ class UserPreferencesRepository:
             )
             presets = [dict(r) for r in await preset_cur.fetchall()]
 
+            lastfm_cur = await self._db.conn.execute(
+                "SELECT username FROM lastfm_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            lastfm_row = await lastfm_cur.fetchone()
+
+            spotify_cur = await self._db.conn.execute(
+                "SELECT display_name FROM spotify_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            spotify_row = await spotify_cur.fetchone()
+
         return {
             "user_id": user_id,
             "preferences": {
@@ -1594,6 +1846,10 @@ class UserPreferencesRepository:
             "playlists": pls,
             "recent_history": hist,
             "filter_presets": presets,
+            "lastfm_username": str(lastfm_row["username"]) if lastfm_row is not None else None,
+            "spotify_display_name": (
+                str(spotify_row["display_name"]) if spotify_row is not None else None
+            ),
         }
 
     async def delete_user_data(self, user_id: int) -> dict[str, int]:
@@ -1607,6 +1863,8 @@ class UserPreferencesRepository:
                 ("playlist_votes", "user_id"),
                 ("quiz_scores", "user_id"),
                 ("user_preferences", "user_id"),
+                ("lastfm_accounts", "user_id"),
+                ("spotify_accounts", "user_id"),
             ):
                 cur = await self._db.conn.execute(
                     f"DELETE FROM {tbl} WHERE {col} = ?",  # noqa: S608

@@ -9,6 +9,8 @@ import logging
 import signal
 import sys
 
+import discord
+
 from szeckbot.bot import Szeckbot
 from szeckbot.config import BotConfig
 from szeckbot.diagnostics import run_preflight
@@ -78,6 +80,18 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(_run_bot(config))
     except KeyboardInterrupt:
         logger.info("Interrupted by user.")
+    except discord.PrivilegedIntentsRequired as exc:
+        logger.critical(
+            "Discord rejected the gateway connection (shard %s): Szeckbot requested the privileged "
+            "Message Content intent because SZECKBOT_MESSAGE_CONTENT_INTENT is enabled, but the intent "
+            "is not enabled for this application. Either enable 'Message Content Intent' in the Discord "
+            "Developer Portal (Bot -> Privileged Gateway Intents) or set "
+            "SZECKBOT_MESSAGE_CONTENT_INTENT=false and leave dedicated request channels disabled. "
+            "Details: %s",
+            getattr(exc, "shard_id", None),
+            exc,
+        )
+        return 2
     except Exception as exc:
         logger.critical("Fatal error running Szeckbot: %s", exc, exc_info=exc)
         return 1

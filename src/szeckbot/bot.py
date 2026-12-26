@@ -28,6 +28,7 @@ from szeckbot.db import (
     FavoritesRepository,
     FilterPresetRepository,
     HistoryRepository,
+    LastFmRepository,
     PlaylistRepository,
     QueueSnapshotRepository,
     QuizRepository,
@@ -35,6 +36,7 @@ from szeckbot.db import (
     SettingsRepository,
     SkipSignalRepository,
     SoundboardRepository,
+    SpotifyRepository,
     UserPreferencesRepository,
 )
 from szeckbot.diagnostics import OperationalMetrics, ensure_opus_loaded
@@ -53,6 +55,7 @@ from szeckbot.providers import (
 )
 from szeckbot.providers.lastfm import LastFmClient
 from szeckbot.providers.resilience import BreakerRegistry
+from szeckbot.providers.spotify import SpotifyClient
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.security.ssrf import validate_http_url_async
@@ -72,6 +75,8 @@ COGS = (
     "szeckbot.cogs.social",
     "szeckbot.cogs.settings",
     "szeckbot.cogs.utility",
+    "szeckbot.cogs.lastfm",
+    "szeckbot.cogs.spotify",
 )
 
 
@@ -81,7 +86,8 @@ class Szeckbot(commands.AutoShardedBot):
     def __init__(self, config: BotConfig) -> None:
         intents = discord.Intents.default()
         intents.voice_states = True
-        intents.message_content = True  # Required only for dedicated request-channel mode
+        # Privileged intent: only requested when explicitly enabled (request-channel mode).
+        intents.message_content = bool(config.message_content_intent)
 
         shard_kwargs: dict[str, Any] = {}
         if config.sharded and config.shard_count is not None:
@@ -113,6 +119,14 @@ class Szeckbot(commands.AutoShardedBot):
         self.soundboard_repo = SoundboardRepository(self.db)
         self.quiz_repo = QuizRepository(self.db)
         self.skip_signal_repo = SkipSignalRepository(self.db)
+        self.lastfm_repo = LastFmRepository(
+            self.db,
+            encryption_secret=config.session_secret or config.discord_token,
+        )
+        self.spotify_repo = SpotifyRepository(
+            self.db,
+            encryption_secret=config.session_secret or config.discord_token,
+        )
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
         self.players = PlayerManager(self)
@@ -156,6 +170,11 @@ class Szeckbot(commands.AutoShardedBot):
         self.lastfm_client = LastFmClient(
             api_key=config.lastfm_api_key,
             api_secret=config.lastfm_api_secret,
+        )
+        self.spotify_client = SpotifyClient(
+            client_id=config.spotify_client_id,
+            client_secret=config.spotify_client_secret,
+            redirect_uri=config.spotify_redirect_uri,
         )
         self._media_resolver: MediaResolver | None = None
         self.quiz_manager = QuizManager(self)
@@ -490,6 +509,16 @@ class Szeckbot(commands.AutoShardedBot):
                 logger.warning("Opus could not be loaded during startup: %s", opus_detail)
         await self.db.connect()
         _ = self.http_session
+        if not self.config.message_content_intent:
+            configured_channels = await self.settings_repo.list_request_channel_guilds()
+            if configured_channels:
+                logger.warning(
+                    "Message Content intent is disabled, but %d server(s) have a request channel configured (%s). "
+                    "Enable the intent in the Discord Developer Portal, set SZECKBOT_MESSAGE_CONTENT_INTENT=true, "
+                    "and restart to receive song requests from those channels.",
+                    len(configured_channels),
+                    ", ".join(str(gid) for gid in configured_channels),
+                )
 
         self._persistent_view = NowPlayingView(self)
         self.add_view(self._persistent_view)

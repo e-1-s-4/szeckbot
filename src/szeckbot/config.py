@@ -108,8 +108,12 @@ class BotConfig:
     disk_cache_max_mb: int = 256
     lastfm_api_key: str = ""
     lastfm_api_secret: str = ""
+    spotify_client_id: str = ""
+    spotify_client_secret: str = ""
+    spotify_redirect_uri: str = ""
     auto_sync_emojis: bool = True
     disable_youtube: bool = False
+    message_content_intent: bool = False
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -228,8 +232,18 @@ class BotConfig:
         )
         lastfm_api_key = os.getenv("SZECKBOT_LASTFM_API_KEY", "").strip()
         lastfm_api_secret = os.getenv("SZECKBOT_LASTFM_API_SECRET", "").strip()
+        spotify_client_id = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
+        spotify_client_secret = os.getenv("SPOTIFY_CLIENT_SECRET", "").strip()
+        spotify_redirect_uri = os.getenv("SPOTIFY_REDIRECT_URI", "").strip()
+        if not spotify_redirect_uri and public_url:
+            base = public_url.rstrip("/")
+            # Spotify rejects `localhost` redirect URIs; use the loopback IP for local deployments.
+            if base.startswith(("http://localhost:", "https://localhost:")):
+                base = base.replace("://localhost:", "://127.0.0.1:", 1)
+            spotify_redirect_uri = f"{base}/api/bot/auth/spotify/callback"
         auto_sync_emojis = _parse_bool(os.getenv("SZECKBOT_AUTO_SYNC_EMOJIS"), True)
         disable_youtube = _parse_bool(os.getenv("SZECKBOT_DISABLE_YOUTUBE"), False)
+        message_content_intent = _parse_bool(os.getenv("SZECKBOT_MESSAGE_CONTENT_INTENT"), False)
         if disable_youtube:
             default_search_source = "soundcloud"
             if lavalink_search_prefix.lower().startswith(("ytsearch:", "ytmsearch:")):
@@ -277,6 +291,10 @@ class BotConfig:
             disk_cache_max_mb=disk_cache_max_mb,
             lastfm_api_key=lastfm_api_key,
             lastfm_api_secret=lastfm_api_secret,
+            spotify_client_id=spotify_client_id,
+            spotify_client_secret=spotify_client_secret,
+            spotify_redirect_uri=spotify_redirect_uri,
             auto_sync_emojis=auto_sync_emojis,
             disable_youtube=disable_youtube,
+            message_content_intent=message_content_intent,
         )

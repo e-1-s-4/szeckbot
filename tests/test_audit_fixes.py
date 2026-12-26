@@ -121,7 +121,19 @@ async def test_history_repository_id_pagination_and_skip_status(tmp_path: Path) 
         await db.close()
 
 
-async def test_session_recap_snapshot_and_recovery_budget() -> None:
+async def test_session_recap_snapshot_and_recovery_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as _time
+
+    fixed_monotonic = 1_000.0
+    fake_time = SimpleNamespace(
+        monotonic=lambda: fixed_monotonic,
+        time=_time.time,
+        perf_counter=_time.perf_counter,
+        sleep=_time.sleep,
+    )
+    monkeypatch.setattr("szeckbot.audio.player.time", fake_time)
     fake_bot = SimpleNamespace(
         settings_repo=SimpleNamespace(
             get_settings=AsyncMock(return_value=GuildSettings(guild_id=1))
@@ -142,7 +154,7 @@ async def test_session_recap_snapshot_and_recovery_budget() -> None:
     player = GuildPlayer(fake_bot, 1)  # type: ignore[arg-type]
     player.session_tracks_played = 2
     player.session_listeners = {101, 102}
-    player.session_started_at = 100.0
+    player.session_started_at = fixed_monotonic - 60.0
     player.session_log = [
         {
             "title": "Alpha",
@@ -168,6 +180,7 @@ async def test_session_recap_snapshot_and_recovery_budget() -> None:
     assert player.last_session_recap["skipped_count"] == 1
     assert len(player.last_session_recap["entries"]) == 2
     assert player.last_session_recap["entries"][1]["status"] == "skipped"
+    assert player.last_session_recap["duration_seconds"] == 60
 
     # Verify progress-aware recovery budget reset
     meta = TrackMetadata(
@@ -190,7 +203,8 @@ async def test_session_recap_snapshot_and_recovery_budget() -> None:
     player.current = qt
     player.state = PlayerState.PLAYING
     player._generation = 7
-    player._track_wall_started = 0.0  # > 30s elapsed
+    # Fixed clock: 60s elapsed is always longer than the 30s recovery-reset window.
+    player._track_wall_started = fixed_monotonic - 60.0
     player._start_track_locked = AsyncMock(return_value=True)  # type: ignore[method-assign]
     await player.handle_track_end(7, had_error=True)
     assert qt.recovery_attempts == 2

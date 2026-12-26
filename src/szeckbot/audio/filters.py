@@ -23,12 +23,19 @@ _ZERO_EQ: tuple[float, ...] = (0.0,) * 10
 _SAFE_FILTERGRAPH_PATTERN = re.compile(r"^[A-Za-z0-9_=:.,/*+\-|() ]+$")
 
 
-def _finite_float(value: float, default: float) -> float:
+def finite_float(value: object, default: float) -> float:
+    """Coerce a possibly-corrupt stored value to a finite float, or return default."""
+    if isinstance(value, bool):
+        return default
     try:
-        parsed = float(value)
+        parsed = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
     return parsed if math.isfinite(parsed) else default
+
+
+def _finite_float(value: float, default: float) -> float:
+    return finite_float(value, default)
 
 
 def normalize_eq_bands(bands: tuple[float, ...] | list[float] | None) -> tuple[float, ...]:

@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.security.moderation import (
     check_blocked_content,
@@ -29,6 +29,15 @@ if TYPE_CHECKING:
 
 MAX_QUEUE_IMPORT_BYTES = 512 * 1024  # 512 KiB
 MAX_QUEUE_IMPORT_TRACKS = 100
+MAX_TRACK_DURATION_SECONDS = 86_400
+
+
+def _parse_optional_duration(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value < 0 or value > MAX_TRACK_DURATION_SECONDS:
+        return None
+    return value
 
 
 def parse_queue_import_payload(raw_bytes: bytes) -> list[dict[str, Any]]:
@@ -57,9 +66,7 @@ def parse_queue_import_payload(raw_bytes: bytes) -> list[dict[str, Any]]:
                 "title": str(entry.get("title") or "Unknown Title").strip()[:200],
                 "artist": str(entry.get("artist") or "Unknown").strip()[:120],
                 "provider": str(entry.get("provider") or "youtube").strip()[:40],
-                "duration": entry.get("duration")
-                if isinstance(entry.get("duration"), int)
-                else None,
+                "duration": _parse_optional_duration(entry.get("duration")),
                 "thumbnail_url": (
                     str(entry["thumbnail_url"]).strip()[:500]
                     if entry.get("thumbnail_url")
@@ -321,12 +328,14 @@ class QueueCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "DJ permissions required to shuffle the queue."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_only", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -334,7 +343,10 @@ class QueueCog(
         async with player.lock:
             if len(player.queue) < 2:
                 await interaction.response.send_message(
-                    embed=error_embed("Nothing to Shuffle", "Need at least 2 upcoming tracks."),
+                    embed=error_embed(
+                        "Nothing to Shuffle",
+                        f"Need at least 2 upcoming tracks. {translate('queue_empty', locale=loc)}",
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -343,7 +355,8 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Queue Shuffled", f"Shuffled **{len(player.queue)}** queued tracks."
+                "Queue Shuffled",
+                translate("queue_shuffled", locale=loc, count=len(player.queue)),
             )
         )
 
@@ -360,12 +373,14 @@ class QueueCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "DJ permissions required to reverse the queue."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_only", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -373,7 +388,10 @@ class QueueCog(
         async with player.lock:
             if len(player.queue) < 2:
                 await interaction.response.send_message(
-                    embed=error_embed("Nothing to Reverse", "Need at least 2 upcoming tracks."),
+                    embed=error_embed(
+                        "Nothing to Reverse",
+                        f"Need at least 2 upcoming tracks. {translate('queue_empty', locale=loc)}",
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -381,7 +399,10 @@ class QueueCog(
             player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
-            embed=success_embed("Queue Reversed", f"Reversed **{count}** queued tracks.")
+            embed=success_embed(
+                "Queue Reversed",
+                translate("queue_reversed", locale=loc) + f" ({count})",
+            )
         )
 
     @app_commands.command(name="clear", description="Remove all upcoming tracks from the queue")
@@ -395,12 +416,14 @@ class QueueCog(
             return
         player = self.bot.players.for_interaction(interaction)
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or solo listener can clear the queue."
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -415,14 +438,10 @@ class QueueCog(
             f"Cleared **{cleared}** track(s) from the queue.",
             actor_id=interaction.user.id,
         )
-        await interaction.response.send_message(
-            embed=info_embed(
-                "Queue Cleared",
-                f"Removed **{cleared}** queued track(s). Run `/queue undo` to restore."
-                if cleared
-                else "Removed **0** queued track(s).",
-            )
-        )
+        clear_desc = translate("queue_cleared", locale=loc)
+        if cleared:
+            clear_desc += f" ({cleared}) Run `/queue undo` to restore."
+        await interaction.response.send_message(embed=info_embed("Queue Cleared", clear_desc))
 
     @app_commands.command(
         name="undo", description="Undo the last destructive or reordering queue change"
@@ -471,15 +490,35 @@ class QueueCog(
     @app_commands.command(name="dedupe", description="Remove duplicate tracks from the queue")
     async def dedupe_cmd(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction)
-        if vc is None or interaction.guild is None:
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
             return
         player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("permission_dj_or_requester", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
         async with player.lock:
             removed = player.queue.dedupe()
             player.schedule_preresolve()
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
-            embed=info_embed("Queue Deduplicated", f"Removed **{removed}** duplicate track(s).")
+            embed=info_embed(
+                "Queue Deduplicated",
+                translate("queue_deduped", locale=loc, count=removed),
+            )
         )
 
     @app_commands.command(
@@ -487,10 +526,26 @@ class QueueCog(
     )
     async def leavecleanup_cmd(self, interaction: discord.Interaction) -> None:
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
-        if vc is None or interaction.guild is None:
+        if (
+            vc is None
+            or interaction.guild is None
+            or not isinstance(interaction.user, discord.Member)
+        ):
+            return
+        player = self.bot.players.for_interaction(interaction)
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        if not is_dj_or_admin(interaction.user, settings) and not can_control_track(
+            interaction.user, player, settings
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Permission Required",
+                    "Only a DJ or active controller can clean up absent users' tracks.",
+                ),
+                ephemeral=True,
+            )
             return
         present_ids = {m.id for m in vc.members if not m.bot}
-        player = self.bot.players.for_interaction(interaction)
         async with player.lock:
             removed = player.queue.leave_cleanup(present_ids)
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
@@ -675,6 +730,12 @@ class QueueCog(
                 ephemeral=True,
             )
             return
+        if not isinstance(raw_tracks, list):
+            await interaction.response.send_message(
+                embed=error_embed("Corrupt Snapshot", "Stored snapshot data is not a track list."),
+                ephemeral=True,
+            )
+            return
 
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
@@ -720,7 +781,7 @@ class QueueCog(
             ):
                 skipped += 1
                 continue
-            dur = item.get("duration")
+            dur = _parse_optional_duration(item.get("duration"))
             if (
                 not is_dj
                 and settings.max_track_duration > 0

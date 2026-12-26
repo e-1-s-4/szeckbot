@@ -1,41 +1,25 @@
 "use client";
 
 import Link from "next/link";
+import { useReducedMotion } from "motion/react";
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   Bot,
-  ChevronDown,
-  ChevronUp,
   Disc3,
-  GripVertical,
   Headphones,
   Heart,
   ListMusic,
-  Maximize2,
   Mic2,
   Pause,
-  Pencil,
   Play,
-  Plus,
-  Radio,
   Repeat,
   Repeat1,
-  Search,
-  Shuffle,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
   Sparkles,
   Square,
   ThumbsDown,
-  ThumbsUp,
-  Timer,
-  Trash2,
   Trophy,
-  Undo2,
   Users,
   Volume2,
   VolumeX,
@@ -70,7 +54,7 @@ import {
   writeStoredLyricOffset,
 } from "@/lib/bot-api";
 import { ActivityBootstrapResult, bootstrapDiscordActivity } from "@/lib/discord-activity";
-import { BUILTIN_PRESETS } from "@/lib/filter-engine";
+import { isGlobalShortcutBlocked } from "@/lib/a11y";
 import {
   LOCALE_LABELS,
   SUPPORTED_UI_LOCALES,
@@ -81,161 +65,26 @@ import {
   subscribeUiLocale,
   writeStoredUiLocale,
 } from "@/lib/i18n";
-
-type ActivityTab = "queue" | "lyrics" | "trivia" | "room";
-type VisualizerMode = "spectrum" | "wave" | "orb";
-
-const getServerLocale = (): UiLocale => "en";
-
-const SMART_DJ_MOODS = [
-  "Chill Lo-Fi",
-  "Late-Night Synthwave",
-  "High-Energy Workout",
-  "Focus Instrumental",
-  "Indie Sunset",
-  "Party Hits",
-] as const;
-
-interface FloatingBurst {
-  id: number;
-  emoji: string;
-  user: string;
-  leftPct: number;
-}
-
-interface CustomDspDraft {
-  speed: number;
-  pitch: number;
-  bass: number;
-  treble: number;
-  stereoWidth: number;
-  loudnorm: boolean;
-  vocalBoost: boolean;
-  compressor: boolean;
-  echo: boolean;
-}
-
-function normalizeQuizScores(
-  raw?: Record<string, number> | Array<{ name: string; score: number }>,
-): Array<{ name: string; score: number }> {
-  if (!raw) {
-    return [];
-  }
-  if (Array.isArray(raw)) {
-    return raw;
-  }
-  return Object.entries(raw)
-    .map(([name, score]) => ({ name, score: Number(score) || 0 }))
-    .sort((a, b) => b.score - a.score);
-}
-
-function ProxiedArtworkImage({
-  src,
-  alt,
-  apiOpts,
-  className,
-  fallback,
-}: {
-  src: string | null | undefined;
-  alt: string;
-  apiOpts: ApiClientOptions;
-  className: string;
-  fallback: React.ReactNode;
-}) {
-  const [state, setState] = useState<{
-    key: string;
-    url: string | null;
-    failed: boolean;
-  }>({ key: "", url: null, failed: false });
-
-  const isLocalOrBlob =
-    typeof src === "string" &&
-    ((src.startsWith("/") && !src.startsWith("//")) || src.startsWith("blob:"));
-  const isSafeExternalHttp =
-    typeof src === "string" &&
-    (src.startsWith("https://") || src.startsWith("http://"));
-  const base = (apiOpts.apiBase || "/api/bot").replace(/\/$/, "");
-  const requestKey = `${base}|${apiOpts.bearerToken || ""}|${src || ""}`;
-
-  useEffect(() => {
-    if (!src || isLocalOrBlob || !isSafeExternalHttp) {
-      return;
-    }
-
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    const controller = new AbortController();
-    const headers: Record<string, string> = {};
-    if (apiOpts.bearerToken) {
-      headers.Authorization = `Bearer ${apiOpts.bearerToken}`;
-    }
-
-    void fetch(`${base}/artwork?url=${encodeURIComponent(src)}`, {
-      method: "GET",
-      headers,
-      credentials: "include",
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const blob = await res.blob();
-        const mime = blob.type.toLowerCase();
-        if (!mime.startsWith("image/") || mime.includes("svg")) {
-          throw new Error("Unsupported image type");
-        }
-        if (cancelled) {
-          return;
-        }
-        objectUrl = URL.createObjectURL(blob);
-        setState({ key: requestKey, url: objectUrl, failed: false });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setState({ key: requestKey, url: null, failed: true });
-        }
-      });
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [src, isLocalOrBlob, isSafeExternalHttp, base, requestKey, apiOpts.bearerToken]);
-
-  const activeSrc = !src
-    ? null
-    : isLocalOrBlob
-      ? src
-      : isSafeExternalHttp && state.key === requestKey && !state.failed
-        ? state.url
-        : null;
-
-  if (!activeSrc || (state.key === requestKey && state.failed)) {
-    return <>{fallback}</>;
-  }
-
-  return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={activeSrc}
-      alt={alt}
-      referrerPolicy="no-referrer"
-      onError={() => setState({ key: requestKey, url: null, failed: true })}
-      className={className}
-    />
-  );
-}
-
-const REACTION_EMOJIS = ["🔥", "🎵", "👏", "💜"] as const;
+import { ActivityQueueTab } from "./ActivityQueueTab";
+import {
+  ActivityLyricsTab,
+  ActivityRoomTab,
+  ActivityTriviaTab,
+} from "./ActivityInfoTabs";
+import { ProxiedArtworkImage, REACTION_EMOJIS, getServerLocale } from "./activityShared";
+import type {
+  ActivityTab,
+  CustomDspDraft,
+  FloatingBurst,
+  VisualizerMode,
+} from "./activityShared";
 
 export function ActivityApp() {
   const locale = useSyncExternalStore(subscribeUiLocale, readStoredUiLocale, getServerLocale);
   const [boot, setBoot] = useState<ActivityBootstrapResult | null>(null);
   const [booting, setBooting] = useState(true);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [guilds, setGuilds] = useState<GuildSummary[]>([]);
   const [selectedGuildId, setSelectedGuildId] = useState<string | null>(null);
   const [selectedBotIndex, setSelectedBotIndex] = useState<number>(0);
@@ -245,8 +94,9 @@ export function ActivityApp() {
 
   const [activeTab, setActiveTab] = useState<ActivityTab>("queue");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [lastSearchQuery, setLastSearchQuery] = useState("");
   const [searchSource, setSearchSource] = useState<"youtube" | "soundcloud" | "bandcamp" | "radio">(
     "youtube",
   );
@@ -306,7 +156,11 @@ export function ActivityApp() {
 
   // Lyrics & Karaoke
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
-  const [lyricsTrackUrl, setLyricsTrackUrl] = useState("");
+  const [lyricsFetchedKey, setLyricsFetchedKey] = useState("");
+  const [lyricsRequestNonce, setLyricsRequestNonce] = useState(0);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsError, setLyricsError] = useState<string | null>(null);
+  const prefersReducedMotion = useReducedMotion();
   const [karaokeOpen, setKaraokeOpen] = useState(false);
   const [lyricOffsetMap, setLyricOffsetMap] = useState<Record<string, number>>({});
   const [dislikedUrls, setDislikedUrls] = useState<Record<string, boolean>>({});
@@ -468,16 +322,28 @@ export function ActivityApp() {
           return;
         }
         setBoot(res);
+        setBootError(null);
         if (res.mode !== "unconfigured") {
-          const gRes = await apiRequest<{ guilds: GuildSummary[] }>(
-            "/guilds",
-            { method: "GET" },
-            {
-              apiBase: res.apiBase,
-              bearerToken: res.bearerToken,
-              csrfToken: res.csrfToken,
-            },
-          );
+          let gRes: { guilds: GuildSummary[] };
+          try {
+            gRes = await apiRequest<{ guilds: GuildSummary[] }>(
+              "/guilds",
+              { method: "GET" },
+              {
+                apiBase: res.apiBase,
+                bearerToken: res.bearerToken,
+                csrfToken: res.csrfToken,
+              },
+            );
+          } catch {
+            if (active) {
+              setGuilds([]);
+              setBootError(
+                "Could not load your Discord servers. The bot API may be restarting — retry in a moment.",
+              );
+            }
+            return;
+          }
           if (!active) {
             return;
           }
@@ -529,7 +395,11 @@ export function ActivityApp() {
         }
       })
       .catch(() => {
-        // Boot errors captured inside boot object
+        if (active) {
+          setBootError(
+            "Could not start the Discord Activity session. Close and reopen it, or open the web console.",
+          );
+        }
       })
       .finally(() => {
         if (active) {
@@ -539,7 +409,7 @@ export function ActivityApp() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [bootAttempt]);
 
   // Fetch initial state when guild/botIndex changes
   useEffect(() => {
@@ -830,38 +700,66 @@ export function ActivityApp() {
     };
   }, [boot, selectedGuildId, selectedBotIndex, applyPlayerState, fetchPlayerState, fetchQuizSnapshot]);
 
-  // Fetch lyrics on track change when Lyrics tab is open
+  // Fetch lyrics on track change or explicit retry when Lyrics tab is open
   const currentTrackUrl = playerState?.current?.webpageUrl ?? "";
+  const lyricsRequestKey = `${currentTrackUrl}:${lyricsRequestNonce}`;
   useEffect(() => {
     if (
       activeTab !== "lyrics" ||
       !selectedGuildId ||
       !currentTrackUrl ||
-      currentTrackUrl === lyricsTrackUrl
+      lyricsRequestKey === lyricsFetchedKey
     ) {
       return;
     }
     let active = true;
-    apiRequest<{ lyrics: LyricsPayload | null }>(
-      `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
-      { method: "GET" },
-      apiOpts,
-    )
+    Promise.resolve()
+      .then(() => {
+        if (!active) {
+          return null;
+        }
+        setLyricsLoading(true);
+        setLyricsError(null);
+        return apiRequest<{ lyrics: LyricsPayload | null }>(
+          `/guilds/${selectedGuildId}/lyrics?bot_index=${selectedBotIndex}`,
+          { method: "GET" },
+          apiOpts,
+        );
+      })
       .then((res) => {
-        if (active) {
+        if (active && res) {
           setLyrics(res.lyrics);
-          setLyricsTrackUrl(currentTrackUrl);
+          setLyricsFetchedKey(lyricsRequestKey);
         }
       })
       .catch(() => {
         if (active) {
           setLyrics(null);
+          setLyricsError("Could not load lyrics from LRCLIB. Check your connection and retry.");
+          setLyricsFetchedKey(lyricsRequestKey);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLyricsLoading(false);
         }
       });
     return () => {
       active = false;
     };
-  }, [activeTab, selectedGuildId, selectedBotIndex, currentTrackUrl, lyricsTrackUrl, apiOpts]);
+  }, [
+    activeTab,
+    selectedGuildId,
+    selectedBotIndex,
+    currentTrackUrl,
+    lyricsRequestKey,
+    lyricsFetchedKey,
+    apiOpts,
+  ]);
+
+  const retryLyrics = useCallback(() => {
+    setLyricsRequestNonce((n) => n + 1);
+  }, []);
 
   const lyricOffset = currentTrackUrl
     ? (lyricOffsetMap[currentTrackUrl] ?? readStoredLyricOffset(currentTrackUrl))
@@ -897,9 +795,12 @@ export function ActivityApp() {
 
   useEffect(() => {
     if (activeTab === "lyrics" && activeLyricRef.current) {
-      activeLyricRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+      activeLyricRef.current.scrollIntoView({
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
     }
-  }, [activeLyricIndex, activeTab]);
+  }, [activeLyricIndex, activeTab, prefersReducedMotion]);
 
   // Synced <audio> element lifecycle (STRICT: ONLY browserPlayable === true)
   const canBrowserPlay = Boolean(playerState?.current?.browserPlayable);
@@ -1380,6 +1281,10 @@ export function ActivityApp() {
 
   const hasActiveVoiceChannel = Boolean(playerState?.voiceChannel);
 
+  const showNotice = useCallback((kind: "ok" | "err", text: string) => {
+    setNotice({ kind, text });
+  }, []);
+
   const postAction = useCallback(
     async (
       subpath: string,
@@ -1421,12 +1326,12 @@ export function ActivityApp() {
           await fetchPlayerState();
         }
         if (res.message) {
-          setNotice(res.message);
+          showNotice("ok", res.message);
         } else if (typeof res.queuedCount === "number" && res.queuedCount > 0) {
-          setNotice(`Queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`);
+          showNotice("ok", `Queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`);
         }
       } catch (err) {
-        setNotice(err instanceof Error ? err.message : "Action failed.");
+        showNotice("err", err instanceof Error ? err.message : "Action failed.");
       } finally {
         setBusy(false);
       }
@@ -1439,6 +1344,7 @@ export function ActivityApp() {
       apiOpts,
       applyPlayerState,
       fetchPlayerState,
+      showNotice,
     ],
   );
 
@@ -1449,16 +1355,7 @@ export function ActivityApp() {
     }
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (e.metaKey || e.ctrlKey || e.altKey) {
+      if (isGlobalShortcutBlocked(target) || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       if (e.code === "Space" && (playerState.state === "playing" || playerState.state === "paused")) {
@@ -1524,7 +1421,7 @@ export function ActivityApp() {
         setQuiz(res.quiz);
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Could not start Trivia.");
+      showNotice("err", err instanceof Error ? err.message : "Could not start Trivia.");
     } finally {
       setBusy(false);
     }
@@ -1579,7 +1476,7 @@ export function ActivityApp() {
         }),
       );
     } else {
-      setNotice("Live connection is reconnecting — try reacting in a moment.");
+      showNotice("err", "Live connection is reconnecting — try reacting in a moment.");
     }
   };
 
@@ -1588,6 +1485,7 @@ export function ActivityApp() {
     if (!selectedGuildId || !searchQuery.trim()) {
       return;
     }
+    const submittedQuery = searchQuery.trim();
     setSearching(true);
     setNotice(null);
     try {
@@ -1595,16 +1493,17 @@ export function ActivityApp() {
         results: TrackItem[];
         playlist?: { title: string; url: string; count: number; truncated: boolean };
       }>(
-        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(searchQuery.trim())}&source=${searchSource}`,
+        `/guilds/${selectedGuildId}/search?q=${encodeURIComponent(submittedQuery)}&source=${searchSource}`,
         { method: "GET" },
         apiOpts,
       );
       setSearchResults(res.results ?? []);
       setPlaylistInfo(res.playlist ?? null);
+      setLastSearchQuery(submittedQuery);
     } catch (err) {
       setSearchResults([]);
       setPlaylistInfo(null);
-      setNotice(err instanceof Error ? err.message : "Search failed.");
+      showNotice("err", err instanceof Error ? err.message : "Search failed.");
     } finally {
       setSearching(false);
     }
@@ -1647,11 +1546,12 @@ export function ActivityApp() {
         await fetchPlayerState();
       }
       setDjPrompt("");
-      setNotice(
+      showNotice(
+        "ok",
         `Smart DJ (${res.moodLabel}): queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`,
       );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Smart DJ failed.");
+      showNotice("err", err instanceof Error ? err.message : "Smart DJ failed.");
     } finally {
       setBusy(false);
     }
@@ -1683,13 +1583,14 @@ export function ActivityApp() {
         await fetchPlayerState();
       }
       const movedNote = res.newPosition !== position ? ` (moved to #${res.newPosition})` : "";
-      setNotice(
+      showNotice(
+        "ok",
         res.upvoted
           ? `Upvoted '${res.title}'${movedNote}.`
           : `Removed upvote for '${res.title}'.`,
       );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Could not vote on track.");
+      showNotice("err", err instanceof Error ? err.message : "Could not vote on track.");
     } finally {
       setBusy(false);
     }
@@ -1727,9 +1628,9 @@ export function ActivityApp() {
         }
         return next;
       });
-      setNotice(res.favorited ? `Saved '${cur.title}'` : `Removed '${cur.title}'`);
+      showNotice("ok", res.favorited ? `Saved '${cur.title}'` : `Removed '${cur.title}'`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Favorite toggle failed.");
+      showNotice("err", err instanceof Error ? err.message : "Favorite toggle failed.");
     }
   };
 
@@ -1756,13 +1657,14 @@ export function ActivityApp() {
       if (res.state) {
         setPlayerState(res.state);
       }
-      setNotice(
+      showNotice(
+        "ok",
         res.disliked
           ? `Downweighted '${cur.title}' in autoplay`
           : `Removed dislike for '${cur.title}'`,
       );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Dislike update failed.");
+      showNotice("err", err instanceof Error ? err.message : "Dislike update failed.");
     }
   };
 
@@ -1788,13 +1690,14 @@ export function ActivityApp() {
       if (res.state) {
         setPlayerState(res.state);
       }
-      setNotice(
+      showNotice(
+        "ok",
         action === "remove"
           ? `Removed ${res.affected} selected track${res.affected === 1 ? "" : "s"}`
           : `Moved ${res.affected} track${res.affected === 1 ? "" : "s"} to top`,
       );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Bulk queue action failed.");
+      showNotice("err", err instanceof Error ? err.message : "Bulk queue action failed.");
     } finally {
       setBusy(false);
     }
@@ -1815,9 +1718,9 @@ export function ActivityApp() {
       );
       setCloneShareCode("");
       setLibraryTick((n) => n + 1);
-      setNotice(`Cloned playlist '${res.playlist.name}' to your library.`);
+      showNotice("ok", `Cloned playlist '${res.playlist.name}' to your library.`);
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Could not clone playlist.");
+      showNotice("err", err instanceof Error ? err.message : "Could not clone playlist.");
     } finally {
       setBusy(false);
     }
@@ -1851,15 +1754,33 @@ export function ActivityApp() {
           </div>
           <Disc3 className="h-9 w-9 text-indigo-400 mx-auto" />
           <h1 className="text-base font-semibold text-slate-100">Szeckbot Discord Activity</h1>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            {boot?.error || "No active Discord server found for this session."}
-          </p>
-          <Link
-            href="/"
-            className="inline-flex h-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] px-4 text-xs font-medium text-slate-200 hover:bg-white/10"
+          <p
+            role={bootError || boot?.error ? "alert" : undefined}
+            className="text-xs text-slate-400 leading-relaxed"
           >
-            {dict.activity.openConsole}
-          </Link>
+            {bootError || boot?.error || "No active Discord server found for this session."}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {(bootError || boot?.error) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBootError(null);
+                  setBooting(true);
+                  setBootAttempt((n) => n + 1);
+                }}
+                className="inline-flex h-10 items-center justify-center rounded-md bg-indigo-500 px-4 text-xs font-semibold text-white hover:bg-indigo-400 cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
+            <Link
+              href="/"
+              className="inline-flex h-10 items-center justify-center rounded-md border border-white/10 bg-[#0D111A] px-4 text-xs font-medium text-slate-200 hover:bg-white/10"
+            >
+              {dict.activity.openConsole}
+            </Link>
+          </div>
         </div>
       </div>
     );
@@ -1999,18 +1920,22 @@ export function ActivityApp() {
 
       {notice && (
         <div
-          role="status"
-          aria-live="polite"
-          className="flex items-center justify-between gap-2 rounded-md border border-white/10 bg-[#121722] px-3.5 py-2 text-xs text-slate-200"
+          role={notice.kind === "err" ? "alert" : "status"}
+          aria-live={notice.kind === "err" ? "assertive" : "polite"}
+          className={`flex items-center justify-between gap-2 rounded-md border px-3.5 py-2 text-xs ${
+            notice.kind === "err"
+              ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
+              : "border-white/10 bg-[#121722] text-slate-200"
+          }`}
         >
-          <span>{notice}</span>
+          <span>{notice.text}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
             aria-label="Dismiss notification"
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-100 cursor-pointer"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-100 cursor-pointer"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
@@ -2460,7 +2385,11 @@ export function ActivityApp() {
 
       {/* Activity Tabs */}
       <div className="rounded-lg border border-white/10 bg-[#121722] overflow-hidden">
-        <div className="flex border-b border-white/10 overflow-x-auto">
+        <div
+          role="tablist"
+          aria-label="Activity panels"
+          className="flex border-b border-white/10 overflow-x-auto"
+        >
           {(
             [
               {
@@ -2484,7 +2413,11 @@ export function ActivityApp() {
             return (
               <button
                 key={t.id}
+                id={`activity-tab-${t.id}`}
                 type="button"
+                role="tab"
+                aria-selected={active}
+                aria-controls={`activity-panel-${t.id}`}
                 onClick={() => setActiveTab(t.id)}
                 className={`flex flex-1 min-h-[42px] shrink-0 whitespace-nowrap items-center justify-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium cursor-pointer ${
                   active
@@ -2499,1172 +2432,122 @@ export function ActivityApp() {
           })}
         </div>
 
-        <div className="p-4 space-y-4">
+        <div
+          id={`activity-panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`activity-tab-${activeTab}`}
+          className="p-4 space-y-4"
+        >
           {activeTab === "queue" && (
-            <div className="space-y-4">
-              {/* Search & optional Voice Channel target when bot is idle */}
-              <div className="space-y-2">
-                {!playerState?.voiceChannel && (activeGuild?.voiceChannels?.length ?? 0) > 0 && (
-                  <div className="flex items-center gap-2 text-xs">
-                    <Radio className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
-                    <span className="text-slate-400 shrink-0">{dict.activity.voiceTarget}:</span>
-                    <select
-                      aria-label={dict.activity.voiceTarget}
-                      value={selectedVoiceChannelId}
-                      onChange={(e) => setSelectedVoiceChannelId(e.target.value)}
-                      className="h-8 flex-1 rounded border border-white/10 bg-[#0D111A] px-2 text-xs text-slate-200 cursor-pointer"
-                    >
-                      {activeGuild?.voiceChannels.map((vc) => (
-                        <option key={vc.id} value={vc.id}>
-                          #{vc.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <form onSubmit={(e) => void handleSearch(e)} className="flex flex-wrap gap-2">
-                  <select
-                    aria-label="Search provider"
-                    value={searchSource}
-                    onChange={(e) =>
-                      setSearchSource(
-                        e.target.value as "youtube" | "soundcloud" | "bandcamp" | "radio",
-                      )
-                    }
-                    className="h-10 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-300 focus:border-indigo-400 focus:outline-none cursor-pointer"
-                  >
-                    <option value="youtube">YouTube</option>
-                    <option value="soundcloud">SoundCloud</option>
-                    <option value="bandcamp">Bandcamp</option>
-                    <option value="radio">Radio</option>
-                  </select>
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={dict.activity.searchPlaceholder}
-                    className="h-10 min-w-[160px] flex-1 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={searching || !searchQuery.trim()}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-md bg-indigo-500 px-3.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                    {searching ? "..." : dict.activity.find}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || !searchQuery.trim()}
-                    onClick={() => void handlePlayQuery()}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-md border border-indigo-400/60 bg-indigo-500/15 px-3.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {dict.activity.playNow}
-                  </button>
-                </form>
-                {/* Smart DJ Vibe Generator + Curated Radio Stations */}
-                <div className="space-y-2 pt-1">
-                  <form onSubmit={(e) => void handleSmartDj(e)} className="flex flex-wrap gap-2">
-                    <div className="relative min-w-[160px] flex-1">
-                      <Sparkles className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-indigo-400" />
-                      <input
-                        type="text"
-                        value={djPrompt}
-                        onChange={(e) => setDjPrompt(e.target.value)}
-                        placeholder={dict.activity.smartDjPlaceholder}
-                        className="h-9 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                      />
-                    </div>
-                    {canControl && (
-                      <label className="inline-flex h-9 items-center gap-1.5 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={djApplyFilter}
-                          onChange={(e) => setDjApplyFilter(e.target.checked)}
-                        />
-                        <span>+DSP</span>
-                      </label>
-                    )}
-                    <button
-                      type="submit"
-                      disabled={busy || !djPrompt.trim()}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-md border border-indigo-400/50 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {dict.activity.smartDjRun}
-                    </button>
-                    {radioStations.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setShowRadioPicker((v) => !v)}
-                        className={`inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium cursor-pointer ${
-                          showRadioPicker
-                            ? "border-emerald-400/60 bg-emerald-500/15 text-emerald-100"
-                            : "border-white/10 bg-[#0D111A] text-slate-300 hover:bg-white/5"
-                        }`}
-                      >
-                        <Radio className="h-3.5 w-3.5" />
-                        {dict.activity.radioStations}
-                      </button>
-                    )}
-                  </form>
-
-                  <div className="flex flex-wrap gap-1.5">
-                    {SMART_DJ_MOODS.map((mood) => (
-                      <button
-                        key={mood}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void runSmartDj(mood)}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-300 hover:border-indigo-400/50 hover:text-indigo-100 disabled:opacity-45 cursor-pointer"
-                      >
-                        <Sparkles className="h-3 w-3 text-indigo-400" />
-                        <span>{mood}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {showRadioPicker && radioStations.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 rounded-md border border-white/10 bg-[#0D111A] p-2.5">
-                      {radioStations.map((st) => (
-                        <button
-                          key={st.key}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handlePlayQuery(`radio:${st.key}`)}
-                          title={`${st.genre} · ${st.bitrate}kbps`}
-                          className="inline-flex h-7 items-center gap-1.5 rounded border border-white/10 bg-[#121722] px-2.5 text-[11px] text-slate-200 hover:border-emerald-400/50 hover:text-emerald-200 disabled:opacity-45 cursor-pointer"
-                        >
-                          <Radio className="h-3 w-3 text-emerald-400" />
-                          <span>{st.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {playlistInfo && (
-                <div className="flex items-center justify-between gap-2 rounded border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 text-xs">
-                  <div className="min-w-0">
-                    <div className="truncate font-medium text-indigo-100">
-                      {playlistInfo.title}
-                    </div>
-                    <div className="font-mono text-[11px] text-indigo-300/80">
-                      {playlistInfo.count} tracks
-                      {playlistInfo.truncated ? " (shortened)" : ""}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handlePlayQuery(playlistInfo.url)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/20 px-2.5 text-[11px] font-medium text-indigo-100 cursor-pointer"
-                  >
-                    <Play className="h-3 w-3" />
-                    {dict.activity.queueAll}
-                  </button>
-                </div>
-              )}
-
-              {searchResults.length > 0 && (
-                <ul className="space-y-1.5 max-h-60 overflow-y-auto">
-                  {searchResults.map((track, idx) => {
-                    const playableQuery = track.playQuery || track.webpageUrl;
-                    return (
-                      <li
-                        key={`${track.trackId}-${idx}`}
-                        className="flex items-center justify-between gap-2 rounded border border-white/10 bg-[#0D111A] px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate font-medium text-slate-200">{track.title}</div>
-                          <div className="font-mono text-[11px] text-slate-500">
-                            {track.artist} · {formatDuration(track.duration)}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handlePlayQuery(playableQuery, true)}
-                            className="inline-flex h-8 items-center gap-1 rounded border border-white/10 bg-white/5 px-2 text-[11px] font-medium text-slate-200 hover:bg-white/10 disabled:opacity-45 cursor-pointer"
-                          >
-                            {dict.activity.playNext}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handlePlayQuery(playableQuery, false)}
-                            className="inline-flex h-8 items-center gap-1 rounded border border-indigo-400/50 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                            {dict.activity.add}
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-
-              {/* Queue Header + Action Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-300">
-                  {dict.activity.upcomingTracks}
-                  {totalQueueSeconds > 0 && (
-                    <span className="ml-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
-                      · {formatDuration(totalQueueSeconds)}
-                    </span>
-                  )}
-                </span>
-                {canControl && ((playerState?.queueLength ?? 0) > 0 || Boolean(playerState?.canUndo)) && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {playerState?.canUndo && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        title={
-                          playerState.lastUndoLabel
-                            ? `Undo ${playerState.lastUndoLabel}`
-                            : "Undo last queue change"
-                        }
-                        aria-label={
-                          playerState.lastUndoLabel
-                            ? `Undo ${playerState.lastUndoLabel}`
-                            : "Undo last queue change"
-                        }
-                        onClick={() =>
-                          void postAction(`/guilds/${selectedGuildId}/queue/undo`)
-                        }
-                        className="inline-flex h-8 items-center gap-1 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-45 cursor-pointer"
-                      >
-                        <Undo2 className="h-3 w-3" />
-                        Undo
-                      </button>
-                    )}
-                    {(playerState?.queueLength ?? 0) > 1 && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void postAction(`/guilds/${selectedGuildId}/queue/shuffle`, {
-                              smart: true,
-                            })
-                          }
-                          className="inline-flex h-8 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2.5 text-[11px] text-slate-200 hover:bg-white/5 cursor-pointer"
-                        >
-                          <Sparkles className="h-3 w-3 text-indigo-300" />
-                          {dict.activity.smartShuffle}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void postAction(`/guilds/${selectedGuildId}/queue/shuffle`, {
-                              smart: false,
-                            })
-                          }
-                          className="inline-flex h-8 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300 hover:bg-white/5 cursor-pointer"
-                        >
-                          <Shuffle className="h-3 w-3" />
-                          {dict.activity.shuffleQueue}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void postAction(`/guilds/${selectedGuildId}/queue/reverse`)
-                          }
-                          className="inline-flex h-8 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300 hover:bg-white/5 cursor-pointer"
-                        >
-                          <ArrowUpDown className="h-3 w-3" />
-                          {dict.activity.reverseQueue}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void postAction(`/guilds/${selectedGuildId}/queue/dedupe`)
-                          }
-                          className="inline-flex h-8 items-center gap-1 rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300 hover:bg-white/5 cursor-pointer"
-                        >
-                          {dict.activity.dedupeQueue}
-                        </button>
-                      </>
-                    )}
-                    {(playerState?.queueLength ?? 0) > 0 && (confirmClear ? (
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            setConfirmClear(false);
-                            void postAction(`/guilds/${selectedGuildId}/queue/clear`);
-                          }}
-                          className="inline-flex h-8 items-center gap-1 rounded border border-rose-500/50 bg-rose-500/20 px-2.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/30 cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          {dict.activity.confirmClear}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmClear(false)}
-                          className="inline-flex h-8 items-center rounded border border-white/10 bg-[#0D111A] px-2 text-[11px] text-slate-300 hover:bg-white/5 cursor-pointer"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setConfirmClear(true)}
-                        className="inline-flex h-8 items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 text-[11px] text-rose-200 hover:bg-rose-500/20 cursor-pointer"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        {dict.activity.clearQueue}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {Boolean(playerState?.queue.length) && (
-                <div className="space-y-2">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
-                    <input
-                      type="text"
-                      value={queueFilter}
-                      onChange={(e) => setQueueFilter(e.target.value)}
-                      placeholder={dict.activity.filterQueuePlaceholder}
-                      aria-label={dict.activity.filterQueuePlaceholder}
-                      className="h-8 w-full rounded-md border border-white/10 bg-[#0D111A] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                    />
-                    {queueFilter && (
-                      <button
-                        type="button"
-                        onClick={() => setQueueFilter("")}
-                        aria-label="Clear queue filter"
-                        className="absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex flex-wrap gap-1" role="group" aria-label="Smart queue filters">
-                      {(
-                        [
-                          { id: "all", label: "All" },
-                          { id: "mine", label: "Mine" },
-                          { id: "autoplay", label: "Auto" },
-                          { id: "upvoted", label: "Upvoted" },
-                        ] as const
-                      ).map((chip) => (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          onClick={() => setQueueChip(chip.id)}
-                          className={`rounded border px-2 py-0.5 text-[10px] font-medium cursor-pointer ${
-                            queueChip === chip.id
-                              ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-100"
-                              : "border-white/10 bg-[#0D111A] text-slate-400 hover:text-slate-200"
-                          }`}
-                        >
-                          {chip.label}
-                        </button>
-                      ))}
-                    </div>
-                    {isQueueFiltered && (
-                      <span className="font-mono text-[10px] text-slate-400">
-                        {visibleQueue.length}/{playerState?.queue.length ?? 0}
-                      </span>
-                    )}
-                  </div>
-                  {activeSelectedPositions.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-indigo-400/35 bg-indigo-500/10 px-2.5 py-1.5 text-[11px]">
-                      <span className="font-medium text-indigo-100">
-                        {activeSelectedPositions.length} selected
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {canControl && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleBulkQueueAction("move_top")}
-                            className="rounded border border-indigo-400/40 bg-indigo-500/20 px-2 py-0.5 text-indigo-100 cursor-pointer"
-                          >
-                            Top
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleBulkQueueAction("remove")}
-                          className="rounded border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-rose-200 cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPositions([])}
-                          className="rounded border border-white/10 px-1.5 py-0.5 text-slate-300 cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {!playerState?.queue.length ? (
-                <p className="py-5 text-center text-xs text-slate-500">
-                  {dict.activity.queueEmpty}
-                </p>
-              ) : visibleQueue.length === 0 ? (
-                <p className="py-4 text-center text-xs text-slate-400">
-                  No queued tracks match the active filter.
-                </p>
-              ) : (
-                <ul className="space-y-1.5 max-h-64 overflow-y-auto">
-                  {visibleQueue.map((item) => {
-                    const isDragged = dragFromPos === item.position;
-                    const isTarget = dragOverPos === item.position && dragFromPos !== item.position;
-                    return (
-                    <li
-                      key={`${item.trackId}-${item.position}`}
-                      draggable={canControl && !isQueueFiltered}
-                      onDragStart={() => setDragFromPos(item.position)}
-                      onDragOver={(e) => {
-                        if (canControl && !isQueueFiltered) {
-                          e.preventDefault();
-                          setDragOverPos(item.position);
-                        }
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverPos === item.position) {
-                          setDragOverPos(null);
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const from = dragFromPos;
-                        setDragFromPos(null);
-                        setDragOverPos(null);
-                        if (!isQueueFiltered && from != null && from !== item.position) {
-                          void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
-                            fromPos: from,
-                            toPos: item.position,
-                          });
-                        }
-                      }}
-                      onDragEnd={() => {
-                        setDragFromPos(null);
-                        setDragOverPos(null);
-                      }}
-                      className={`flex items-center gap-2 rounded border px-3 py-2 text-xs transition-colors ${
-                        isTarget
-                          ? "border-indigo-400 bg-indigo-500/15"
-                          : isDragged
-                            ? "border-white/20 bg-white/5 opacity-60"
-                            : "border-white/5 bg-[#0D111A]"
-                      }`}
-                    >
-                      {(canControl || (Boolean(boot.userId) && item.requesterId === boot.userId)) && (
-                        <input
-                          type="checkbox"
-                          checked={selectedPositions.includes(item.position)}
-                          onChange={(e) =>
-                            setSelectedPositions((prev) =>
-                              e.target.checked
-                                ? [...prev, item.position]
-                                : prev.filter((p) => p !== item.position),
-                            )
-                          }
-                          aria-label={`Select queue track ${item.title}`}
-                          className="h-3.5 w-3.5 shrink-0 accent-indigo-500 cursor-pointer"
-                        />
-                      )}
-                      {canControl && !isQueueFiltered && (
-                        <GripVertical className="h-4 w-4 text-slate-500 shrink-0" />
-                      )}
-                      <span className="font-mono text-[11px] text-slate-500 w-5">
-                        #{item.position}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate font-medium text-slate-200">{item.title}</div>
-                        <div className="truncate font-mono text-[11px] text-slate-500">
-                          {item.artist} · {formatDuration(item.duration)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={
-                          item.userUpvoted
-                            ? `Remove upvote from ${item.title}`
-                            : `Upvote ${item.title}`
-                        }
-                        aria-pressed={Boolean(item.userUpvoted)}
-                        title="Upvote to push this track up the queue"
-                        onClick={() => void handleQueueVote(item.position)}
-                        className={`inline-flex h-7 items-center gap-1 rounded border px-1.5 font-mono text-[10px] tabular-nums disabled:opacity-45 cursor-pointer ${
-                          item.userUpvoted
-                            ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
-                            : "border-white/10 bg-white/5 text-slate-300 hover:border-emerald-400/40 hover:text-emerald-200"
-                        }`}
-                      >
-                        <ThumbsUp className="h-3 w-3" />
-                        {(item.upvotes ?? 0) > 0 ? item.upvotes : ""}
-                      </button>
-                      {canControl && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            aria-label={`Play ${item.title} now`}
-                            title="Play now (jump)"
-                            onClick={() =>
-                              void postAction(`/guilds/${selectedGuildId}/queue/jump`, {
-                                position: item.position,
-                              })
-                            }
-                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-indigo-400/30 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-45 cursor-pointer"
-                          >
-                            <Play className="h-3 w-3" />
-                          </button>
-                          {item.position > 1 && (
-                            <button
-                              type="button"
-                              aria-label="Move up"
-                              onClick={() =>
-                                void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
-                                  fromPos: item.position,
-                                  toPos: item.position - 1,
-                                })
-                              }
-                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-white/10 text-slate-400 cursor-pointer"
-                            >
-                              <ArrowUp className="h-3 w-3" />
-                            </button>
-                          )}
-                          {item.position < playerState.queue.length && (
-                            <button
-                              type="button"
-                              aria-label="Move down"
-                              onClick={() =>
-                                void postAction(`/guilds/${selectedGuildId}/queue/reorder`, {
-                                  fromPos: item.position,
-                                  toPos: item.position + 1,
-                                })
-                              }
-                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-white/10 text-slate-400 cursor-pointer"
-                            >
-                              <ArrowDown className="h-3 w-3" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-label="Remove"
-                            onClick={() =>
-                              void postAction(
-                                `/guilds/${selectedGuildId}/queue/${item.position}`,
-                                undefined,
-                                "DELETE",
-                              )
-                            }
-                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-white/10 text-slate-400 hover:text-rose-400 cursor-pointer"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                    );
-                  })}
-                </ul>
-              )}
-
-              {/* Collapsible Playlists & Favorites Library */}
-              <div className="rounded-md border border-white/10 bg-[#0D111A]">
-                <button
-                  type="button"
-                  onClick={() => setShowLibrary((v) => !v)}
-                  className="flex w-full items-center justify-between px-3 py-2.5 text-xs font-medium text-slate-200 cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Heart className="h-3.5 w-3.5 text-rose-400" />
-                    {dict.activity.libraryTitle}
-                  </span>
-                  {showLibrary ? (
-                    <ChevronUp className="h-4 w-4 text-slate-400" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4 text-slate-400" />
-                  )}
-                </button>
-                {showLibrary && (
-                  <div className="border-t border-white/10 p-3 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400">
-                        {favorites.length} saved favorites
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busy || favorites.length === 0}
-                        onClick={() => void postAction(`/guilds/${selectedGuildId}/favorites/play`)}
-                        className="inline-flex h-8 items-center gap-1.5 rounded border border-rose-400/40 bg-rose-500/15 px-3 text-[11px] font-medium text-rose-100 disabled:opacity-40 cursor-pointer"
-                      >
-                        <Play className="h-3 w-3" />
-                        Queue Favorites
-                      </button>
-                    </div>
-                    {playlists.length === 0 ? (
-                      <p className="text-[11px] text-slate-500">
-                        No accessible playlists in this server yet. Create one with{" "}
-                        <code className="font-mono text-indigo-300">/playlist create</code>.
-                      </p>
-                    ) : (
-                      <ul className="space-y-1.5 max-h-40 overflow-y-auto">
-                        {playlists.map((pl) => (
-                          <li
-                            key={pl.id}
-                            className="flex items-center justify-between gap-2 rounded border border-white/5 bg-[#121722] px-2.5 py-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate font-medium text-slate-200">{pl.name}</div>
-                              <div className="font-mono text-[10px] text-slate-500">
-                                {pl.itemCount} tracks · {pl.visibility}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setEditingPlaylistName(pl.name)}
-                                aria-label={`Edit playlist ${pl.name}`}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded border border-white/10 text-slate-300 hover:bg-white/10 hover:text-indigo-200 cursor-pointer"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busy || pl.itemCount === 0}
-                                onClick={() =>
-                                  void postAction(
-                                    `/guilds/${selectedGuildId}/playlists/${encodeURIComponent(pl.name)}/play`,
-                                  )
-                                }
-                                className="inline-flex h-7 items-center gap-1 rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] text-indigo-200 disabled:opacity-40 cursor-pointer"
-                              >
-                                <Play className="h-3 w-3" />
-                                Play
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    <form
-                      onSubmit={(e) => void handleClonePlaylist(e)}
-                      className="flex items-center gap-2 border-t border-white/10 pt-2.5"
-                    >
-                      <input
-                        type="text"
-                        value={cloneShareCode}
-                        onChange={(e) => setCloneShareCode(e.target.value)}
-                        placeholder="Clone share code (e.g. A1B2C3)"
-                        aria-label="Playlist share code to clone"
-                        className="min-w-0 flex-1 rounded border border-white/10 bg-[#0D111A] px-2.5 py-1.5 font-mono text-[11px] uppercase text-slate-200 placeholder:normal-case placeholder:text-slate-500 focus:border-indigo-400 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={busy || !cloneShareCode.trim()}
-                        className="inline-flex h-7 items-center rounded border border-indigo-400/40 bg-indigo-500/15 px-2.5 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/25 disabled:opacity-40 cursor-pointer"
-                      >
-                        Clone
-                      </button>
-                    </form>
-                  </div>
-                )}
-              </div>
-            </div>
+            <ActivityQueueTab
+              activeGuild={activeGuild}
+              playerState={playerState}
+              dict={dict}
+              selectedVoiceChannelId={selectedVoiceChannelId}
+              setSelectedVoiceChannelId={setSelectedVoiceChannelId}
+              searchSource={searchSource}
+              setSearchSource={setSearchSource}
+              searchQuery={searchQuery}
+              setSearchQuery={setSearchQuery}
+              searching={searching}
+              handleSearch={handleSearch}
+              busy={busy}
+              handlePlayQuery={handlePlayQuery}
+              djPrompt={djPrompt}
+              setDjPrompt={setDjPrompt}
+              canControl={canControl}
+              djApplyFilter={djApplyFilter}
+              setDjApplyFilter={setDjApplyFilter}
+              handleSmartDj={handleSmartDj}
+              radioStations={radioStations}
+              showRadioPicker={showRadioPicker}
+              setShowRadioPicker={setShowRadioPicker}
+              runSmartDj={runSmartDj}
+              playlistInfo={playlistInfo}
+              searchResults={searchResults}
+              totalQueueSeconds={totalQueueSeconds}
+              selectedGuildId={selectedGuildId}
+              postAction={postAction}
+              confirmClear={confirmClear}
+              setConfirmClear={setConfirmClear}
+              queueFilter={queueFilter}
+              setQueueFilter={setQueueFilter}
+              queueChip={queueChip}
+              setQueueChip={setQueueChip}
+              isQueueFiltered={isQueueFiltered}
+              visibleQueue={visibleQueue}
+              activeSelectedPositions={activeSelectedPositions}
+              handleBulkQueueAction={handleBulkQueueAction}
+              dragFromPos={dragFromPos}
+              dragOverPos={dragOverPos}
+              setDragFromPos={setDragFromPos}
+              setDragOverPos={setDragOverPos}
+              selectedPositions={selectedPositions}
+              setSelectedPositions={setSelectedPositions}
+              boot={boot}
+              handleQueueVote={handleQueueVote}
+              lastSearchQuery={lastSearchQuery}
+              showLibrary={showLibrary}
+              setShowLibrary={setShowLibrary}
+              favorites={favorites}
+              playlists={playlists}
+              setEditingPlaylistName={setEditingPlaylistName}
+              handleClonePlaylist={handleClonePlaylist}
+              cloneShareCode={cloneShareCode}
+              setCloneShareCode={setCloneShareCode}
+            />
           )}
 
           {activeTab === "lyrics" && (
-            <div className="space-y-2">
-              {current && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {Boolean(lyrics?.syncedLines?.length) ? (
-                    <div className="inline-flex items-center gap-1 rounded border border-white/10 bg-[#0D111A] p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => adjustLyricOffset(-0.5)}
-                        className="rounded px-2 py-1 font-mono text-slate-300 hover:bg-white/10 cursor-pointer"
-                      >
-                        −0.5s
-                      </button>
-                      <button
-                        type="button"
-                        onClick={resetLyricOffset}
-                        title="Reset lyrics timing offset"
-                        className="rounded px-1.5 py-1 font-mono text-indigo-200 tabular-nums hover:bg-white/10 cursor-pointer"
-                      >
-                        {lyricOffset > 0 ? `+${lyricOffset.toFixed(1)}s` : `${lyricOffset.toFixed(1)}s`}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => adjustLyricOffset(0.5)}
-                        className="rounded px-2 py-1 font-mono text-slate-300 hover:bg-white/10 cursor-pointer"
-                      >
-                        +0.5s
-                      </button>
-                    </div>
-                  ) : (
-                    <span />
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setKaraokeOpen(true)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-indigo-400/35 bg-indigo-500/15 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/25 cursor-pointer"
-                  >
-                    <Maximize2 className="h-3.5 w-3.5" />
-                    Full-Screen Stage
-                  </button>
-                </div>
-              )}
-              <div className="max-h-80 overflow-y-auto space-y-1 rounded border border-white/5 bg-[#0D111A] p-3">
-              {!lyrics ? (
-                <p className="py-8 text-center text-xs text-slate-500">
-                  {current ? dict.activity.noLyrics : dict.activity.startForLyrics}
-                </p>
-              ) : lyrics.syncedLines.length > 0 ? (
-                lyrics.syncedLines.map((line, idx) => {
-                  const isCurrent = idx === activeLyricIndex;
-                  return (
-                    <button
-                      key={`${line.time}-${idx}`}
-                      ref={isCurrent ? activeLyricRef : null}
-                      type="button"
-                      disabled={!canControl}
-                      onClick={() =>
-                        canControl &&
-                        void postAction(`/guilds/${selectedGuildId}/player/seek`, {
-                          seconds: Math.floor(line.time),
-                        })
-                      }
-                      className={`w-full text-left rounded px-2.5 py-1.5 text-xs flex gap-2.5 ${
-                        isCurrent
-                          ? "bg-indigo-500/20 text-indigo-100 font-semibold"
-                          : "text-slate-300"
-                      }`}
-                    >
-                      <span className="font-mono text-[10px] text-slate-500 tabular-nums shrink-0">
-                        {formatDuration(line.time)}
-                      </span>
-                      <span>{line.text || "♪"}</span>
-                    </button>
-                  );
-                })
-              ) : (
-                <pre className="whitespace-pre-wrap text-xs text-slate-300">
-                  {lyrics.plainLyrics}
-                </pre>
-              )}
-              </div>
-            </div>
+            <ActivityLyricsTab
+              current={current}
+              lyrics={lyrics}
+              lyricOffset={lyricOffset}
+              adjustLyricOffset={adjustLyricOffset}
+              resetLyricOffset={resetLyricOffset}
+              setKaraokeOpen={setKaraokeOpen}
+              activeLyricRef={activeLyricRef}
+              activeLyricIndex={activeLyricIndex}
+              canControl={canControl}
+              selectedGuildId={selectedGuildId}
+              postAction={postAction}
+              dict={dict}
+              loading={lyricsLoading}
+              error={lyricsError}
+              onRetry={retryLyrics}
+            />
           )}
 
           {activeTab === "trivia" && (
-            <div className="space-y-4">
-              {!quiz.active ? (
-                <div className="rounded-md border border-white/10 bg-[#0D111A] p-5 space-y-4">
-                  <div className="text-center space-y-2">
-                    <Trophy className="h-7 w-7 text-amber-400 mx-auto" />
-                    <div className="text-sm font-semibold text-slate-100">
-                      {dict.activity.triviaStage}
-                    </div>
-                    {quiz.lastWinner && (
-                      <p className="text-xs text-emerald-300">
-                        Last winner: <span className="font-semibold">{quiz.lastWinner}</span>
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-                        <span>{dict.activity.roundsLabel}:</span>
-                        <select
-                          aria-label={dict.activity.roundsLabel}
-                          value={quizRounds}
-                          onChange={(e) => setQuizRounds(Number(e.target.value))}
-                          className="h-9 rounded border border-white/10 bg-[#121722] px-2.5 text-xs text-slate-200 cursor-pointer"
-                        >
-                          <option value={3}>3</option>
-                          <option value={5}>5</option>
-                          <option value={10}>10</option>
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleStartQuiz()}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-md bg-indigo-500 px-4 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        {dict.activity.startTrivia}
-                      </button>
-                    </div>
-                  </div>
-
-                  {normalizeQuizScores(quiz.scores).length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                        Last Match Standings
-                      </div>
-                      <ul className="space-y-1 text-xs">
-                        {normalizeQuizScores(quiz.scores)
-                          .slice(0, 5)
-                          .map((entry, idx) => (
-                            <li
-                              key={`${entry.name}-${idx}`}
-                              className="flex items-center justify-between rounded border border-white/5 bg-[#121722] px-3 py-1.5"
-                            >
-                              <span className="text-slate-200">
-                                #{idx + 1} {entry.name}
-                              </span>
-                              <span className="font-mono text-indigo-300">{entry.score} pts</span>
-                            </li>
-                          ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {quizLeaderboard.length > 0 && (
-                    <div className="space-y-1.5 pt-2 border-t border-white/10">
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                        Server All-Time Leaderboard
-                      </div>
-                      <ul className="space-y-1 text-xs">
-                        {quizLeaderboard.slice(0, 5).map((row) => (
-                          <li
-                            key={row.userId}
-                            className="flex items-center justify-between rounded border border-white/5 bg-[#121722] px-3 py-1.5"
-                          >
-                            <span className="text-slate-200">
-                              #{row.rank} {row.name}
-                            </span>
-                            <span className="font-mono text-[11px] text-amber-300 tabular-nums">
-                              {row.points} pts · {row.wins}W
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-3 rounded-md border border-white/10 bg-[#0D111A] p-4">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-indigo-300">
-                      Round {quiz.round}/{quiz.totalRounds}
-                    </span>
-                    <div className="flex items-center gap-3">
-                      {quiz.lastWinner && (
-                        <span className="text-emerald-300">Leader: {quiz.lastWinner}</span>
-                      )}
-                      {quizSecondsLeft !== null && (
-                        <span className="inline-flex items-center gap-1 rounded border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] text-amber-200 tabular-nums">
-                          <Timer className="h-3 w-3" />
-                          {quizSecondsLeft}s
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {quiz.phase === "reveal" && quiz.lastReveal ? (
-                    <div className="rounded border border-emerald-400/30 bg-emerald-500/10 p-3 text-xs space-y-1">
-                      <div className="font-semibold text-emerald-200">
-                        Answer: {quiz.lastReveal.correctAnswer}
-                      </div>
-                      <div className="text-slate-300">
-                        {quiz.lastReveal.fastestUser
-                          ? `Fastest correct: ${quiz.lastReveal.fastestUser} (+100 pts)`
-                          : "No one answered correctly this round."}
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="text-sm font-medium text-slate-100">
-                        {quiz.question || quiz.prompt}
-                      </div>
-                      {quiz.hint && <div className="text-xs text-slate-400">Hint: {quiz.hint}</div>}
-                      {quiz.options && quiz.options.length > 0 && (
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {quiz.options.map((opt, idx) => {
-                            const isPicked = selectedOptionIdx === idx;
-                            return (
-                              <button
-                                key={`${idx}-${opt}`}
-                                type="button"
-                                disabled={busy || hasAnsweredCurrentRound}
-                                onClick={() => void handleAnswerQuiz(idx)}
-                                className={`flex items-center gap-2 rounded border px-3 py-2.5 text-left text-xs transition cursor-pointer disabled:cursor-not-allowed ${
-                                  isPicked
-                                    ? "border-indigo-400 bg-indigo-500/25 text-indigo-100"
-                                    : "border-white/10 bg-[#121722] text-slate-200 hover:border-indigo-400/50 hover:bg-white/5 disabled:opacity-65"
-                                }`}
-                              >
-                                <span className="font-mono font-semibold text-indigo-400">
-                                  {["A", "B", "C", "D"][idx] ?? idx + 1}.
-                                </span>
-                                <span className="truncate">{opt}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {quizFeedback && (
-                        <div className="rounded border border-indigo-400/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-100">
-                          {quizFeedback}
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {normalizeQuizScores(quiz.scores).length > 0 && (
-                    <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300">
-                      {normalizeQuizScores(quiz.scores)
-                        .slice(0, 6)
-                        .map((entry) => (
-                          <span
-                            key={entry.name}
-                            className="rounded border border-white/10 bg-[#121722] px-2 py-1"
-                          >
-                            {entry.name}:{" "}
-                            <span className="font-mono text-indigo-300">{entry.score}</span>
-                          </span>
-                        ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            <ActivityTriviaTab
+              dict={dict}
+              quiz={quiz}
+              quizRounds={quizRounds}
+              setQuizRounds={setQuizRounds}
+              busy={busy}
+              handleStartQuiz={handleStartQuiz}
+              quizLeaderboard={quizLeaderboard}
+              quizSecondsLeft={quizSecondsLeft}
+              selectedOptionIdx={selectedOptionIdx}
+              hasAnsweredCurrentRound={hasAnsweredCurrentRound}
+              handleAnswerQuiz={handleAnswerQuiz}
+              quizFeedback={quizFeedback}
+            />
           )}
 
           {activeTab === "room" && (
-            <div className="space-y-4">
-              <div>
-                <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                  {dict.activity.voiceListeners} ({playerState?.voiceChannel?.members.length ?? 0})
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {(playerState?.voiceChannel?.members ?? []).map((m) => (
-                    <div
-                      key={m.id}
-                      className="inline-flex items-center gap-2 rounded border border-white/10 bg-[#0D111A] px-2.5 py-1.5 text-xs text-slate-200"
-                    >
-                      {m.avatarUrl && !brokenAvatars.has(m.id) ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={m.avatarUrl}
-                          alt={m.name}
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setBrokenAvatars((prev) => new Set(prev).add(m.id))
-                          }
-                          className="h-5 w-5 rounded object-cover"
-                        />
-                      ) : (
-                        <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-indigo-500/25 text-[10px] font-semibold text-indigo-200">
-                          {m.name.slice(0, 1).toUpperCase()}
-                        </span>
-                      )}
-                      <span>{m.name}</span>
-                      {m.deaf && <span className="font-mono text-[10px] text-amber-400">DEAF</span>}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {canControl && (
-                <div className="space-y-4">
-                  <div>
-                    <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-slate-400">
-                      {dict.activity.quickFilters}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {BUILTIN_PRESETS.map((p) => (
-                        <button
-                          key={p.key}
-                          type="button"
-                          disabled={busy}
-                          onClick={() =>
-                            void postAction(`/guilds/${selectedGuildId}/player/filter`, {
-                              preset: p.key,
-                            })
-                          }
-                          className={`h-8 rounded border px-2.5 text-xs cursor-pointer ${
-                            playerState?.filterProfile.key === p.key
-                              ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
-                              : "border-white/10 bg-[#0D111A] text-slate-300"
-                          }`}
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Fine-tune Custom DSP Sliders & Toggles */}
-                  <div className="rounded-md border border-white/10 bg-[#0D111A] p-3.5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
-                        <SlidersHorizontal className="h-3.5 w-3.5 text-indigo-400" />
-                        Custom DSP Tuning
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void postAction(`/guilds/${selectedGuildId}/player/filter`, {
-                            key: "custom",
-                            label: "Activity Custom",
-                            ...dspDraft,
-                          })
-                        }
-                        className="inline-flex h-8 items-center rounded bg-indigo-500 px-3 text-[11px] font-semibold text-white hover:bg-indigo-400 disabled:opacity-45 cursor-pointer"
-                      >
-                        Apply DSP
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-                      <label className="space-y-1">
-                        <div className="flex justify-between text-[11px] text-slate-400">
-                          <span>Speed</span>
-                          <span className="font-mono text-slate-200">
-                            {dspDraft.speed.toFixed(2)}x
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.5}
-                          max={2.0}
-                          step={0.05}
-                          value={dspDraft.speed}
-                          onChange={(e) =>
-                            setDspDraft((d) => ({ ...d, speed: Number(e.target.value) }))
-                          }
-                          className="w-full cursor-pointer"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <div className="flex justify-between text-[11px] text-slate-400">
-                          <span>Pitch</span>
-                          <span className="font-mono text-slate-200">
-                            {dspDraft.pitch.toFixed(2)}x
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.5}
-                          max={2.0}
-                          step={0.05}
-                          value={dspDraft.pitch}
-                          onChange={(e) =>
-                            setDspDraft((d) => ({ ...d, pitch: Number(e.target.value) }))
-                          }
-                          className="w-full cursor-pointer"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <div className="flex justify-between text-[11px] text-slate-400">
-                          <span>Bass Boost</span>
-                          <span className="font-mono text-slate-200">
-                            {dspDraft.bass > 0 ? `+${dspDraft.bass}` : dspDraft.bass} dB
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={-12}
-                          max={12}
-                          step={1}
-                          value={dspDraft.bass}
-                          onChange={(e) =>
-                            setDspDraft((d) => ({ ...d, bass: Number(e.target.value) }))
-                          }
-                          className="w-full cursor-pointer"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <div className="flex justify-between text-[11px] text-slate-400">
-                          <span>Treble</span>
-                          <span className="font-mono text-slate-200">
-                            {dspDraft.treble > 0 ? `+${dspDraft.treble}` : dspDraft.treble} dB
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={-12}
-                          max={12}
-                          step={1}
-                          value={dspDraft.treble}
-                          onChange={(e) =>
-                            setDspDraft((d) => ({ ...d, treble: Number(e.target.value) }))
-                          }
-                          className="w-full cursor-pointer"
-                        />
-                      </label>
-                      <label className="space-y-1 sm:col-span-2">
-                        <div className="flex justify-between text-[11px] text-slate-400">
-                          <span>Stereo Width</span>
-                          <span className="font-mono text-slate-200">
-                            {dspDraft.stereoWidth.toFixed(2)}x
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.0}
-                          max={2.0}
-                          step={0.1}
-                          value={dspDraft.stereoWidth}
-                          onChange={(e) =>
-                            setDspDraft((d) => ({ ...d, stereoWidth: Number(e.target.value) }))
-                          }
-                          className="w-full cursor-pointer"
-                        />
-                      </label>
-                    </div>
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {(
-                        [
-                          ["loudnorm", "Loudnorm"],
-                          ["vocalBoost", "Vocal Boost"],
-                          ["compressor", "Compressor"],
-                          ["echo", "Echo"],
-                        ] as const
-                      ).map(([field, label]) => (
-                        <button
-                          key={field}
-                          type="button"
-                          onClick={() =>
-                            setDspDraft((d) => ({ ...d, [field]: !d[field] }))
-                          }
-                          className={`h-7 rounded border px-2.5 text-[11px] cursor-pointer ${
-                            dspDraft[field]
-                              ? "border-indigo-400 bg-indigo-500/20 text-indigo-100"
-                              : "border-white/10 bg-[#121722] text-slate-400"
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
+            <ActivityRoomTab
+              dict={dict}
+              playerState={playerState}
+              brokenAvatars={brokenAvatars}
+              setBrokenAvatars={setBrokenAvatars}
+              canControl={canControl}
+              busy={busy}
+              selectedGuildId={selectedGuildId}
+              postAction={postAction}
+              dspDraft={dspDraft}
+              setDspDraft={setDspDraft}
+            />
           )}
         </div>
       </div>
@@ -3676,6 +2559,7 @@ export function ActivityApp() {
         artist={lyrics?.artist || current?.artist}
         artworkUrl={current?.thumbnailUrl ?? null}
         lyrics={lyrics}
+        loading={lyricsLoading}
         activeLyricIndex={activeLyricIndex}
         currentTime={displayPosition}
         duration={current?.duration ?? null}

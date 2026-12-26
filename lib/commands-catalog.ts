@@ -178,6 +178,18 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Upload and trigger short server soundboard clips (<= 1 MiB, <= 10s, disabled until admin enables).",
   },
   {
+    command: "/lastfm link|unlink|status",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Link your Last.fm account with encrypted session-key storage for Now Playing updates and scrobbling.",
+  },
+  {
+    command: "/spotify link|unlink|status|playlists|play",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Optionally link your own Spotify account (subject to Spotify developer-app limits) to browse and queue your playlists as metadata-matched open tracks.",
+  },
+  {
     command: "/dj <prompt> [apply_filter]",
     category: "Discovery & Radio",
     permission: "Everyone",
@@ -256,10 +268,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
   },
   {
-    command: "/setup idlefallback / controls / tts",
+    command: "/setup idlefallback / controls / tts / botprofile",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Configure idle fallback (radio or shared playlist), custom Now-Playing button selection/order, and optional TTS toggle.",
+    description: "Configure idle fallback, custom Now-Playing buttons, optional TTS, and per-server bot nickname/avatar/banner/bio.",
   },
   {
     command: "/notforme [skip] [undo]",

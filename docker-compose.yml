@@ -35,13 +35,15 @@ services:
     image: ghcr.io/lavalink-devs/lavalink:4.3.0
     container_name: szeckbot-lavalink
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "/opt/szeckbot/lavalink-entrypoint.sh"]
     environment:
       SERVER_PORT: 2333
-      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:?Set LAVALINK_SERVER_PASSWORD in .env}
+      LAVALINK_SERVER_PASSWORD: ${LAVALINK_SERVER_PASSWORD:-}
       YT_CIPHER_PASSWORD: ${YT_CIPHER_PASSWORD:-}
       _JAVA_OPTIONS: "-Xmx768M"
     volumes:
       - ./lavalink/application.docker.yml:/opt/Lavalink/application.yml:ro
+      - ./lavalink/entrypoint.sh:/opt/szeckbot/lavalink-entrypoint.sh:ro
       - lavalink_plugins:/opt/Lavalink/plugins
     depends_on:
       - yt-cipher

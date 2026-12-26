@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 from typing import TYPE_CHECKING
 
@@ -9,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.i18n import LOCALE_NAMES, SUPPORTED_LOCALES, translate
+from szeckbot.i18n import LOCALE_NAMES, SUPPORTED_LOCALES, resolve_user_locale, translate
 from szeckbot.providers.registry import DEFAULT_PROVIDERS
 from szeckbot.security.moderation import (
     log_audit_event,
@@ -20,6 +21,37 @@ from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
+
+MAX_BOT_PROFILE_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_BOT_PROFILE_IMAGE_DIMENSION = 4096
+ALLOWED_BOT_PROFILE_IMAGE_FORMATS = frozenset({"PNG", "JPEG", "WEBP", "GIF"})
+
+
+def validate_bot_profile_image(raw: bytes) -> str:
+    """Validate per-server avatar/banner bytes; return the detected image format."""
+    if not raw or len(raw) > MAX_BOT_PROFILE_IMAGE_BYTES:
+        raise ValueError("Image must be between 1 byte and 5 MiB.")
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            fmt = str(img.format or "").upper()
+            width, height = img.size
+            img.verify()
+    except Exception as exc:
+        raise ValueError("Could not read image file; upload a PNG, JPEG, WEBP, or GIF.") from exc
+    if fmt not in ALLOWED_BOT_PROFILE_IMAGE_FORMATS:
+        raise ValueError("Unsupported image format. Use PNG, JPEG, WEBP, or GIF.")
+    if (
+        width < 1
+        or height < 1
+        or width > MAX_BOT_PROFILE_IMAGE_DIMENSION
+        or height > MAX_BOT_PROFILE_IMAGE_DIMENSION
+    ):
+        raise ValueError(
+            f"Image dimensions must be between 1x1 and {MAX_BOT_PROFILE_IMAGE_DIMENSION}x{MAX_BOT_PROFILE_IMAGE_DIMENSION}."
+        )
+    return fmt
 
 
 @app_commands.default_permissions(manage_guild=True)
@@ -57,6 +89,8 @@ class SettingsCog(
         s = await self.bot.settings_repo.get_settings(interaction.guild.id)
         dj = f"<@&{s.dj_role_id}>" if s.dj_role_id else "Not set (Manage Server only)"
         req = f"<#{s.request_channel_id}>" if s.request_channel_id else "Disabled"
+        if s.request_channel_id and not getattr(self.bot.intents, "message_content", False):
+            req += " (⚠ Message Content Intent is disabled)"
         audit = f"<#{s.audit_channel_id}>" if s.audit_channel_id else "Disabled"
         max_dur = f"{s.max_track_duration // 60} min" if s.max_track_duration else "Unlimited"
         allowed_chans = parse_allowed_channel_ids(s.allowed_text_channel_ids)
@@ -140,6 +174,21 @@ class SettingsCog(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        if channel is not None and not getattr(self.bot.intents, "message_content", False):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Message Content Intent Required",
+                    "Dedicated request channels read ordinary chat messages, so Discord's "
+                    "**Message Content Intent** must be enabled.\n"
+                    "1. Open the Discord Developer Portal → your application → **Bot** → "
+                    "**Privileged Gateway Intents**.\n"
+                    "2. Enable **Message Content Intent** and save.\n"
+                    "3. Set `SZECKBOT_MESSAGE_CONTENT_INTENT=true` in `.env` and restart Szeckbot.\n"
+                    "Then run `/settings request-channel` again.",
+                ),
+                ephemeral=True,
+            )
             return
         await interaction.response.defer()
         await self.bot.settings_repo.update_settings(
@@ -761,6 +810,8 @@ class SetupCog(
             idle_fallback_type=chosen_mode,
             idle_fallback_value=clean_val if chosen_mode != "none" else "",
         )
+        current_settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, current_settings.locale)
         await log_audit_event(
             self.bot,
             interaction.guild.id,
@@ -770,13 +821,21 @@ class SetupCog(
         )
         if chosen_mode == "none":
             await interaction.response.send_message(
-                embed=success_embed("Idle Fallback Disabled", "Playback will stop when idle.")
+                embed=success_embed(
+                    "Idle Fallback Disabled",
+                    translate("idle_fallback_disabled", locale=loc),
+                )
             )
             return
         await interaction.response.send_message(
             embed=success_embed(
                 "Idle Fallback Updated",
-                f"When the queue and autoplay run out, Szeckbot will play **{chosen_mode}: {clean_val}**.",
+                translate(
+                    "idle_fallback_updated",
+                    locale=loc,
+                    mode=chosen_mode,
+                    value=clean_val,
+                ),
             )
         )
 
@@ -854,6 +913,142 @@ class SetupCog(
                 "Settings Updated",
                 f"Server `/tts` command is now **{'enabled' if enabled else 'disabled'}**.",
             )
+        )
+
+    @app_commands.command(
+        name="botprofile",
+        description="Set this server's bot nickname, avatar, banner, and bio (per-server profile)",
+    )
+    @app_commands.describe(
+        nickname="Bot nickname in this server (1-32 characters; blank clears it)",
+        bio="Bot bio in this server (up to 190 characters)",
+        avatar="Image attachment for the bot's avatar in this server (PNG/JPEG/WEBP/GIF)",
+        banner="Image attachment for the bot's banner in this server (PNG/JPEG/WEBP/GIF)",
+        reset="Clear this server's bot nickname, avatar, banner, and bio",
+    )
+    async def botprofile_cmd(
+        self,
+        interaction: discord.Interaction,
+        nickname: str | None = None,
+        bio: str | None = None,
+        avatar: discord.Attachment | None = None,
+        banner: discord.Attachment | None = None,
+        reset: bool = False,
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        me = getattr(interaction.guild, "me", None)
+        if me is None or not hasattr(me, "edit"):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Bot Member Unavailable",
+                    "Could not resolve this server's bot member for profile editing.",
+                ),
+                ephemeral=True,
+            )
+            return
+        kwargs: dict[str, object] = {}
+        if reset:
+            kwargs = {"nick": None, "avatar": None, "banner": None, "bio": None}
+        else:
+            if nickname is None and bio is None and avatar is None and banner is None:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Nothing to Update",
+                        "Provide a nickname, bio, avatar, banner, or `reset:True`.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+            if nickname is not None:
+                clean_nick = nickname.strip()
+                if len(clean_nick) > 32:
+                    await interaction.response.send_message(
+                        embed=error_embed(
+                            "Nickname Too Long", "Server nicknames are limited to 32 characters."
+                        ),
+                        ephemeral=True,
+                    )
+                    return
+                kwargs["nick"] = clean_nick or None
+            if bio is not None:
+                clean_bio = bio.strip()
+                if len(clean_bio) > 190:
+                    await interaction.response.send_message(
+                        embed=error_embed(
+                            "Bio Too Long", "Per-server bot bios are limited to 190 characters."
+                        ),
+                        ephemeral=True,
+                    )
+                    return
+                kwargs["bio"] = clean_bio
+            for label, attachment, key in (
+                ("Avatar", avatar, "avatar"),
+                ("Banner", banner, "banner"),
+            ):
+                if attachment is None:
+                    continue
+                if attachment.size > MAX_BOT_PROFILE_IMAGE_BYTES:
+                    await interaction.response.send_message(
+                        embed=error_embed(
+                            f"{label} Too Large", "Profile images must be 5 MiB or smaller."
+                        ),
+                        ephemeral=True,
+                    )
+                    return
+                try:
+                    raw = await attachment.read()
+                    validate_bot_profile_image(raw)
+                except ValueError as exc:
+                    await interaction.response.send_message(
+                        embed=error_embed(f"Invalid {label}", str(exc)), ephemeral=True
+                    )
+                    return
+                kwargs[key] = raw
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await me.edit(**kwargs)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Missing Permission",
+                    "Discord rejected the profile update. Szeckbot needs the **Change Nickname** "
+                    "permission (or Manage Nicknames) to set its server nickname; avatar, banner, "
+                    "and bio require Discord's per-server bot profile API to be available.",
+                ),
+                ephemeral=True,
+            )
+            return
+        except discord.HTTPException as exc:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Profile Update Failed",
+                    f"Discord returned HTTP {getattr(exc, 'status', '?')} "
+                    f"(code `{getattr(exc, 'code', 'unknown')}`). Try a smaller image or keep "
+                    "the nickname within Discord's rules.",
+                ),
+                ephemeral=True,
+            )
+            return
+        except ValueError as exc:
+            await interaction.followup.send(
+                embed=error_embed("Profile Update Failed", str(exc)), ephemeral=True
+            )
+            return
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Bot Profile Updated",
+            f"Updated per-server bot profile fields: {', '.join(sorted(kwargs.keys()))}.",
+            actor_id=interaction.user.id,
+        )
+        if reset:
+            summary = "Cleared the per-server bot nickname, avatar, banner, and bio."
+        else:
+            changed = ", ".join(f"`{k}`" for k in sorted(kwargs.keys()))
+            summary = f"Updated this server's bot profile: {changed}."
+        await interaction.followup.send(
+            embed=success_embed("Bot Profile Updated", summary), ephemeral=True
         )
 
 

@@ -13,7 +13,7 @@ from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
 from szeckbot.db.repositories import TrackInput
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
@@ -817,6 +817,8 @@ class FavoritesCog(
     async def add_cmd(self, interaction: discord.Interaction, query: str | None = None) -> None:
         if interaction.guild is None:
             return
+        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if query is None:
             player = self.bot.players.for_interaction(interaction)
             if player.current is None:
@@ -840,25 +842,20 @@ class FavoritesCog(
                 ),
             )
             msg = (
-                f"Added **{meta.title}** to your favorites."
+                translate("favorite_added", locale=loc, title=escape_discord_md(meta.title))
                 if saved
-                else f"**{meta.title}** is already in your favorites."
+                else f"**{escape_discord_md(meta.title)}** is already in your favorites."
             )
             await interaction.response.send_message(
                 embed=success_embed("Favorites", msg), ephemeral=True
             )
             return
 
-        settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
-            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
                     "Channel Restricted",
-                    translate(
-                        "channel_not_allowed",
-                        locale=resolve_locale(prefs.locale, settings.locale),
-                    ),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -893,9 +890,9 @@ class FavoritesCog(
                 ),
             )
             msg = (
-                f"Added **{meta.title}** to your favorites."
+                translate("favorite_added", locale=loc, title=escape_discord_md(meta.title))
                 if saved
-                else f"**{meta.title}** is already in your favorites."
+                else f"**{escape_discord_md(meta.title)}** is already in your favorites."
             )
             await interaction.followup.send(embed=success_embed("Favorites", msg), ephemeral=True)
         except (ProviderError, ValueError) as exc:
@@ -907,6 +904,16 @@ class FavoritesCog(
     async def remove_cmd(
         self, interaction: discord.Interaction, index: app_commands.Range[int, 1, 500]
     ) -> None:
+        settings = (
+            await self.bot.settings_repo.get_settings(interaction.guild.id)
+            if interaction.guild is not None
+            else None
+        )
+        loc = await resolve_user_locale(
+            self.bot,
+            interaction.user.id,
+            getattr(settings, "locale", "en"),
+        )
         removed = await self.bot.favorites_repo.remove_favorite_by_index(interaction.user.id, index)
         if removed is None:
             await interaction.response.send_message(
@@ -915,7 +922,14 @@ class FavoritesCog(
             )
             return
         await interaction.response.send_message(
-            embed=info_embed("Removed Favorite", f"Removed **{removed.title}**."),
+            embed=info_embed(
+                "Removed Favorite",
+                translate(
+                    "favorite_removed",
+                    locale=loc,
+                    title=escape_discord_md(removed.title),
+                ),
+            ),
             ephemeral=True,
         )
 

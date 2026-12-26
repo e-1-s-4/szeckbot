@@ -21,10 +21,12 @@ from discord.ext import commands
 from szeckbot import __version__
 from szeckbot.audio.ffmpeg import active_ffmpeg_count, get_ffmpeg_cap
 from szeckbot.diagnostics import run_preflight
+from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.ui.views import HelpView
 from szeckbot.utils.formatting import format_duration
-from szeckbot.utils.permissions import ensure_same_voice, is_bot_owner_async
+from szeckbot.utils.permissions import ensure_same_voice, is_bot_owner_async, is_dj_or_admin
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
@@ -48,6 +50,69 @@ class StartOnboardingView(discord.ui.View):
         ):
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+        prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+        loc = resolve_locale(prefs.locale, settings.locale)
+        if not is_text_channel_allowed(interaction.channel_id, settings):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                ),
+                ephemeral=True,
+            )
+            return
+        is_dj = is_dj_or_admin(interaction.user, settings)
+        if settings.dj_only_queue and not is_dj:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "DJ-Only Queue",
+                    "This server currently restricts queueing to DJs and server managers.",
+                ),
+                ephemeral=True,
+            )
+            return
+        try:
+            check_blocked_content(f"{station_key} {label}", settings)
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Moderation Filter", str(exc)),
+                ephemeral=True,
+            )
+            return
+        registry = getattr(self.bot, "provider_registry", None)
+        if registry is not None and not registry.is_source_allowed(
+            "radio",
+            enabled_sources_csv=settings.enabled_sources,
+            disabled_sources_csv=settings.disabled_sources,
+        ):
+            await interaction.response.send_message(
+                embed=error_embed("Source Disabled", translate("source_blocked", locale=loc)),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.players.for_voice(interaction.guild.id, vc_channel.id)
+        if not is_dj and len(player.queue) >= settings.max_queue_size:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Queue Full",
+                    f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
+                ),
+                ephemeral=True,
+            )
+            return
+        if (
+            not is_dj
+            and settings.max_user_queue_items > 0
+            and player.queue.count_for_requester(interaction.user.id)
+            >= settings.max_user_queue_items
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Queue Limit Reached",
+                    f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
+                ),
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             from szeckbot.audio.queue import QueuedTrack
@@ -65,7 +130,6 @@ class StartOnboardingView(discord.ui.View):
                     ephemeral=True,
                 )
                 return
-            player = self.bot.players.for_interaction(interaction)
             queued = QueuedTrack(
                 metadata=resolved,
                 requester_id=interaction.user.id,
@@ -208,7 +272,7 @@ def build_onboarding_summary(
     checks.append(
         f"OK · DJ role: <@&{dj_role_id}>"
         if dj_role_id
-        else "INFO · DJ role: Anyone can control (set with `/settings djrole`)"
+        else "INFO · DJ role: Anyone can control (set with `/settings dj_role`)"
     )
     stay_24_7 = bool(getattr(settings, "stay_24_7", False))
     fb_type = str(getattr(settings, "idle_fallback_type", "") or "").strip()
@@ -251,7 +315,8 @@ class UtilityCog(commands.Cog):
             channel=interaction.channel,
             youtube_enabled=yt_enabled,
         )
-        embed = info_embed("Getting Started with Szeckbot", intro)
+        loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
+        embed = info_embed(translate("start_title", locale=loc), intro)
         embed.add_field(name="Server Setup Check", value="\n".join(checks), inline=False)
         embed.add_field(
             name="Useful Commands",
@@ -407,6 +472,8 @@ class UtilityCog(commands.Cog):
             await interaction.response.launch_activity()
             return
         except Exception:
+            if interaction.response.is_done():
+                return
             embed = info_embed(
                 "Szeckbot Companion & Activity",
                 (

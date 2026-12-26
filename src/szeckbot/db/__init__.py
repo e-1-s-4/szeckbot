@@ -8,18 +8,21 @@ from szeckbot.db.models import (
     GuildSessionRecord,
     GuildSettings,
     HistoryRecord,
+    LastFmAccount,
     PlaylistItemRecord,
     PlaylistRecord,
     QueueSnapshotRecord,
     QuizScoreRecord,
     RankedEntry,
     SoundboardClipRecord,
+    SpotifyAccount,
     UserPreferences,
 )
 from szeckbot.db.repositories import (
     FavoritesRepository,
     FilterPresetRepository,
     HistoryRepository,
+    LastFmRepository,
     PlaylistRepository,
     QueueSnapshotRepository,
     QuizRepository,
@@ -27,6 +30,7 @@ from szeckbot.db.repositories import (
     SettingsRepository,
     SkipSignalRepository,
     SoundboardRepository,
+    SpotifyRepository,
     UserPreferencesRepository,
 )
 
@@ -41,6 +45,8 @@ __all__ = [
     "GuildSettings",
     "HistoryRecord",
     "HistoryRepository",
+    "LastFmAccount",
+    "LastFmRepository",
     "PlaylistItemRecord",
     "PlaylistRecord",
     "PlaylistRepository",
@@ -54,6 +60,8 @@ __all__ = [
     "SkipSignalRepository",
     "SoundboardClipRecord",
     "SoundboardRepository",
+    "SpotifyAccount",
+    "SpotifyRepository",
     "UserPreferences",
     "UserPreferencesRepository",
 ]

@@ -693,6 +693,41 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         )
     )
 
+    lastfm_key = getattr(config, "lastfm_api_key", "")
+    lastfm_secret = getattr(config, "lastfm_api_secret", "")
+    if lastfm_key or lastfm_secret:
+        configured = bool(lastfm_key and lastfm_secret)
+        checks.append(
+            DiagnosticCheck(
+                name="lastfm",
+                status="ok" if configured else "warn",
+                detail=(
+                    "Last.fm API credentials configured (per-user linking via /lastfm link)"
+                    if configured
+                    else "Both SZECKBOT_LASTFM_API_KEY and SZECKBOT_LASTFM_API_SECRET are required"
+                ),
+                required=False,
+            )
+        )
+
+    spotify_id = getattr(config, "spotify_client_id", "")
+    spotify_secret = getattr(config, "spotify_client_secret", "")
+    if spotify_id or spotify_secret:
+        configured = bool(spotify_id and spotify_secret)
+        checks.append(
+            DiagnosticCheck(
+                name="spotify",
+                status="ok" if configured else "warn",
+                detail=(
+                    "Spotify OAuth configured (metadata-only own-playlist linking via /spotify link; "
+                    "Spotify developer-app limits apply)"
+                    if configured
+                    else "Both SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET are required"
+                ),
+                required=False,
+            )
+        )
+
     return PreflightReport(checks=checks)
 
 
@@ -721,7 +756,16 @@ def check_emoji_pack() -> tuple[str, str]:
     """Verify bundled Application Emoji manifest and PNG/GIF/SVG asset parity."""
     import json
 
-    assets_root = Path(__file__).resolve().parents[2] / "assets" / "emojis"
+    env_override = os.getenv("SZECKBOT_ASSETS_DIR", "").strip()
+    candidates = [
+        Path(env_override) / "emojis" if env_override else None,
+        Path(__file__).resolve().parents[2] / "assets" / "emojis",
+        Path.cwd() / "assets" / "emojis",
+    ]
+    assets_root = next(
+        (c for c in candidates if c is not None and (c / "manifest.json").is_file()),
+        candidates[1] if candidates[1] is not None else Path.cwd() / "assets" / "emojis",
+    )
     manifest_path = assets_root / "manifest.json"
     if not manifest_path.is_file():
         return "warn", "assets/emojis/manifest.json not found (Unicode fallback will be used)"
