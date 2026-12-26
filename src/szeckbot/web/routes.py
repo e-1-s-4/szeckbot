@@ -376,6 +376,18 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         ll = getattr(self.bot, "lavalink", None)
         ll_ready = bool(ll is not None and getattr(ll, "available", False))
         ll_nodes = len(getattr(ll, "specs", ()) or ()) if ll is not None else 0
+        started_at = getattr(self.bot, "started_at", None)
+        uptime_s = (
+            round(max(0.0, time.monotonic() - float(started_at)), 1)
+            if isinstance(started_at, (int, float))
+            else None
+        )
+        players_mgr = getattr(self.bot, "players", None)
+        active_players = 0
+        if players_mgr is not None and callable(getattr(players_mgr, "active_count", None)):
+            active_players = int(players_mgr.active_count())
+        elif players_mgr is not None and callable(getattr(players_mgr, "all_players", None)):
+            active_players = len(players_mgr.all_players())
         return web.json_response(
             {
                 "ok": True,
@@ -384,6 +396,8 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 "audioBackend": self.bot.config.audio_backend,
                 "lavalinkReady": ll_ready,
                 "lavalinkNodes": ll_nodes,
+                "activePlayers": active_players,
+                **({"uptimeSeconds": uptime_s} if uptime_s is not None else {}),
             }
         )
 
@@ -2285,9 +2299,8 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 skipped_count += 1
                 continue
             try:
-                check_blocked_content(f"{it.title} {it.artist}", settings)
+                check_blocked_content(f"{it.title} {it.artist} {it.url}".strip(), settings)
             except ValueError:
-                skipped_count += 1
                 continue
             if (
                 not is_dj
@@ -2295,17 +2308,14 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 and it.duration
                 and it.duration > settings.max_track_duration
             ):
-                skipped_count += 1
                 continue
             if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
-                skipped_count += 1
                 break
             if (
                 not is_dj
                 and settings.max_user_queue_items > 0
                 and existing_user_count + len(queued) >= settings.max_user_queue_items
             ):
-                skipped_count += 1
                 break
             queued.append(
                 QueuedTrack(
@@ -2753,9 +2763,8 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 skipped_count += 1
                 continue
             try:
-                check_blocked_content(f"{f.title} {f.artist}", settings)
+                check_blocked_content(f"{f.title} {f.artist} {f.url}".strip(), settings)
             except ValueError:
-                skipped_count += 1
                 continue
             if (
                 not is_dj
@@ -2763,17 +2772,14 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 and f.duration
                 and f.duration > settings.max_track_duration
             ):
-                skipped_count += 1
                 continue
             if not is_dj and len(player.queue) + len(queued) >= settings.max_queue_size:
-                skipped_count += 1
                 break
             if (
                 not is_dj
                 and settings.max_user_queue_items > 0
                 and existing_user_count + len(queued) >= settings.max_user_queue_items
             ):
-                skipped_count += 1
                 break
             queued.append(
                 QueuedTrack(

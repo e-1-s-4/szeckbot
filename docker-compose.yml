@@ -10,7 +10,7 @@ services:
     environment:
       SZECKBOT_DB_PATH: /data/szeckbot.db
       SZECKBOT_LOG_DIR: /data/logs
-      SZECKBOT_AUDIO_BACKEND: ${SZECKBOT_AUDIO_BACKEND:-auto}
+      SZECKBOT_AUDIO_BACKEND: ${SZECKBOT_AUDIO_BACKEND:-ffmpeg}
       SZECKBOT_LAVALINK_NODES: ${SZECKBOT_LAVALINK_NODES:-}
     volumes:
       - szeckbot_data:/data

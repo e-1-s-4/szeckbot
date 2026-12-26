@@ -6,8 +6,12 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import os
+import shutil
 import signal
+import sqlite3
 import sys
+from pathlib import Path
 
 import discord
 
@@ -15,6 +19,62 @@ from szeckbot.bot import Szeckbot
 from szeckbot.config import BotConfig
 from szeckbot.diagnostics import run_preflight
 from szeckbot.logging_setup import configure_logging
+
+
+def backup_sqlite_db(source: Path, destination: Path) -> Path:
+    """Create an atomic WAL-safe online backup of the SQLite database."""
+    if not source.exists():
+        raise FileNotFoundError(f"Database file not found: {source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = destination.with_name(f".{destination.name}.tmp-{os.getpid()}")
+    try:
+        with (
+            contextlib.closing(sqlite3.connect(str(source))) as src_conn,
+            contextlib.closing(sqlite3.connect(str(tmp_path))) as dst_conn,
+        ):
+            src_conn.backup(dst_conn)
+            check = dst_conn.execute("PRAGMA integrity_check;").fetchone()
+            if not check or str(check[0]).lower() != "ok":
+                raise RuntimeError(f"Backup integrity check failed: {check}")
+        os.replace(tmp_path, destination)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+    return destination
+
+
+def restore_sqlite_db(backup_file: Path, destination: Path) -> Path:
+    """Verify and atomically restore a SQLite backup, keeping a .pre-restore.bak copy."""
+    if not backup_file.exists():
+        raise FileNotFoundError(f"Backup file not found: {backup_file}")
+    with contextlib.closing(sqlite3.connect(f"file:{backup_file}?mode=ro", uri=True)) as check_conn:
+        row = check_conn.execute("PRAGMA integrity_check;").fetchone()
+        if not row or str(row[0]).lower() != "ok":
+            raise ValueError(f"Backup failed integrity_check: {row}")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        safety_copy = destination.with_name(f"{destination.name}.pre-restore.bak")
+        shutil.copy2(destination, safety_copy)
+
+    tmp_path = destination.with_name(f".{destination.name}.restore-{os.getpid()}")
+    try:
+        with (
+            contextlib.closing(sqlite3.connect(str(backup_file))) as src_conn,
+            contextlib.closing(sqlite3.connect(str(tmp_path))) as dst_conn,
+        ):
+            src_conn.backup(dst_conn)
+        os.replace(tmp_path, destination)
+        for suffix in ("-wal", "-shm"):
+            sidecar = destination.with_name(f"{destination.name}{suffix}")
+            with contextlib.suppress(OSError):
+                sidecar.unlink()
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
+    return destination
 
 
 async def _run_bot(config: BotConfig) -> None:
@@ -53,7 +113,20 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run startup preflight diagnostics (FFmpeg, libopus, davey, Deno, SQLite) and exit.",
     )
+    parser.add_argument(
+        "--backup",
+        metavar="PATH",
+        help="Create an atomic, verified online backup of the SQLite database to PATH and exit.",
+    )
+    parser.add_argument(
+        "--restore",
+        metavar="PATH",
+        help="Verify and atomically restore the SQLite database from backup PATH (keeps .pre-restore.bak) and exit.",
+    )
     args = parser.parse_args(argv)
+
+    if args.backup and args.restore:
+        parser.error("Use either --backup or --restore, not both.")
 
     config = BotConfig.from_env()
     configure_logging(
@@ -62,6 +135,26 @@ def main(argv: list[str] | None = None) -> int:
         secrets=[config.discord_token],
     )
     logger = logging.getLogger(__name__)
+
+    if args.backup:
+        try:
+            out = backup_sqlite_db(config.db_path, Path(args.backup))
+            print(f"[OK] Database backup written and verified: {out}")
+            return 0
+        except Exception as exc:
+            logger.error("Database backup failed: %s", exc)
+            print(f"[FAIL] Database backup failed: {exc}", file=sys.stderr)
+            return 1
+
+    if args.restore:
+        try:
+            out = restore_sqlite_db(Path(args.restore), config.db_path)
+            print(f"[OK] Database restored and verified: {out}")
+            return 0
+        except Exception as exc:
+            logger.error("Database restore failed: %s", exc)
+            print(f"[FAIL] Database restore failed: {exc}", file=sys.stderr)
+            return 1
 
     report = run_preflight(config, require_token=not args.check)
     print(report.format_summary())

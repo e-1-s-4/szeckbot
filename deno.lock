@@ -1,0 +1,39 @@
+{
+  "version": "5",
+  "specifiers": {
+    "jsr:@deno/installer-shell-setup@*": "0.3.4"
+  },
+  "jsr": {
+    "@deno/installer-shell-setup@0.3.4": {
+      "integrity": "48665d1a737d487cce6874bc97bba70a5aeffa7053aca3f60df93c6fab8963b4"
+    }
+  },
+  "workspace": {
+    "packageJson": {
+      "dependencies": [
+        "npm:@discord/embedded-app-sdk@^2.5.0",
+        "npm:@tailwindcss/postcss@4.3.5",
+        "npm:@types/node@26",
+        "npm:@types/react-dom@19",
+        "npm:@types/react@19",
+        "npm:autoprefixer@^10.4.21",
+        "npm:clsx@^2.1.1",
+        "npm:eslint-config-next@16.5.3",
+        "npm:eslint@10.17.0",
+        "npm:lucide-react@^1.96.0",
+        "npm:motion@^15.0.3",
+        "npm:next@^16.5.3",
+        "npm:postcss@^8.5.35",
+        "npm:react-dom@^19.2.1",
+        "npm:react@^19.2.1",
+        "npm:tailwind-merge@^3.3.1",
+        "npm:tailwindcss@4.3.5",
+        "npm:typescript@7.1.2"
+      ],
+      "overrides": {
+        "postcss": "^8.5.35",
+        "zod": "^4.6.7"
+      }
+    }
+  }
+}

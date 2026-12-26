@@ -98,13 +98,37 @@ class SlidingWindowRateLimiter:
     """In-memory sliding-window rate limiter keyed by client/user + bucket."""
 
     buckets: dict[str, deque[float]] = field(default_factory=dict)
+    _bucket_windows: dict[str, float] = field(default_factory=dict)
+    max_buckets: int = 4000
 
     def check(self, key: str, *, limit: int, window_seconds: float) -> tuple[bool, float]:
         now = time.monotonic()
         dq = self.buckets.get(key)
         if dq is None:
+            if len(self.buckets) >= self.max_buckets:
+                stale = [
+                    k
+                    for k, v in self.buckets.items()
+                    if not v or v[-1] <= (now - self._bucket_windows.get(k, window_seconds))
+                ]
+                for k in stale:
+                    self.buckets.pop(k, None)
+                    self._bucket_windows.pop(k, None)
+                # Under active flood with no expired buckets, evict oldest non-long-window
+                # entries first (falling back to oldest overall) to keep memory strictly bounded.
+                while len(self.buckets) >= self.max_buckets:
+                    evict_key = min(
+                        self.buckets,
+                        key=lambda k: (
+                            self._bucket_windows.get(k, 0.0),
+                            self.buckets[k][-1] if self.buckets[k] else 0.0,
+                        ),
+                    )
+                    self.buckets.pop(evict_key, None)
+                    self._bucket_windows.pop(evict_key, None)
             dq = deque()
             self.buckets[key] = dq
+        self._bucket_windows[key] = max(self._bucket_windows.get(key, 0.0), float(window_seconds))
         cutoff = now - window_seconds
         while dq and dq[0] <= cutoff:
             dq.popleft()
@@ -112,10 +136,6 @@ class SlidingWindowRateLimiter:
             retry_after = max(0.1, (dq[0] + window_seconds) - now)
             return False, retry_after
         dq.append(now)
-        if len(self.buckets) > 4000:
-            stale = [k for k, v in self.buckets.items() if not v or v[-1] <= cutoff]
-            for k in stale[:1000]:
-                self.buckets.pop(k, None)
         return True, 0.0
 
 
@@ -144,11 +164,175 @@ class SessionManager:
     """Manages HMAC-signed cookie/Bearer sessions, OAuth2 CSRF states, and Discord verification."""
 
     def __init__(self, secret: str) -> None:
-        raw_secret = secret.strip() or secrets.token_urlsafe(32)
+        cleaned = secret.strip()
+        self._persistent = bool(cleaned)
+        raw_secret = cleaned or secrets.token_urlsafe(32)
         self._secret = raw_secret.encode("utf-8")
         self._sessions: dict[str, WebSession] = {}
         self._oauth_states: dict[str, float] = {}
+        self._db: Any = None
+        self._pending_tasks: set[Any] = set()
         self.rate_limiter = SlidingWindowRateLimiter()
+
+    @property
+    def persistent(self) -> bool:
+        """True when configured with a stable SZECKBOT_SESSION_SECRET across restarts."""
+        return self._persistent
+
+    def attach_db(self, db: Any) -> None:
+        """Attach a DatabaseManager so sessions persist across bot restarts."""
+        self._db = db if self._persistent else None
+
+    def _track_db_task(self, coro: Any) -> None:
+        import asyncio
+        import logging
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return
+
+        task = loop.create_task(coro)
+        self._pending_tasks.add(task)
+
+        def _done(t: asyncio.Task[Any]) -> None:
+            self._pending_tasks.discard(t)
+            if t.cancelled():
+                return
+            exc = t.exception()
+            if exc is not None:
+                logging.getLogger(__name__).debug("Web session DB sync failed: %s", exc)
+
+        task.add_done_callback(_done)
+
+    async def flush(self) -> None:
+        """Await any pending asynchronous session persistence operations."""
+        import asyncio
+
+        while self._pending_tasks:
+            pending = list(self._pending_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def _persist_session(self, sess: WebSession) -> None:
+        import json
+
+        db = self._db
+        if db is None:
+            return
+        guilds_json = json.dumps(
+            [
+                {
+                    "guild_id": g.guild_id,
+                    "name": g.name,
+                    "icon": g.icon,
+                    "permissions": g.permissions,
+                    "owner": g.owner,
+                }
+                for g in sess.guilds.values()
+            ]
+        )
+        async with db.lock:
+            await db.conn.execute(
+                """
+                INSERT OR REPLACE INTO web_sessions (
+                    sid, user_id, username, avatar_url, guilds_json,
+                    csrf_token, auth_type, expires_at, bound_guild_id, bound_channel_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sess.sid,
+                    sess.user_id,
+                    sess.username,
+                    sess.avatar_url,
+                    guilds_json,
+                    sess.csrf_token,
+                    sess.auth_type,
+                    sess.expires_at,
+                    sess.bound_guild_id,
+                    sess.bound_channel_id,
+                ),
+            )
+            await db.conn.commit()
+
+    async def _delete_session_row(self, sid: str) -> None:
+        db = self._db
+        if db is None:
+            return
+        async with db.lock:
+            await db.conn.execute("DELETE FROM web_sessions WHERE sid = ?", (sid,))
+            await db.conn.commit()
+
+    async def _prune_expired_rows(self, now: float) -> None:
+        db = self._db
+        if db is None:
+            return
+        async with db.lock:
+            await db.conn.execute("DELETE FROM web_sessions WHERE expires_at < ?", (now,))
+            await db.conn.commit()
+
+    async def load_from_db(self, db: Any | None = None) -> int:
+        """Load unexpired persisted sessions from SQLite into memory."""
+        import json
+
+        target_db = db if db is not None else self._db
+        if target_db is None or not self._persistent:
+            return 0
+        self._db = target_db
+        now = time.time()
+        async with target_db.lock:
+            await target_db.conn.execute("DELETE FROM web_sessions WHERE expires_at < ?", (now,))
+            cur = await target_db.conn.execute(
+                """
+                SELECT sid, user_id, username, avatar_url, guilds_json,
+                       csrf_token, auth_type, expires_at, bound_guild_id, bound_channel_id
+                FROM web_sessions
+                WHERE expires_at >= ?
+                ORDER BY expires_at DESC
+                LIMIT ?
+                """,
+                (now, MAX_ACTIVE_SESSIONS),
+            )
+            rows = await cur.fetchall()
+            await target_db.conn.commit()
+
+        loaded = 0
+        for row in rows:
+            try:
+                raw_guilds = json.loads(str(row[4] or "[]"))
+                guilds_map: dict[int, UserGuildClaim] = {}
+                if isinstance(raw_guilds, list):
+                    for item in raw_guilds:
+                        if not isinstance(item, dict):
+                            continue
+                        gid = int(item["guild_id"])
+                        guilds_map[gid] = UserGuildClaim(
+                            guild_id=gid,
+                            name=str(item.get("name") or f"Server {gid}"),
+                            icon=str(item["icon"]) if item.get("icon") else None,
+                            permissions=int(item.get("permissions") or 0),
+                            owner=bool(item.get("owner")),
+                        )
+                sid = str(row[0])
+                auth_type = str(row[6] or "oauth")
+                if auth_type not in {"oauth", "activity"}:
+                    continue
+                self._sessions[sid] = WebSession(
+                    sid=sid,
+                    user_id=int(row[1]),
+                    username=str(row[2]),
+                    avatar_url=str(row[3]) if row[3] else None,
+                    guilds=guilds_map,
+                    csrf_token=str(row[5]),
+                    auth_type=auth_type,
+                    expires_at=float(row[7]),
+                    bound_guild_id=int(row[8]) if row[8] is not None else None,
+                    bound_channel_id=int(row[9]) if row[9] is not None else None,
+                )
+                loaded += 1
+            except (KeyError, TypeError, ValueError):
+                continue
+        return loaded
 
     def sign_token(self, sid: str, expires_at: float) -> str:
         payload = f"{sid}.{int(expires_at)}"
@@ -163,13 +347,15 @@ class SessionManager:
         if not sid or not exp_raw.isdigit():
             return None
         exp = int(exp_raw)
-        if exp < time.time():
-            self._sessions.pop(sid, None)
-            return None
         payload = f"{sid}.{exp_raw}"
         expected = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).digest()
         actual = _b64u_decode(sig_b64)
         if actual is None or not hmac.compare_digest(expected, actual):
+            return None
+        if exp < time.time():
+            self._sessions.pop(sid, None)
+            if self._db is not None:
+                self._track_db_task(self._delete_session_row(sid))
             return None
         return sid
 
@@ -201,6 +387,8 @@ class SessionManager:
             bound_channel_id=bound_channel_id,
         )
         self._sessions[sid] = sess
+        if self._db is not None:
+            self._track_db_task(self._persist_session(sess))
         return sess, self.sign_token(sid, expires_at)
 
     def get_session_from_token(self, token: str | None) -> WebSession | None:
@@ -212,6 +400,8 @@ class SessionManager:
         sess = self._sessions.get(sid)
         if sess is None or sess.expires_at < time.time():
             self._sessions.pop(sid, None)
+            if self._db is not None and sess is not None:
+                self._track_db_task(self._delete_session_row(sid))
             return None
         return sess
 
@@ -223,6 +413,8 @@ class SessionManager:
             return False
         if current.expires_at < time.time():
             self._sessions.pop(session.sid, None)
+            if self._db is not None:
+                self._track_db_task(self._delete_session_row(session.sid))
             return False
         return True
 
@@ -232,6 +424,8 @@ class SessionManager:
         sid = self.verify_token(token)
         if sid is not None:
             self._sessions.pop(sid, None)
+            if self._db is not None:
+                self._track_db_task(self._delete_session_row(sid))
 
     def issue_oauth_state(self) -> str:
         now = time.time()
@@ -255,12 +449,18 @@ class SessionManager:
 
     def _prune_expired(self) -> None:
         now = time.time()
+        removed_any = False
         for sid, sess in list(self._sessions.items()):
             if sess.expires_at < now:
                 self._sessions.pop(sid, None)
+                removed_any = True
+        if removed_any and self._db is not None:
+            self._track_db_task(self._prune_expired_rows(now))
         while len(self._sessions) >= MAX_ACTIVE_SESSIONS:
             oldest = next(iter(self._sessions))
             self._sessions.pop(oldest, None)
+            if self._db is not None:
+                self._track_db_task(self._delete_session_row(oldest))
 
 
 def build_discord_authorize_url(

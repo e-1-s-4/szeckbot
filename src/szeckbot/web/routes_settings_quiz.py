@@ -19,6 +19,7 @@ from szeckbot.security.moderation import (
     parse_allowed_channel_ids,
     parse_blocked_words,
 )
+from szeckbot.security.ssrf import SSRFError, validate_http_url_async
 from szeckbot.web.auth import WebSession, authorize_guild_member_async
 from szeckbot.web.route_helpers import (
     _json_body,
@@ -311,14 +312,24 @@ class SettingsQuizRoutesMixin:
         elif "idleFallbackValue" in body:
             updates["idle_fallback_value"] = str(body["idleFallbackValue"] or "").strip()[:160]
         if effective_fb_type in {"radio", "playlist"}:
-            effective_fb_value = updates.get("idle_fallback_value", settings.idle_fallback_value)
-            if not str(effective_fb_value or "").strip():
+            effective_fb_value = str(
+                updates.get("idle_fallback_value", settings.idle_fallback_value) or ""
+            ).strip()
+            if not effective_fb_value:
                 return web.json_response(
                     {
                         "error": "idleFallbackValue is required when idle fallback is radio or playlist."
                     },
                     status=400,
                 )
+            if effective_fb_type == "radio" and "://" in effective_fb_value:
+                try:
+                    await validate_http_url_async(effective_fb_value)
+                except SSRFError as exc:
+                    return web.json_response(
+                        {"error": f"Invalid radio idle fallback URL: {exc}"},
+                        status=400,
+                    )
         if "npControls" in body:
             raw_controls = str(body["npControls"] or "").strip()
             if not raw_controls or raw_controls.lower() in {"default", "reset", "all"}:

@@ -1,5 +1,5 @@
 <div align="center">
-<img width="1024" height="1024" alt="Vinyl_record_music_bot_logo_af12c90e" src="https://github.com/user-attachments/assets/e8937768-d02d-4542-b6e8-9fcb675a01f5" />
+<img width="1024" height="1024" alt="Szeckbot vinyl logo" src="https://github.com/user-attachments/assets/e8937768-d02d-4542-b6e8-9fcb675a01f5" />
 
 <img width="1493" height="640" alt="Szeckbot banner" src="https://github.com/user-attachments/assets/267388cd-c249-4cf9-b4c3-aeb77807b306" />
 
@@ -16,7 +16,7 @@
 
 *Every feature competitors lock behind paywalls or vote-walls ships 100% free, forever.*
 
-[**Features**](#features) · [**Quick Start**](#quick-start) · [**Configuration**](#configuration-env) · [**Commands**](#command-reference) · [**Docs**](#documentation) · [**Contributing**](#contributing)
+[**Quick Start**](#quick-start) · [**Features**](#features) · [**Configuration**](#configuration-env) · [**Commands**](#command-reference) · [**Troubleshooting**](#troubleshooting--faq) · [**Security**](#security) · [**Contributing**](#contributing)
 
 </div>
 
@@ -24,69 +24,33 @@
 
 ## Why Szeckbot?
 
-- **End-to-end encrypted voice:** Built on `discord.py` + `davey` + `PyNaCl` for full **DAVE E2EE** support and Stage channel handling.
-- **Zero-setup playback, optional scale-out:** Runs out of the box with FFmpeg (equal-power crossfades, 27 real-time DSP presets, 10-band EQ), or pairs with **Lavalink v4.2+ / v4.3+** and **Multi-Bot Orchestra** worker tokens for simultaneous voice channels.
-- **Companion Web Console & Discord Activity:** Control queues, reorder tracks by drag-and-drop, vote tracks up, tune filters, view Wrapped stats, and sing along to synced karaoke lyrics directly inside Discord.
-- **Security-first & privacy-friendly:** SSRF-safe URL/redirect validation, confirmation-code account linking for Spotify and Last.fm, encrypted-at-rest credentials decoupled from your bot token, strict moderation policies, and full `/privacy export|delete`.
-- **No paywalls, no vote-locks, MIT licensed:** Self-host it completely under your control.
+- **End-to-end encrypted voice:** Built on `discord.py >=2.7.1`, `davey >=0.1.7,<0.2`, and `PyNaCl` for reliable **DAVE E2EE** audio and automatic Stage channel handling.
+- **Zero-setup playback, optional scale-out:** Defaults to the built-in **FFmpeg** engine (equal-power dual-deck crossfades, 27 real-time DSP presets, 10-band EQ). Opt into **Lavalink v4.2+ / v4.3+** and **Multi-Bot Orchestra** workers when you outgrow a single channel.
+- **Companion Web Console & Discord Activity:** Live WebSocket-synced queue control, drag-and-drop reordering, track voting, Filter Studio, Wrapped stats, and karaoke lyrics directly inside Discord. Web sessions persist in SQLite across restarts when `SZECKBOT_SESSION_SECRET` is set.
+- **Hardened & ops-ready:** SSRF-safe HTTP/redirect validation (including non-canonical IPv4 and DNS-rebinding guards), atomic WAL-safe SQLite `--backup` / `--restore` CLI flags, bounded rate limiters, encrypted-at-rest account links, and `/privacy export|delete`.
+- **100% open & legal:** MIT licensed, metadata-only resolvers for subscription services, zero paywalls, zero vote-locks.
 
 ---
 
 ## Architecture
 
-```text
-Discord Voice (DAVE E2EE)  ◄──►  Python Bot (discord.py + SQLite WAL)
-                                  ├── Audio Engine: FFmpeg (default) | Lavalink v4.2+/v4.3+ | Hybrid auto
-                                  ├── Providers: yt-dlp + Deno | Radio | Direct | Metadata-only resolvers
-                                  ├── Embedded API/WS (aiohttp.web on :8765)
-                                  └── Multi-Bot Orchestra (optional worker tokens)
-                                         ▲
-                                         │  Proxied /api/bot/* + WebSocket
-                                         ▼
-                           Next.js Console (/) & Discord Activity (/activity)
+```mermaid
+flowchart LR
+    Discord["Discord Gateway & Voice\n(DAVE E2EE / Stage)"]
+    Bot["Python Bot\n(discord.py + SQLite WAL)"]
+    Audio["Audio Engine\nFFmpeg (default) | Lavalink v4.2+/v4.3+ | Auto"]
+    Providers["Providers\nyt-dlp + Deno | Radio | Direct | Metadata-only"]
+    API["Embedded REST & WS API\naiohttp.web (:8765)"]
+    Orchestra["Multi-Bot Orchestra\n(optional worker tokens)"]
+    Web["Next.js Console (/)\n& Discord Activity (/activity)"]
+
+    Discord <--> Bot
+    Bot --> Audio
+    Bot --> Providers
+    Bot --> Orchestra
+    Bot <--> API
+    API <-->|"/api/bot/* + WebSocket"| Web
 ```
-
----
-
-## Features
-
-### Playback, Queues & Audio Engine
-- **Multi-Guild & Multi-Bot Orchestra:** Independent per-guild players with async locking, **proactive stream-URL refresh** (90s before expiry), loop modes (`off`, `track`, `queue`), PCM volume (`0–200%`), **equal-power dual-deck FFmpeg crossfades**, opt-in **Lavalink v4.2+ / v4.3+** backend (`ffmpeg`, `lavalink`, or hybrid `auto`) with node draining/migration, and `SZECKBOT_WORKER_TOKENS` for simultaneous voice channels (`/instances`).
-- **Complete Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`, `/session`, `/activity`, `/chapters`, `/sleeptimer`, `/tts`, and `Message → Apps → Add to Queue`.
-- **Advanced Queue Management (`/queue`):** `view`, `remove` (single or range `2-5`), `removeuser`, `move`, `moveuser`, `swap`, `jump`, `search`, `sort`, `shuffle`, `smartshuffle` (artist-spaced), `reverse`, `clear`, `dedupe`, `leavecleanup`, `undo` (10-step stack), `lockdown`, `snapshot-save`, `snapshot-load`, `export`, and `import` (JSON), plus **Fair-Play Queue** interleaving and per-user quotas.
-- **Persistent Interactive Player & Request Channel:** Rich embed or Components V2 card with dynamic album-art tint, **83 custom Application Emojis** (81 PNGs + 2 animated GIFs — see [`docs/EMOJI_SYSTEM.md`](docs/EMOJI_SYSTEM.md)), progress bar (with live rose variant), quick `-10s`/`+10s` seek, Sleep Timer, inline synced lyrics, `SessionRecapView`, and grouped Effects picker covering **all 27** presets.
-
-### Sources, Discovery & DSP Filters
-- **Playable Sources & Radio:** YouTube (`yt-dlp[default]` + Deno), SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, curated SomaFM & custom live internet radio (`/radio`), SSRF-safe direct HTTP/HTTPS audio URLs, and Discord audio attachments.
-- **Metadata-Only Resolvers:** Spotify, Apple Music, Deezer, Tidal, Amazon Music, Qobuz, and JioSaavn links are resolved strictly from public metadata and matched to playable open sources via scored ranking.
-- **Optional Spotify & Last.fm Account Linking:**
-  - `/spotify link|status|unlink|playlists|play` reads playlist metadata only and matches tracks to open sources — Spotify audio is never downloaded or streamed.
-  - `/lastfm link|status|unlink|scrobbling` delivers **listener-aware** Now Playing updates and scrobbles (only undeafened human members currently in voice, with per-user opt-out) using cleaned structured metadata while skipping radio, TTS, soundboard, quiz, and live streams.
-  - Both flows require redeeming a **single-use, user-bound confirmation code** (`XXXX-XXXX`, 10-min TTL) in Discord so shared callback URLs can never hijack an account link. Credentials are encrypted with PyNaCl SecretBox under `SZECKBOT_SESSION_SECRET` (decoupled from `DISCORD_TOKEN`).
-- **Smart DJ & Skip-Aware Autoplay:** `/dj <prompt>` builds tailored mixes deterministically (or optionally via `SZECKBOT_DJ_LLM_ENDPOINT`), while Autoplay downweights early-skipped tracks and artists.
-- **Synced Lyrics & 27 DSP Presets:** LRCLIB `/lyrics` with saved per-user sync offsets, 27 real-time FFmpeg `/filter` presets (`off`, `bassboost`, `bassboost_high`, `nightcore`, `vaporwave`, `daycore`, `chipmunk`, `8d`, `tremolo`, `vibrato`, `party`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm`, `vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`, `pop`, `rock`, `jazz`, `classical`), 10-band EQ (`/filter eq`), and `/filter custom` with `alimiter` safety limiting and ISO 1/3-octave Lavalink 15-band EQ mapping.
-
-### Social, Moderation & Localization
-- **Social & Games:** Personal and server Wrapped PNG cards (`/wrapped`), leaderboards (`/leaderboard`), Guess the Song trivia (`/quiz`), server soundboard clips (`/soundboard`), collaborative share codes (`/playlist share|join`), head/tail playlist slicing (`/playlist play first|last`), and `/privacy export|delete`.
-- **Moderation & Governance:** Per-guild source allow/blocklists (`/settings sources`), phrase blocklist (`/settings blocklist`), allowed text channels (`/settings command_channels`), DJ-only queue mode, temporary `/queue lockdown`, audit-log channel (`/settings audit_channel`), and per-server bot profile (`/setup botprofile`).
-- **5 Locales (`en`, `es`, `pt-BR`, `fr`, `de`):** **208 synced keys** with automated placeholder parity and an AST guard preventing hardcoded strings in migrated cogs.
-
-### Companion Web Console & Discord Activity (Next.js)
-- **Live Web Player (`/`):** Discord OAuth2 sign-in with CSRF protection and RBAC parity, real-time WebSocket updates, live queue voting, drag-and-drop reordering, inline clear confirmation, queue reverse, Smart DJ mood chips, commit-on-release volume control, persistent mini-player bar, decimal crossfade stepping, guild settings editor, and Orchestra bot switcher.
-- **Wrapped & Stats:** SQLite-backed personal and server summaries (`7d`, `30d`, `90d`, `1y`, `all`), top tracks/artists, Top Listeners, and Music Trivia leaderboards.
-- **Discord Activity (`/activity`):** Embedded App SDK launch inside Discord Voice with Canvas **Web Audio FFT spectrum visualization** (plus live backend RMS/peak fallback), collaborative queue & voting, keyboard shortcuts (`Space`, `←`/`→`, `M`), synced karaoke lyrics, emoji bursts, live trivia, WebSocket polling fallback, all 27 presets, and browser `<audio>` listen-along strictly gated to `browserPlayable` open sources (`radio`, `direct`, `attachment`).
-- **Filter Studio, Command Explorer & Telemetry:** Live FFmpeg `-af` filtergraph generator, searchable command catalog, `/api/status` diagnostics, and authenticated **Live Audio & Lavalink Health** metrics.
-
----
-
-## Requirements
-
-| Dependency | Version | Purpose |
-| --- | --- | --- |
-| **Python** | `3.12`, `3.13`, or `3.14` | Discord bot, audio engine, REST/WS API, SQLite |
-| **FFmpeg** & **libopus** | System packages | Audio decoding, DSP filters, Opus encoding |
-| **Deno** | `>= 2.3.0` on `PATH` | Required by `yt-dlp[default]` for YouTube JS solvers |
-| **Node.js** | `20+` (`22` in CI) | Next.js Companion Console & Discord Activity |
 
 ---
 
@@ -98,12 +62,12 @@ Discord Voice (DAVE E2EE)  ◄──►  Python Bot (discord.py + SQLite WAL)
 git clone https://github.com/e-1-s-4/szeckbot.git
 cd szeckbot
 cp .env.example .env
-# Edit .env and set DISCORD_TOKEN=... (and SZECKBOT_SESSION_SECRET for account linking)
+# Edit .env and set DISCORD_TOKEN=... (and SZECKBOT_SESSION_SECRET for persistent sessions & account linking)
 docker compose up -d --build
 ```
 
-- The default Compose profile runs the built-in FFmpeg engine with zero Lavalink configuration required.
-- Run `/start` in Discord to check permissions, configure defaults, and launch curated radio stations.
+- The default Compose profile runs the built-in **FFmpeg** engine (`SZECKBOT_AUDIO_BACKEND=ffmpeg`) with zero Lavalink setup required.
+- Run `/start` in Discord to verify permissions, set guild defaults, and launch curated radio stations.
 
 <details>
 <summary><b>Optional: Lavalink v4.3 + <code>yt-cipher</code> profile</b></summary>
@@ -115,10 +79,6 @@ docker compose --profile lavalink up -d --build
 ```
 
 - Compose mounts `lavalink/application.docker.yml` (`remoteCipher` at `http://yt-cipher:8001`, `nonAllocatingFrameBuffer: false`, `bufferDurationMs: 800`). Use `lavalink/application.yml` only for standalone host Lavalink without `yt-cipher`.
-- `yt-cipher` uses the `ghcr.io/kikkia/yt-cipher:deno` runtime tag. For strict immutability in production, pin its digest:
-  ```bash
-  docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno
-  ```
 - See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for node draining, migration, and secret rotation.
 
 </details>
@@ -135,6 +95,12 @@ szeckbot --check
 szeckbot
 ```
 
+> **SQLite backups:** Create or restore an atomic, integrity-checked online backup at any time without needing `DISCORD_TOKEN`:
+> ```bash
+> szeckbot --backup ./backups/szeckbot.db.bak
+> szeckbot --restore ./backups/szeckbot.db.bak   # keeps a .pre-restore.bak safety copy
+> ```
+
 ### 3. Companion Console & Discord Activity (Next.js)
 
 ```bash
@@ -144,18 +110,59 @@ npm run dev
 # Discord Activity:  http://localhost:3000/activity
 ```
 
+> **Note:** Production builds require `NODE_ENV=production npm run build`. This repository pins `typescript@5.9.3` for compatibility with `typescript-eslint`.
+
+---
+
+## Requirements
+
+| Dependency | Version | Purpose |
+| --- | --- | --- |
+| **Python** | `3.12`, `3.13`, or `3.14` | Discord bot, audio engine, REST/WS API, SQLite |
+| **FFmpeg** & **libopus** | System packages | Audio decoding, DSP filters, Opus encoding |
+| **Deno** | `>= 2.3.0` on `PATH` | Required by `yt-dlp[default]` for YouTube JS solvers |
+| **Node.js** | `20+` (`22` in CI) | Next.js Companion Console & Discord Activity |
+
+---
+
+## Features
+
+### Playback, Queues & Audio Engine
+- **Multi-Guild & Multi-Bot Orchestra:** Per-guild players with strict async locking, proactive stream-URL refresh (90s before expiry), loop modes (`off`, `track`, `queue`), volume (`0–200%`), **equal-power dual-deck FFmpeg crossfades**, opt-in **Lavalink v4.2+ / v4.3+** backend (`ffmpeg`, `lavalink`, or hybrid `auto`) with node draining/migration, and `SZECKBOT_WORKER_TOKENS` for simultaneous voice channels (`/instances`).
+- **Complete Playback Controls:** `/play`, `/playnext`, `/pause`, `/resume`, `/skip`, `/forceskip`, `/previous`, `/stop`, `/leave`, `/volume`, `/seek`, `/restart`, `/nowplaying`, `/session`, `/activity`, `/chapters`, `/sleeptimer`, `/tts`, and `Message → Apps → Add to Queue`.
+- **Advanced Queue Management (`/queue`):** `view`, `remove` (single or range `2-5`), `removeuser`, `move`, `moveuser`, `swap`, `jump`, `search`, `sort`, `shuffle`, `smartshuffle` (artist-spaced), `reverse`, `clear`, `dedupe`, `leavecleanup`, `undo` (10-step stack), `lockdown`, `snapshot-save`, `snapshot-load`, `export`, and `import` (JSON), plus **Fair-Play Queue** interleaving and per-user quotas.
+- **Persistent Interactive Player & Request Channel:** Classic embed or Components V2 card with dynamic album-art tint, **83 custom Application Emojis** (see [`docs/EMOJI_SYSTEM.md`](docs/EMOJI_SYSTEM.md)), progress bar (with live rose variant), `-10s`/`+10s` seek, Sleep Timer, inline synced lyrics, `SessionRecapView`, and grouped Effects picker.
+
+### Sources, Discovery & 27 DSP Presets
+- **Playable Sources & Radio:** YouTube (`yt-dlp[default]` + Deno), SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, curated SomaFM & custom live internet radio (`/radio`), SSRF-safe direct HTTP/HTTPS audio URLs, and Discord audio attachments.
+- **Metadata-Only Resolvers:** Spotify, Apple Music, Deezer, Tidal, Amazon Music, Qobuz, and JioSaavn links are resolved strictly from public metadata and matched to open playable sources.
+- **Optional Spotify & Last.fm Account Linking:**
+  - `/spotify link|status|unlink|playlists|play` reads playlist metadata only and matches tracks to open sources — Spotify audio is never downloaded or streamed.
+  - `/lastfm link|status|unlink|scrobbling` delivers **listener-aware** Now Playing updates and scrobbles (only undeafened human members in voice, with per-user opt-out).
+  - Both flows require redeeming a single-use, user-bound confirmation code (`XXXX-XXXX`, 10-min TTL) in Discord and encrypt credentials at rest with PyNaCl SecretBox under `SZECKBOT_SESSION_SECRET`.
+- **Smart DJ & Synced Lyrics:** `/dj <prompt>` builds tailored mixes deterministically (or optionally via `SZECKBOT_DJ_LLM_ENDPOINT`), Autoplay downweights early-skipped tracks, and `/lyrics` syncs LRCLIB lyrics with saved per-user timing offsets.
+- **27 Real-Time DSP Presets:** `off`, `bassboost`, `bassboost_high`, `nightcore`, `vaporwave`, `daycore`, `chipmunk`, `8d`, `tremolo`, `vibrato`, `party`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm`, `vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`, `pop`, `rock`, `jazz`, `classical` — plus 10-band EQ (`/filter eq`) and `/filter custom` with `alimiter` safety limiting.
+
+### Social, Moderation & Localization
+- **Social & Games:** Wrapped PNG cards (`/wrapped`), leaderboards (`/leaderboard`), Guess the Song trivia (`/quiz`), server soundboard clips (`/soundboard`), collaborative share codes (`/playlist share|join`), head/tail playlist slicing (`/playlist play first|last`), and `/privacy export|delete`.
+- **Moderation & Governance:** Per-guild source allow/blocklists (`/settings sources`), phrase blocklist (`/settings blocklist`), allowed text channels (`/settings command_channels`), DJ-only queue mode, `/queue lockdown`, audit-log channel (`/settings audit_channel`), and per-server bot profile (`/setup botprofile`).
+- **5 Locales (`en`, `es`, `pt-BR`, `fr`, `de`):** **208 synced keys** with automated placeholder parity and an AST guard preventing hardcoded strings in migrated cogs.
+
+### Companion Web Console & Discord Activity
+- **Live Web Player (`/`):** Discord OAuth2 sign-in with CSRF protection, RBAC parity, **persistent SQLite sessions across restarts** (when `SZECKBOT_SESSION_SECRET` is configured), real-time WebSocket updates, live queue voting, drag-and-drop reordering, Smart DJ mood chips, guild settings editor, and Orchestra bot switcher.
+- **Discord Activity (`/activity`):** Embedded App SDK launch inside Discord Voice with Canvas FFT spectrum visualization (plus backend RMS/peak fallback), collaborative queue & voting, keyboard shortcuts (`Space`, `←`/`→`, `M`), synced karaoke lyrics, emoji bursts, trivia, WebSocket polling fallback, all 27 presets, and browser `<audio>` listen-along gated strictly to `browserPlayable` open sources (`radio`, `direct`, `attachment`).
+- **Operational Visibility:** `/api/health` exposes non-sensitive readiness, `activePlayers`, `uptimeSeconds`, and Lavalink status; `/api/status` and the Telemetry panel display live runtime health.
+
 ---
 
 ## Discord Developer Portal Setup
 
 1. Create an application at the [Discord Developer Portal](https://discord.com/developers/applications) and add a **Bot** named **Szeckbot**.
-2. Under **Bot → Privileged Gateway Intents**:
-   - Enable **Message Content Intent** *only* if you want `/settings request-channel` message-to-queue, and set `SZECKBOT_MESSAGE_CONTENT_INTENT=true` in `.env`.
-   - *(Server Members Intent is not required or used.)*
+2. Under **Bot → Privileged Gateway Intents**, enable **Message Content Intent** *only* if you want `/settings request-channel` message-to-queue, and set `SZECKBOT_MESSAGE_CONTENT_INTENT=true` in `.env`. *(Server Members Intent is not required.)*
 3. Under **OAuth2 → URL Generator**, select `bot` and `applications.commands` with `View Channels`, `Send Messages`, `Embed Links`, `Read Message History`, `Manage Messages`, `Connect`, `Speak`, and `Use Voice Activity`.
 4. For the Companion Console & Discord Activity, configure **OAuth2 Redirects** (`<PUBLIC_URL>/api/bot/auth/callback`) and **Activities URL Mappings** — see [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md).
-5. *(Optional)* For Last.fm linking/scrobbling, create a Last.fm API account and set `SZECKBOT_LASTFM_API_KEY`, `SZECKBOT_LASTFM_API_SECRET`, and a strong `SZECKBOT_SESSION_SECRET`.
-6. *(Optional)* For own-Spotify playlist browsing, register a Spotify developer app (requires Spotify Premium; dev mode is limited to **5 test users**; use `127.0.0.1` instead of `localhost`) and add `<PUBLIC_URL>/api/bot/auth/spotify/callback` as an exact Redirect URI.
+5. *(Optional)* For Last.fm scrobbling, set `SZECKBOT_LASTFM_API_KEY`, `SZECKBOT_LASTFM_API_SECRET`, and `SZECKBOT_SESSION_SECRET`.
+6. *(Optional)* For own-Spotify playlist browsing, register a Spotify developer app (requires Premium; dev mode allows 5 test users; use `127.0.0.1` instead of `localhost`) and add `<PUBLIC_URL>/api/bot/auth/spotify/callback`.
 
 ---
 
@@ -180,7 +187,7 @@ npm run dev
 | `SZECKBOT_API_ENABLED` | No | `true` | Enable embedded `aiohttp.web` REST + WebSocket API |
 | `SZECKBOT_API_HOST` / `SZECKBOT_API_PORT` | No | `127.0.0.1` / `8765` | Bind host & port for bot API/WS |
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` | Web/Activity | — | Discord OAuth2 client credentials |
-| `SZECKBOT_SESSION_SECRET` | Recommended | Ephemeral | Signs OAuth sessions & encrypts linked Last.fm/Spotify tokens (decoupled from `DISCORD_TOKEN`) |
+| `SZECKBOT_SESSION_SECRET` | Recommended | Ephemeral | Signs & persists OAuth sessions in SQLite; encrypts linked Last.fm/Spotify tokens |
 | `SZECKBOT_PUBLIC_URL` / `SZECKBOT_PUBLIC_WS_URL` | Web/Activity | `http://localhost:3000` | Public console origin and optional `wss://` endpoint |
 | `SZECKBOT_API_INTERNAL_URL` | Next.js | `http://127.0.0.1:8765` | Server-side Next.js proxy target to Python API |
 | `SZECKBOT_CORS_ORIGINS` | No | — | Extra allowed CORS origins for `/api/bot/*` |
@@ -215,6 +222,9 @@ npm run dev
 
 ## Command Reference
 
+<details>
+<summary><b>Click to expand command list</b></summary>
+
 | Command | Description |
 | --- | --- |
 | `/play [query] [attachment]` | Play or queue audio, playlist, radio, attachment, or metadata link |
@@ -224,7 +234,7 @@ npm run dev
 | `/seek <position>` / `/restart` / `/volume <0-200>` / `/loop <mode>` / `/autoplay` | Seek, volume, loop modes, and skip-aware Autoplay |
 | `/nowplaying` / `/session` / `/activity` / `/chapters` / `/sleeptimer` / `/tts` / `/stop` / `/leave` | Player card, session stats, Activity launcher, chapters, sleep timer, TTS, disconnect |
 | `/queue view\|remove\|removeuser\|move\|moveuser\|swap\|jump\|search\|sort\|shuffle\|smartshuffle\|reverse\|clear\|dedupe\|leavecleanup\|undo\|lockdown\|snapshot-save\|snapshot-load\|export\|import` | Queue inspection, sorting, moving, lockdown, undo stack, snapshots, and JSON import/export |
-| `/playlist create\|delete\|rename\|visibility\|list\|view\|add\|remove\|move\|play\|shuffle\|share\|join\|save-queue\|import\|vote\|export` | Persistent & collaborative shared playlists (including `first`/`last` slicing on `play`) |
+| `/playlist create\|delete\|rename\|visibility\|list\|view\|add\|remove\|move\|play\|shuffle\|share\|join\|save-queue\|import\|vote\|export` | Persistent & collaborative shared playlists (`first`/`last` slicing on `play`) |
 | `/favorites add\|remove\|list\|play\|shuffle` / `/history [scope]` | Personal favorites and guild/user playback history |
 | `/search <query> [source]` / `/discover recommendations\|radio\|mood\|decade` / `/radio [station]` / `/dj <prompt>` | Interactive search, discovery, live radio stations, and Smart DJ |
 | `/lyrics [query] [artist] [offset]` / `/filter preset\|eq\|custom\|save\|load\|list\|delete` | Live LRCLIB lyrics & real-time FFmpeg DSP/10-band EQ |
@@ -233,9 +243,44 @@ npm run dev
 | `/spotify link\|status\|unlink\|playlists\|play` | Optional metadata-only Spotify playlist browsing & queueing |
 | `/setup idlefallback\|controls\|tts\|botprofile` | Idle fallback, custom buttons, optional TTS, and per-server bot profile |
 | `/instances` | Inspect Multi-Bot Orchestra status and voice assignments |
-| `/lavalink status\|nodes\|drain\|migrate\|reconnect\|clearcooldown` | Inspect & operate Lavalink nodes (owner controls for maintenance) |
+| `/lavalink status\|nodes\|drain\|migrate\|reconnect\|clearcooldown` | Inspect & operate Lavalink nodes (owner controls) |
 | `/settings view\|dj_role\|request-channel\|default_volume\|max_queue_size\|max_track_duration\|autoplay_mode\|crossfade\|user_queue_limit\|dj_only_queue\|sources\|blocklist\|command_channels\|audit_channel\|soundboard\|language\|...` | Server configuration, moderation policies, audit log, and locale (Manage Server) |
 | `/stats bot\|server\|me` / `/help` / `/about` / `/ping` / `/diagnostics` | Runtime telemetry, uptime, and preflight diagnostics |
+
+</details>
+
+---
+
+## Troubleshooting & FAQ
+
+<details>
+<summary><b>Silent audio in Discord voice?</b></summary>
+
+1. Run `szeckbot --check` and confirm `dave_e2ee` reports `davey` **0.1.x** (`davey>=0.1.7,<0.2`). `davey 0.2.x` changed its MLS transition API and breaks audio with `discord.py 2.7.1`.
+2. Verify `ffmpeg` and `libopus` are installed and not muted/suppressed in Discord (Stage channels require `Mute Members` or a manual speaker promotion).
+
+</details>
+
+<details>
+<summary><b>Web sessions reset after restarting the bot?</b></summary>
+
+Set a strong, stable `SZECKBOT_SESSION_SECRET` in `.env`. Without it, Szeckbot generates an ephemeral secret per boot and keeps sessions in memory only.
+
+</details>
+
+<details>
+<summary><b>YouTube extraction fails with JS signature errors?</b></summary>
+
+Install **Deno >= 2.3.0** on `PATH` and keep `yt-dlp[default]` updated. If using the Lavalink profile, ensure the `yt-cipher` sidecar is running and `YT_CIPHER_PASSWORD` matches in `.env`.
+
+</details>
+
+<details>
+<summary><b>Next.js build fails with <code>&lt;Html&gt;</code> prerender error?</b></summary>
+
+Run the production build with `NODE_ENV=production npm run build` (some dev shells export `NODE_ENV=development`).
+
+</details>
 
 ---
 
@@ -246,6 +291,12 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 - **Direct Playable Sources:** YouTube (`yt-dlp[default]` + Deno), SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, SomaFM/custom internet radio, SSRF-validated HTTP/HTTPS streams, and Discord audio attachments.
 - **Metadata-Only Resolvers:** Spotify, Apple Music, Deezer, Tidal, Amazon Music, Qobuz, and JioSaavn links are resolved strictly from public metadata (title, artist, duration) and matched to open playable sources.
 - **Activity Browser Listen-Along:** `/activity` permits browser `<audio>` playback strictly for `browserPlayable` open sources (`radio`, `direct`, `attachment`) and returns `403 source_restricted` otherwise.
+
+---
+
+## Security
+
+Please review [**SECURITY.md**](SECURITY.md) for responsible vulnerability reporting and a summary of Szeckbot's SSRF, session/CSRF, encryption, and redaction safeguards.
 
 ---
 

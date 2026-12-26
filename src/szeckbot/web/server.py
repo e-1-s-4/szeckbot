@@ -103,6 +103,14 @@ class WebServerManager:
             logger.warning(
                 "SZECKBOT_SESSION_SECRET is unset; using an ephemeral secret that invalidates sessions on restart."
             )
+        db = getattr(self.bot, "db", None)
+        if db is not None and getattr(self.sessions, "persistent", False):
+            try:
+                restored = await self.sessions.load_from_db(db)
+                if restored:
+                    logger.info("Restored %d persistent web session(s) from SQLite.", restored)
+            except Exception as exc:
+                logger.warning("Could not restore persisted web sessions: %s", exc)
         self._runner = web.AppRunner(self.app, access_log=None)
         await self._runner.setup()
         self._site = web.TCPSite(
@@ -124,6 +132,8 @@ class WebServerManager:
 
     async def stop(self) -> None:
         await self.ws_hub.close_all()
+        if hasattr(self.sessions, "flush"):
+            await self.sessions.flush()
         if self._runner is not None:
             await self._runner.cleanup()
             self._runner = None

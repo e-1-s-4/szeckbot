@@ -1,0 +1,25 @@
+name: Feature Request
+description: Suggest a new feature or improvement for Szeckbot.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or user need
+      description: What problem does this solve for listeners or server admins?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how the command, Web Console control, or Activity UX should work.
+    validations:
+      required: true
+  - type: checkboxes
+    id: legal
+    attributes:
+      label: Scope check
+      options:
+        - label: This request does not require DRM or paywall circumvention.
+          required: true

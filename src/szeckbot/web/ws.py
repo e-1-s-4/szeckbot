@@ -410,7 +410,9 @@ class WebSocketHub:
                     )
                     if not allowed:
                         continue
-                    raw_emoji = str(payload.get("emoji") or "")
+                    raw_emoji = payload.get("emoji")
+                    if not isinstance(raw_emoji, str):
+                        continue
                     emoji = "".join(
                         ch for ch in raw_emoji if ch.isprintable() and ch not in {"<", ">", "@"}
                     ).strip()[:8]

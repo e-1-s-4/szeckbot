@@ -250,4 +250,21 @@ CREATE TABLE IF NOT EXISTS spotify_accounts (
     linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS web_sessions (
+    sid TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    avatar_url TEXT,
+    guilds_json TEXT NOT NULL DEFAULT '[]',
+    csrf_token TEXT NOT NULL,
+    auth_type TEXT NOT NULL DEFAULT 'oauth' CHECK (auth_type IN ('oauth', 'activity')),
+    expires_at REAL NOT NULL,
+    bound_guild_id INTEGER,
+    bound_channel_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_web_sessions_expires
+    ON web_sessions (expires_at);
 """

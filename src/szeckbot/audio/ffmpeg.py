@@ -375,6 +375,8 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
             self._pcm_reader_thread.start()
         except Exception:
             self._stop_pcm_signal()
+            with contextlib.suppress(Exception):
+                self.cleanup()
             if self._slot_held:
                 self._slot_held = False
                 _release_ffmpeg_slot()

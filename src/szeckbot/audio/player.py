@@ -1817,6 +1817,10 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 return
 
             if not ffmpeg_failed:
+                if self.current is not None:
+                    self.current.retry_count = 0
+                    with contextlib.suppress(AttributeError):
+                        self.current.recovery_attempts = 0
                 logger.info(
                     "Track ended normally (rc=%s wall=%.2fs stderr=%s)",
                     rc,
@@ -1983,13 +1987,27 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             if not items:
                 return None
             queued: list[QueuedTrack] = []
+            registry = getattr(self.bot, "provider_registry", None)
+            enabled_csv = getattr(settings, "enabled_sources", "") or ""
+            disabled_csv = getattr(settings, "disabled_sources", "") or ""
             for item in items:
+                provider = item.provider or "ytdlp"
+                if (
+                    registry is not None
+                    and callable(getattr(registry, "is_source_allowed", None))
+                    and not registry.is_source_allowed(
+                        provider,
+                        enabled_sources_csv=enabled_csv,
+                        disabled_sources_csv=disabled_csv,
+                    )
+                ):
+                    continue
                 meta = TrackMetadata(
                     track_id=f"pl:{record.id}:{item.id}",
                     title=item.title,
                     artist=item.artist or "Unknown",
                     webpage_url=item.url,
-                    provider=item.provider or "ytdlp",
+                    provider=provider,
                     duration=item.duration,
                     thumbnail_url=item.thumbnail_url,
                     needs_stream_refresh=True,

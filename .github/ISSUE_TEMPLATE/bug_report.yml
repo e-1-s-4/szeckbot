@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a reproducible bug in Szeckbot (bot, API, Web Console, Activity, or Docker).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please remove any tokens, cookies, or secrets before submitting.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Discord Voice / Playback (FFmpeg)
+        - Lavalink Backend
+        - Slash Commands / Interactive UI
+        - Companion Web Console (/)
+        - Discord Activity (/activity)
+        - Docker / Deployment
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `/play ...`
+        2. Run `/skip`
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `szeckbot --check` (redacted), OS, Python/Node version, Docker version.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste redacted log lines if available.
+      render: text

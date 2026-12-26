@@ -44,10 +44,16 @@ def validate_thumbnail_url(url: str | None) -> str | None:
         return None
     try:
         cleaned, hostname, _ = _validate_url_syntax(url)
+        host_bare = hostname.split("%", 1)[0]
         try:
-            ipaddress.ip_address(hostname.split("%", 1)[0])
+            ipaddress.ip_address(host_bare)
         except ValueError:
-            return cleaned
+            try:
+                packed = socket.inet_aton(host_bare)
+            except OSError:
+                return cleaned
+            canonical = socket.inet_ntoa(packed)
+            return None if is_disallowed_ip(canonical) else cleaned
         if is_disallowed_ip(hostname):
             return None
         return cleaned
@@ -316,6 +322,15 @@ async def safe_fetch_bytes(
                         if k.lower() not in {"authorization", "proxy-authorization", "cookie"}
                     }
                 continue
+
+            raw_cl = resp.headers.get("Content-Length")
+            if raw_cl:
+                try:
+                    cl_val = int(raw_cl)
+                except (TypeError, ValueError):
+                    cl_val = -1
+                if cl_val > max_bytes:
+                    raise ValueError(f"Response exceeded {max_bytes} bytes limit.")
 
             chunks: list[bytes] = []
             total = 0

@@ -168,7 +168,9 @@ export async function GET(req: NextRequest) {
   const cwd = process.cwd();
   const defaultHealthPath = path.join(os.tmpdir(), "szeckbot.health");
   const envHealth = process.env.SZECKBOT_HEALTH_FILE?.trim();
-  const healthPath = envHealth ? path.resolve(cwd, envHealth) : defaultHealthPath;
+  const healthPath = envHealth
+    ? path.resolve(/*turbopackIgnore: true*/ cwd, envHealth)
+    : defaultHealthPath;
 
   let heartbeat: {
     present: boolean;
@@ -239,7 +241,10 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const dbPath = path.resolve(cwd, process.env.SZECKBOT_DB_PATH || "data/szeckbot.db");
+  const dbPath = path.resolve(
+    /*turbopackIgnore: true*/ cwd,
+    process.env.SZECKBOT_DB_PATH || "data/szeckbot.db",
+  );
   const venvPython = path.join(cwd, ".venv/bin/python");
   const venvYtdlp = path.join(cwd, ".venv/bin/yt-dlp");
   const [binaries, database] = await Promise.all([
