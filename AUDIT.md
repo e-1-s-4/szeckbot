@@ -3,6 +3,16 @@
 **Date:** 2026-12-25  
 **Scope:** Current codebase (`src/szeckbot/`, `app/`, `components/`, `lib/`, `pyproject.toml`, `Dockerfile`, `.github/workflows/ci.yml`, `README.md`, `CHANGELOG.md`). Historical baseline audit of the pre-v2 monolith scripts remains in `docs/AUDIT.md`.
 
+## Branch `fix/complete-audit` Update (2026-12-26)
+
+This branch fixes all known Phase 1 defects, completes the Phase 2 bug/coverage sweep (79% total coverage; every cog 81–92%), closes Phase 3 music feature gaps, and applies Phase 4 UX/performance/code-health work. All claims below are **Test verified** offline unless marked otherwise:
+
+- **Deployment/security:** default Compose starts with FFmpeg and no Lavalink secrets; `lavalink/entrypoint.sh` rejects missing/default passwords; Message Content Intent defaults off with clear refusal/exit guidance; Spotify/Last.fm OAuth state and token storage hardened (signed user-bound state, replay rejection, encrypted-at-rest tokens); removed unused npm deps, committed npm lockfile, overrode transitive `zod`, self-hosted fonts.
+- **Features:** complete Last.fm linking/scrobbling; optional metadata-only own-Spotify playlist linking (`/spotify`); `/setup botprofile`; Qobuz/JioSaavn metadata-only resolvers; `/tts` disk cache; core 5-locale responses; actionable queue failure guidance; 24/7 restore and Orchestra `/play` routing tests.
+- **Reliability/UX:** Phase 2 interaction/permission/validation fixes; accessibility (keyboard shortcut scoping, focus traps/restoration, ARIA labels/tabs/pressed states, reduced motion), loading/empty/error/retry states, mobile footer/touch targets; oversized files split (`audio/player.py` 2770, `web/routes.py` 2839, `ActivityApp.tsx` 2512, `LivePlayerConsole.tsx` 2834); simulated 1/10/50-guild benchmark documented in `docs/BENCHMARKS.md`; Docker emoji-path preflight fix.
+- **Final offline verification:** `szeckbot --check` 9/9 OK; pytest **456 passed, 79% coverage**; ruff/format/mypy clean; `check_sync.py` + registry check 0 drift; audio harness passed; pip-audit clean (1 ignored CVE); npm test **26/26**, tsc, eslint, production build, `npm audit` 0; Docker image build + in-image `--check` 9/9 OK; Compose config valid for default and lavalink profiles.
+- **Not verified (live):** real Discord gateway/voice/DAVE audio, request-channel portal intent, Discord/Spotify/Last.fm OAuth/API calls, Lavalink nodes, Activity iframe SDK, and live N-guild voice benchmark. See `docs/MANUAL_TEST_PLAN.md`.
+
 ## Ranked Findings & Resolution Status
 
 | Severity | ID | Area | Finding | Status |

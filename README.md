@@ -18,7 +18,9 @@ Every feature competitors lock behind paywalls or vote-walls ships 100% free, fo
 
 ### Broad Provider & Discovery Support
 - **Playable Sources & Radio:** YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch streams, curated SomaFM & custom live internet radio (`/radio <station>`), SSRF-safe direct HTTP/HTTPS audio URLs, and Discord audio attachments.
-- **Metadata-Only Resolvers:** Spotify, Apple Music, Deezer, and Tidal links are resolved strictly from public metadata and matched to playable open sources via scored candidate ranking.
+- **Metadata-Only Resolvers:** Spotify, Apple Music, Deezer, Tidal, Amazon Music, Qobuz, and JioSaavn links are resolved strictly from public metadata and matched to playable open sources via scored candidate ranking. For your own Spotify playlists, optional self-hosted OAuth linking (`/spotify link|playlists|play`) reads playlist metadata only and matches each track to open sources — Spotify audio is never downloaded or streamed.
+- **Last.fm & Per-Server Profile:** `/lastfm link|status|unlink` stores an encrypted Last.fm session key for Now Playing updates and eligible scrobbles; `/setup botprofile` customizes the bot nickname, avatar, banner, and bio per server.
+- **Localization:** Per-user and per-guild locale selection across 5 locales (`en`, `es`, `pt-BR`, `fr`, `de`) covering core playback, queue, filter, favorites, setup, and onboarding responses.
 - **Natural-Language Smart DJ & Skip-Aware Autoplay:** `/dj <prompt>` builds tailored multi-track mixes deterministically (or optionally enhanced via `SZECKBOT_DJ_LLM_ENDPOINT`), while Autoplay downweights early-skipped artists and tracks (`SkipSignalRepository`).
 - **Synced Lyrics & DSP Filters:** Official LRCLIB `/lyrics` with saved per-user sync offsets, 27 real-time FFmpeg `/filter` presets (`off`, `bassboost`, `bassboost_high`, `nightcore`, `vaporwave`, `daycore`, `chipmunk`, `8d`, `tremolo`, `vibrato`, `party`, `karaoke`, `treble`, `soft`, `slowed_reverb`, `loudnorm`, `vocal_boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`, `pop`, `rock`, `jazz`, `classical`), 10-band EQ (`/filter eq`), and `/filter custom`, with NaN/Inf input sanitization, `alimiter` safety limiting on heavy boosts, and ISO 1/3-octave Lavalink 15-band equalizer mapping (`EQ_TO_LAVALINK_BAND`).
 
@@ -64,10 +66,12 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 
 1. Create an application at [Discord Developer Portal](https://discord.com/developers/applications) and add a **Bot** named **Szeckbot**.
 2. Under **Bot → Privileged Gateway Intents**:
-   - Enable **Message Content Intent** *only* if you use `/settings request-channel` message-to-queue.
+   - Enable **Message Content Intent** *only* if you use `/settings request-channel` message-to-queue, **and** set `SZECKBOT_MESSAGE_CONTENT_INTENT=true` in `.env` (the bot refuses to configure request channels while this is off and tells you how to enable it).
    - *(Server Members Intent is NOT needed and NOT used.)*
 3. Under **OAuth2 → URL Generator**, select `bot` and `applications.commands` with `View Channels`, `Send Messages`, `Embed Links`, `Read Message History`, `Manage Messages`, `Connect`, `Speak`, `Use Voice Activity`.
 4. To enable the Companion Console & Discord Activity, configure **OAuth2 Redirects** (`<PUBLIC_URL>/api/bot/auth/callback`) and **Activities URL Mappings** — see [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md).
+5. *(Optional)* For self-hosted Last.fm linking/scrobbling, create a Last.fm API account and set `SZECKBOT_LASTFM_API_KEY` + `SZECKBOT_LASTFM_API_SECRET`.
+6. *(Optional)* For own-Spotify playlist browsing, register a Spotify developer app (see [Optional Spotify Linking](#optional-self-hosted-spotify-linking-metadata-only)) and add **exactly** `<PUBLIC_URL>/api/bot/auth/spotify/callback` to its Redirect URIs (use `127.0.0.1` instead of `localhost` for local instances).
 
 ---
 
@@ -94,6 +98,11 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `SZECKBOT_API_INTERNAL_URL` | For Next.js | `http://127.0.0.1:8765` | Server-side Next.js proxy target to Python API |
 | `SZECKBOT_CORS_ORIGINS` | No | — | Extra allowed CORS origins for `/api/bot/*` |
 | `SZECKBOT_PUBLIC_STATUS` | No | `false` | Opt-in public exposure of extended status details on `/api/status` |
+| `SZECKBOT_MESSAGE_CONTENT_INTENT` | No | `false` | Must be `true` (and enabled in the Discord Developer Portal) to use request-channel message-to-queue |
+| `SZECKBOT_LASTFM_API_KEY` / `SZECKBOT_LASTFM_API_SECRET` | Optional | — | Last.fm API credentials for `/lastfm link|status|unlink` Now Playing updates and scrobbling |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Optional | — | Spotify developer app credentials for optional own-playlist metadata linking |
+| `SPOTIFY_REDIRECT_URI` | Optional | `<PUBLIC_URL>/api/bot/auth/spotify/callback` | Exact Spotify OAuth redirect URI; `localhost` is rewritten to `127.0.0.1` for local defaults |
+| `SZECKBOT_DISK_CACHE_DIR` / `SZECKBOT_DISK_CACHE_MAX_MB` | Optional | — / `256` | Optional disk audio cache directory/limit (currently caches `/tts` WAV output; stream cache not enabled) |
 | `SZECKBOT_MAX_CONCURRENT_EXTRACTIONS` | No | `4` | Max concurrent `yt-dlp` extractions (`1–16`) |
 | `SZECKBOT_MAX_CONCURRENT_FFMPEG` | No | `32` | Max concurrent FFmpeg processes (`1–256`) |
 | `SZECKBOT_DEFAULT_SEARCH_SOURCE` | No | `youtube` | Default search provider (`youtube` or `soundcloud`) |
@@ -107,8 +116,8 @@ Szeckbot does **not** circumvent DRM, bypass paywalls, or download protected sub
 | `SZECKBOT_LAVALINK_RESUME_TIMEOUT` | No | `60` | Lavalink session resume timeout in seconds (`0–3600`) |
 | `SZECKBOT_LAVALINK_RETRY_AMOUNT` | No | `3` | Retry count for transient Lavalink requests (`1–10`) |
 | `SZECKBOT_LAVALINK_SEARCH_PREFIX` | No | `ytsearch:` | Default Lavalink search identifier prefix |
-| `LAVALINK_SERVER_PASSWORD` | For Docker Lavalink | `youshallnotpass` | Server password shared by the Compose `lavalink` container |
-| `YT_CIPHER_PASSWORD` | For Docker Lavalink | — | Shared token between Compose `lavalink` (`remoteCipher`) and `yt-cipher` (`API_TOKEN`) |
+| `LAVALINK_SERVER_PASSWORD` | For Docker Lavalink profile | — | Required non-empty password that is **not** the old insecure default; validated by `lavalink/entrypoint.sh` before the node starts |
+| `YT_CIPHER_PASSWORD` | For Docker Lavalink profile | — | Required non-empty, non-default shared token between Compose `lavalink` (`remoteCipher`) and `yt-cipher` (`API_TOKEN`) |
 | `SZECKBOT_ALERT_WEBHOOK_URL` | No | — | Optional Discord webhook URL for circuit-breaker and node-failover alerts |
 | `SZECKBOT_AUTO_SYNC_EMOJIS` | No | `true` | Auto-upload missing custom Application Emojis on bot startup (or use `scripts/sync_emojis.py`) |
 | `SZECKBOT_ASSETS_DIR` | No | Auto-detected | Optional override path containing `emojis/manifest.json` (defaults to repo root or working directory `assets/`) |
@@ -141,6 +150,8 @@ cp .env.example .env
 # Edit .env and set DISCORD_TOKEN=...
 docker compose up -d --build
 ```
+- **Zero-setup default:** the default Compose service starts with the built-in FFmpeg backend and needs no Lavalink settings or secrets. You can run `/play` as soon as the bot joins your server; optional Lavalink is opt-in below.
+- The bot's first `/start` panel checks text/voice permissions, DJ role, 24/7, idle fallback, and enabled sources, and offers curated one-click radio starters.
 
 #### Optional Lavalink v4.3 + `yt-cipher` Profile
 ```bash
@@ -155,6 +166,17 @@ docker compose --profile lavalink up -d --build
   docker pull ghcr.io/kikkia/yt-cipher:deno && docker inspect --format='{{index .RepoDigests 0}}' ghcr.io/kikkia/yt-cipher:deno
   ```
 - See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for operations, node draining, and troubleshooting.
+
+### Optional Self-Hosted Spotify Linking (Metadata-Only)
+
+Spotify's 2026 developer rules are restrictive: registering a developer app requires an active **Spotify Premium** account, development-mode apps are limited to **5 test users**, and extending access requires an approved extended-quota app. Szeckbot therefore treats this as an **optional self-hosted integration** for your own playlists; normal `/play` metadata links continue to work without any Spotify credentials.
+
+1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) using your own account.
+2. Add `<PUBLIC_URL>/api/bot/auth/spotify/callback` as an exact Redirect URI (for local use, `http://127.0.0.1:3000/api/bot/auth/spotify/callback`; Spotify rejects `localhost`).
+3. Set `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, and optionally `SPOTIFY_REDIRECT_URI` (defaults from `SZECKBOT_PUBLIC_URL`) plus a strong `SZECKBOT_SESSION_SECRET` in `.env`, then restart.
+4. In Discord run `/spotify link`, authorize only your own account, then use `/spotify playlists` or `/spotify play playlist:<name or ID>` to queue metadata-matched open tracks. `/spotify unlink` deletes your encrypted tokens.
+
+Szeckbot only reads playlist metadata through Spotify's Web API (`playlist-read-private`, `playlist-read-collaborative`) and never downloads, records, or streams Spotify audio. Tokens are encrypted at rest with PyNaCl SecretBox and included in `/privacy export|delete`.
 
 ---
 
@@ -174,6 +196,9 @@ docker compose --profile lavalink up -d --build
 | `/search <query> [source]` / `/discover recommendations\|radio\|mood\|decade` / `/radio [station]` / `/dj <prompt>` | Interactive search, discovery, live radio stations, and Smart DJ |
 | `/lyrics [query] [artist] [offset]` / `/filter preset\|eq\|custom\|save\|load\|list\|delete` | Live LRCLIB lyrics & real-time FFmpeg DSP/10-band EQ |
 | `/wrapped [period]` / `/leaderboard` / `/quiz [rounds]` / `/soundboard <sound>` / `/privacy [opt_out]` | Listening cards, server leaderboards, trivia, soundboard cues, analytics privacy |
+| `/lastfm link\|status\|unlink` | Link Last.fm with encrypted session-key storage for Now Playing updates and scrobbling |
+| `/spotify link\|status\|unlink\|playlists\|play` | Optional own-Spotify playlist metadata browsing and queueing (self-hosted OAuth app required) |
+| `/setup idlefallback\|controls\|tts\|botprofile` | Idle fallback, custom Now-Playing buttons, optional TTS, and per-server bot nickname/avatar/banner/bio |
 | `/instances` | Inspect Multi-Bot Orchestra status and voice assignments |
 | `/lavalink status\|nodes\|drain\|migrate\|reconnect\|clearcooldown` | Inspect Lavalink pool health; bot owner can drain, migrate, reconnect nodes, or clear cooldowns |
 | `/settings view\|dj_role\|request-channel\|default_volume\|max_queue_size\|max_track_duration\|autoplay_mode\|crossfade\|user_queue_limit\|dj_only_queue\|sources\|blocklist\|command_channels\|audit_channel\|soundboard\|language\|...` | Server configuration, moderation policies, audit log, and locale (Manage Server) |

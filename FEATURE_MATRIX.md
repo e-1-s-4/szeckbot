@@ -1,7 +1,7 @@
 # Szeckbot Feature Matrix (`FEATURE_MATRIX.md`)
 
-**Updated:** 2026-12-25  
-**Source of Truth:** `src/szeckbot/commands_registry.py` (verified against `lib/commands-catalog.ts` and `src/szeckbot/cogs/*.py` via `scripts/check_sync.py` — 0 drift).  
+**Updated:** 2026-12-26
+**Source of Truth:** `src/szeckbot/commands_registry.py` (verified against `lib/commands-catalog.ts` and `src/szeckbot/cogs/*.py` via `scripts/check_sync.py` — 0 drift).
 **Status Legend:** `Test verified` = checked offline via `pytest`, audio harness, sync checks, or Next.js build/tests (live credentials absent); `Live verified` = exercised against a real Discord/Spotify/Last.fm/Lavalink deployment; `Untested (Live)` = requires a live Discord token, OAuth2/Activity iframe, or Lavalink v4 node; `Partial` = implemented with documented gap.
 
 ## 1. Slash Commands & Context Menus
@@ -30,7 +30,7 @@
 | `NowPlayingCardView` (Components V2) & classic `NowPlayingView` + `MoreMenuView` + `EffectsPickerView` (27 presets) + `QueuePaginationView` + `SessionRecapView` | Verified (Offline) / Untested (Live) | `test_queue_voting_unittest.py`, `test_forensic_audit_unittest.py` pass |
 | REST API (`/api/health`, `/api/artwork`, `/api/auth/*`, `/api/guilds`, `/api/guilds/{id}/state`, `/stream`, `/search`, `/lyrics`, `/play`, `/player/*`, `/queue/*`, `/stats`, `/playlists/*`, `/settings`) | Verified (Static/Unit) / Untested (Live) | CORS on `HTTPException` & 1 MiB limit fixed in `web/server.py`; `_bot_index_param` bool fix in `web/routes.py`; `is_origin_allowed` tightened in `web/auth.py` |
 | WebSocket Hub (`/ws` — `subscribe`, `ping`, `reaction`, `state_update`, `error`) | Verified (Offline) / Untested (Live) | Origin CSWSH check, session expiry enforcement, and overlay safety tests fixed in `test_principal_audit_unittest.py` |
-| Next.js Companion Console (`/`, `LivePlayerConsole`, `FilterStudio`, `WrappedStatsPanel`, `TelemetryPanel`, `CommandExplorer`, `DeploymentGuide`) | Verified (Build/Lint/Test) | `npm test` (22/22), `tsc --noEmit`, `npm run lint`, and `NODE_ENV=production npm run build` pass |
+| Next.js Companion Console (`/`, `LivePlayerConsole`, `FilterStudio`, `WrappedStatsPanel`, `TelemetryPanel`, `CommandExplorer`, `DeploymentGuide`) | Verified (Build/Lint/Test) | `npm test` (26/26), `tsc --noEmit`, `npm run lint`, and `NODE_ENV=production npm run build` pass |
 | Discord Activity (`/activity`, `ActivityApp`, `KaraokeStageModal`, `PlaylistEditorModal`, `DislikesManagerModal`) | Verified (Build/Lint/Test) / Untested (Discord iframe) | Builds cleanly; live Discord Embedded App SDK handshake requires Discord app registration |
 | Next.js API Routes (`/api/bot/[...path]`, `/api/status`) | Verified (Build/Static) | `/api/status` now reads `appVersion` dynamically from `pyproject.toml` |
 

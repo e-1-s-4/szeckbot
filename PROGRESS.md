@@ -1,5 +1,20 @@
 # Szeckbot Master Plan Progress (`PROGRESS.md`)
 
+## Current Branch Status (`fix/complete-audit`) — Mission Phases 0–5 (2026-12-26)
+
+**Verification labels:** **Test verified** = automated offline checks passed in this container; **Live verified** = requires a real Discord/Spotify/Last.fm/Lavalink deployment and was **not** performed here; **Not verified** = no live evidence.
+
+| Phase | Status | Summary |
+| --- | --- | --- |
+| Phase 0: Baseline | Complete | Python 3.12.3 `.venv`, FFmpeg 6.1.1, libopus 1.4, Deno 2.9.10, Node 24.22.2/npm 11.19.1, Docker 29.9.2 available; baseline checks recorded below. |
+| Phase 1: Known defects | Complete (test verified) | Compose default starts without Lavalink secrets; `lavalink/entrypoint.sh` rejects missing/default `LAVALINK_SERVER_PASSWORD`/`YT_CIPHER_PASSWORD`; configurable `SZECKBOT_MESSAGE_CONTENT_INTENT=false` with clear privileged-intent and request-channel guidance; Last.fm complete; clock-dependent recap test fixed; npm-only lockfile, removed unused deps, zod override/clean audit; self-hosted fonts. |
+| Phase 2: Systematic bug hunt | Complete (test verified) | Coverage raised from 58% to **79% total** (every cog 81–92%); fixed queue/snapshot/import permission/validation gaps, interaction deferral/empty-select/search-select/onboarding guards, phantom voice-state players, request-channel cooldown, filter/autoplay/idle-fallback validation/OAuth redirect issues, migration coverage. |
+| Phase 3: Feature gaps | Complete (test verified; live integrations not verified) | Optional encrypted own-Spotify metadata linking (`/spotify`), per-server bot profile (`/setup botprofile`), Qobuz/JioSaavn metadata resolvers, TTS disk caching, actionable `/play` error guidance, 24/7 persistence/restore tests, explicit Orchestra `/play` free-worker routing test, core 5-locale localization wiring. Competitor parity table updated. |
+| Phase 4: UX, performance & code health | Complete (test verified; simulated benchmark only) | Split oversized modules (`player.py`, `routes.py`, `ActivityApp.tsx`, `LivePlayerConsole.tsx` all now <3,000 lines); accessibility (shortcuts do not hijack inputs/buttons/modals, focus-trapped/restored modals, accessible names/tabs/pressed states, reduced motion), loading/empty/error/retry states, mobile layout fixes; 1/10/50 simulated-guild benchmark script and documented results; Docker emoji asset resolution fix. |
+| Phase 5: Final verification | Complete (offline); live items not verified | Full checks passed: `szeckbot --check` 9/9 OK, pytest **456 passed** / **79%** coverage, ruff + format + mypy clean, sync/registry checks 0 drift, audio harness passed, pip-audit clean (1 ignored CVE), npm test 26/26 + tsc + eslint + production build + npm audit 0, Docker image build passed and in-image `--check` 9/9 OK, Compose config valid for default and lavalink profiles. |
+
+**Not verified live in this environment:** Discord login/voice/DAVE E2EE audio, request-channel gateway intent, OAuth callbacks (Discord/Spotify) against real accounts, Last.fm API, Spotify Web API, Lavalink v4 nodes/DAVE handshake, Discord Activity iframe SDK, and real N-guild voice latency/RSS benchmarks. Follow `docs/MANUAL_TEST_PLAN.md` on a staging host.
+
 **Last Updated:** 2026-12-25  
 **Environment Note:** Full Python `3.12.16` dev venv (`.venv/`) and `deno 2.9.10` are installed in user space alongside Node.js `22.24.0`, npm `10.9.9`, FFmpeg `4.4.2`, and `libopus 1.3.1`. No `.git`, Docker daemon, `.env`, `DISCORD_TOKEN`, or `SZECKBOT_DEV_GUILD_ID` is present in this workspace. Items requiring Docker, Lavalink v4, or a live Discord bot token/Activity iframe are explicitly marked **Not Verified** below.
 

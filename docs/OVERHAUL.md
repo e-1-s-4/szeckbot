@@ -87,15 +87,15 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 | Clean collapsed `v1` SQLite schema (13 tables) | **works** | Verified in-memory via `sqlite3`; `migrations.py`, `tests/test_database.py`, `DeploymentGuide.tsx`, `docs/ARCHITECTURE.md`, and `docs/PRIVACY.md` agree |
 | Next.js Companion Console (`/`) & Activity (`/activity`) build | **works** | Strict live-only setup checklist + quick-jump controls; verified with `tsc --noEmit`, `eslint`, `NODE_ENV=production npm run build` |
 | Next.js `/api/bot/[...path]` Range proxy | **works** | Updated to forward `range` / `content-length` / `content-range` / `accept-ranges`; end-to-end stream seek untested without running Python API |
-| Disk audio cache (`src/szeckbot/audio/disk_cache.py`) | **partial** | Built, config-driven (`SZECKBOT_DISK_CACHE_DIR`, `SZECKBOT_DISK_CACHE_MAX_MB`), wired on `Szeckbot.disk_cache`, and stdlib unit-tested (`tests/test_disk_cache_and_lastfm.py`); live voice playback download-to-cache hook pending |
-| Last.fm scrobbling client (`src/szeckbot/providers/lastfm.py`) | **partial** | Built, config-driven (`SZECKBOT_LASTFM_API_KEY`, `SZECKBOT_LASTFM_API_SECRET`), wired on `Szeckbot.lastfm_client`, and stdlib unit-tested (`build_api_sig`, `is_scrobble_eligible`); user OAuth `auth.getSession` token storage/linking pending |
-| Voice permission checks (`LavalinkVoiceClient` parity) | **partial** | `_is_connected_voice_client()` fix + unit test added in `tests/test_overhaul_launch_fixes.py`; `pytest` not run (no Python 3.12+ / `discord.py`) |
+| Disk audio cache (`src/szeckbot/audio/disk_cache.py`) | **partial (TTS only)** | Built, config-driven (`SZECKBOT_DISK_CACHE_DIR`, `SZECKBOT_DISK_CACHE_MAX_MB`), wired on `Szeckbot.disk_cache`, unit-tested (`tests/test_disk_cache_and_lastfm.py`), and now used by `/tts` to reuse synthesized WAVs (`tests/test_playback_cog_extra.py`); full stream download-to-cache write-through is **not implemented** |
+| Last.fm scrobbling client (`src/szeckbot/providers/lastfm.py`) | **implemented (test verified)** | `/lastfm link\|status\|unlink` (`auth.getToken`/`auth.getSession`), encrypted-at-rest session keys, Now Playing updates and eligible scrobbling; `tests/test_lastfm.py` — live Last.fm API not verified |
+| Voice permission checks (`LavalinkVoiceClient` parity) | **works (test verified)** | `_is_connected_voice_client()` fix + unit test in `tests/test_overhaul_launch_fixes.py`; full offline `pytest` now runs with Python 3.12.3 + `discord.py` 2.7.1 |
 | Slash command naming consistency | **kept as-is** | Existing `snake_case` / `kebab-case` names intentionally preserved per decision; governed by single registry |
 | Discord Components V2 UI (`player_card.py`) & Application Emojis (`assets.py`) | **untested** | Present in repo; live rendering & Pillow preview script require Python `3.12+` + `discord.py>=2.7.1` + `Pillow` |
 | Live YouTube / SoundCloud / Radio / Spotify metadata resolution | **untested** | Requires `yt-dlp[default]` + `deno` + outbound access |
 | Multi-Bot Orchestra & Lavalink v4.2+/v4.3+ failover | **untested** | Requires `DISCORD_TOKEN` + `SZECKBOT_WORKER_TOKENS` + Lavalink node |
 | Voice ducking under DAVE | **untested** | Not implemented; `discord.py` receive/DAVE speaking detection remains unverified |
-| 500-track soak & 50-guild event loop lag benchmark | **untested** | Requires Python `3.12+` environment with `discord.py` and `pytest` |
+| 500-track soak & 50-guild event loop lag benchmark | **simulated only** | `scripts/benchmark_simulated_guilds.py` measures 1/10/50 simulated-guild queue/control-plane workloads (see `docs/BENCHMARKS.md`); no live voice/gateway soak benchmark has been run |
 
 ---
 
@@ -138,7 +138,7 @@ Executed via `python3 scripts/verify_audio_harness.py` against a local `Threadin
 | Phase 4: Single Registry & Zero-Drift CI | **done** | `commands_registry.py`, `generate_command_registry.py`, `check_sync.py` (27 presets incl. `README.md`, 46 commands, 91 subcommands, 46 env vars), wired into `.github/workflows/ci.yml` |
 | Phase 5: Clean Schema (`v1`) & Docs Sync | **done** | Collapsed 13-table `v1` schema; synced `DeploymentGuide.tsx`, `ARCHITECTURE.md`, `PRIVACY.md`, `FILTER_MATRIX.md`, `README.md`, `MANUAL_TEST_PLAN.md` |
 | Phase 6: Web Console & Activity Polish | **done** | Live-only 3-step setup checklist + quick jumps; `FilterStudio` 27 DSP notes; Activity pitch slider `max={2.0}` |
-| Phase 7: New Listener Features (Cache & Last.fm) | **partial** | `DiskAudioCache` and `LastFmClient` built, config-driven, wired into `Szeckbot`, and unit-tested; live stream cache write-through and user Last.fm OAuth linking remain |
+| Phase 7: New Listener Features (Cache & Last.fm) | **partial** | `LastFmClient` + per-user linking/scrobbling complete (test verified); `DiskAudioCache` wired to `/tts` cache, while full stream cache write-through remains unimplemented |
 | Phase 8: Live Host Verification | **untested** | Requires Python `3.12+` host with `ruff`, `mypy`, `pytest`, `deno`, `DISCORD_TOKEN`, and `SZECKBOT_DEV_GUILD_ID` |
 
 ---

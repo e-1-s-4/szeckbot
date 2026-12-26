@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased] - 2026-12-25
+
+### Added
+- **Last.fm integration:** `/lastfm link|status|unlink`, encrypted-at-rest session-key storage (PyNaCl SecretBox), Now Playing updates, eligible scrobbling, privacy export/delete integration, and preflight diagnostics.
+- **Optional Spotify playlist linking (metadata-only):** `/spotify link|status|unlink|playlists|play`, HMAC-signed user-bound OAuth state, encrypted access/refresh tokens, token refresh, current `/playlists/{id}/items` metadata reads, callback route, privacy integration, and clear Spotify Premium/development-mode quota guidance. Spotify audio is never downloaded or streamed.
+- **Per-server bot profile:** `/setup botprofile` sets/clears server nickname, avatar, banner, and bio with image validation, Manage Server guard, audit logging, and actionable Discord errors.
+- **More metadata-only providers:** Qobuz and JioSaavn link resolution alongside Spotify, Apple Music, Deezer, Tidal, and Amazon Music.
+- **Localization & onboarding:** Expanded user/guild locale wiring for core playback, queue, filter, favorites, setup, and `/start` responses; per-server cleanup and zero-setup defaults covered by tests.
+
+### Fixed & Hardened
+- **Compose & packaging:** default Compose startup no longer requires Lavalink secrets; `lavalink/entrypoint.sh` rejects missing/default passwords; CI validates both Compose profiles; npm is the sole lockfile/package manager with unused dependencies removed, `zod` overridden, clean audit, and self-hosted fonts. Docker preflight now resolves bundled emoji assets from `SZECKBOT_ASSETS_DIR`/process cwd (fixing installed-wheel Docker layouts).
+- **Message Content Intent:** configurable `SZECKBOT_MESSAGE_CONTENT_INTENT` (default `false`), clear `PrivilegedIntentsRequired` exit message, request-channel refusal with portal/env instructions, and startup warnings for existing request channels.
+- **Phase 2 bug sweep:** queue dedupe/leave-cleanup permissions, snapshot/import validation and SSRF/moderation/quota checks, interaction deferral edge cases, search/onboarding request-channel guards, phantom voice-state players, request-channel cooldown, corrupt filter preset fallbacks, autoplay mode validation, idle-fallback validation, OAuth redirect handling, and forward migration coverage.
+- **Reliability:** wired `DiskAudioCache` to `/tts` cached synthesis; actionable `/play` queue error guidance; 24/7 session persistence/restore and empty-channel hold tests; explicit Orchestra `/play` free-worker routing test.
+
+### UX, Accessibility & Code Health
+- Split oversized modules: `audio/player.py` (Last.fm/voice diagnostics mixins), `web/routes.py` (route helpers + Lavalink/settings-quiz mixins), `components/activity/ActivityApp.tsx` (shared/queue/info tab components), and `components/dashboard/LivePlayerConsole.tsx` (settings panel + shortcuts dialog).
+- Fixed keyboard shortcuts firing while typing/focusing controls or behind modals; added modal focus traps/restoration, Escape handling, accessible labels/tabs/pressed states, reduced-motion handling, loading/empty/error/retry states for lyrics/search/library/settings, clearer error alerts, retry recovery screens, mobile-safe footer spacing, and larger touch targets.
+- Added `scripts/benchmark_simulated_guilds.py` for repeatable 1/10/50 simulated-guild control-plane measurements; results recorded in `docs/BENCHMARKS.md`.
+
+
 ## [2.5.1] - 2026-12-25
 
 ### Security, Audio, Queue & Parity Hardening
