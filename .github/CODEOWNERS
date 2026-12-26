@@ -1,0 +1,8 @@
+# Default owner for all files in the repository.
+* @e-1-s-4
+
+# Security-sensitive modules and workflows.
+/SECURITY.md @e-1-s-4
+/.github/ @e-1-s-4
+/src/szeckbot/security/ @e-1-s-4
+/src/szeckbot/web/auth.py @e-1-s-4

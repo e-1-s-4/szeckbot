@@ -613,7 +613,11 @@ export default function SzeckbotCompanionPage() {
       )}
 
       {/* Main Content */}
-      <main className={`mx-auto max-w-6xl px-4 py-6 sm:px-6 ${showMiniBar ? "pb-24" : ""}`}>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`mx-auto max-w-6xl px-4 py-6 sm:px-6 focus:outline-none ${showMiniBar ? "pb-24" : ""}`}
+      >
         {activeTab === "player" && (
           <LivePlayerConsole
             auth={auth}

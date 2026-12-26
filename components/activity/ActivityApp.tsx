@@ -1836,9 +1836,16 @@ export function ActivityApp() {
       : null;
 
   return (
-    <div className="relative mx-auto max-w-4xl px-3 py-4 sm:px-5 space-y-4">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="relative mx-auto max-w-4xl px-3 py-4 sm:px-5 space-y-4 focus:outline-none"
+    >
       {/* Floating Reaction Burst Layer */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-20 z-40 h-44 overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 bottom-20 z-40 h-44 overflow-hidden"
+      >
         {bursts.map((b) => (
           <div
             key={b.id}
@@ -2605,6 +2612,6 @@ export function ActivityApp() {
           />
         </>
       )}
-    </div>
+    </main>
   );
 }

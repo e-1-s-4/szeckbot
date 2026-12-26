@@ -1,0 +1,18 @@
+name: Documentation Improvement
+description: Suggest fixes, clarifications, or translations for Szeckbot docs.
+labels: ["documentation"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: File or section
+      placeholder: e.g., README.md — Quick Start, docs/RUNBOOK.md
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What should be improved?
+      description: Describe outdated steps, missing details, or confusing wording.
+    validations:
+      required: true

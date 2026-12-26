@@ -1,0 +1,49 @@
+name: Accessibility Report
+description: Report a keyboard navigation, screen reader, contrast, or motion barrier in Szeckbot.
+labels: ["accessibility", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping make Szeckbot accessible to everyone. Review our [ACCESSIBILITY.md](../../ACCESSIBILITY.md) for current support details.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      options:
+        - Companion Web Console (/)
+        - Discord Activity (/activity)
+        - Discord Slash Commands / Interactive Panels
+        - Documentation / README
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Accessibility category
+      options:
+        - Keyboard navigation / focus trap
+        - Screen reader / ARIA labels
+        - Color contrast / typography
+        - Motion / animations (prefers-reduced-motion)
+        - Mobile / zoom / reflow
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description of the barrier
+      description: Explain what you tried to do and what prevented you from completing it.
+    validations:
+      required: true
+  - type: textarea
+    id: assistive_tech
+    attributes:
+      label: Browser, OS & assistive technology
+      placeholder: e.g., Firefox 135 + NVDA 2025.1 on Windows 11, or VoiceOver on iOS Safari
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested fix (optional)
+      description: Share any ideas for improving the experience.

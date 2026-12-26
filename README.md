@@ -316,9 +316,12 @@ Please review [**SECURITY.md**](SECURITY.md) for responsible vulnerability repor
 
 ---
 
-## Contributing
+## Community & Contributing
 
-Contributions are welcome! Please read our [**Contributing Guide**](CONTRIBUTING.md) and [**Code of Conduct**](CODE_OF_CONDUCT.md) before opening a pull request or issue.
+Contributions are welcome! Please review our project health guides before opening an issue or pull request:
+
+- [**Contributing Guide**](CONTRIBUTING.md) · [**Code of Conduct**](CODE_OF_CONDUCT.md) · [**Governance**](GOVERNANCE.md)
+- [**Support & Troubleshooting**](SUPPORT.md) · [**Accessibility Statement**](ACCESSIBILITY.md) · [**Security Policy**](SECURITY.md)
 
 ---
 
