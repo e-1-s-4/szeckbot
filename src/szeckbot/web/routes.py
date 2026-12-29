@@ -382,11 +382,31 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         return f"{self.bot.config.public_url}/api/bot/auth/callback"
 
     def _require_loopback_or_session(self, request: web.Request) -> None:
-        """Allow local automation/assistants on loopback without leaking data over public binds."""
+        """Allow local Prometheus scraping on loopback; public feeds require a session."""
         remote = (request.remote or "").strip().lower()
         if remote in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
             return
         _ = self._require_session(request)
+
+    async def _authorized_claim_guild_ids(
+        self, sess: WebSession, candidate_ids: set[int]
+    ) -> set[int]:
+        """Intersect OAuth guild claims with live membership for this session."""
+        claimed = set(sess.guilds)
+        if sess.bound_guild_id is not None:
+            claimed &= {sess.bound_guild_id}
+        authorized: set[int] = set()
+        get_guild = getattr(self.bot, "get_guild", None)
+        if not callable(get_guild):
+            return authorized
+        for gid in candidate_ids & claimed:
+            guild = get_guild(gid)
+            if guild is None:
+                continue
+            member = await resolve_guild_member(guild, sess.user_id)
+            if member is not None:
+                authorized.add(gid)
+        return authorized
 
     async def live_probe(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "status": "alive"})
@@ -447,81 +467,111 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         )
 
     async def public_now_playing(self, request: web.Request) -> web.Response:
-        """Read-only loopback JSON feed of currently active tracks (zero secrets)."""
-        self._require_loopback_or_session(request)
+        """Authenticated read-only JSON feed of active tracks in the caller's guilds."""
+        sess = self._require_session(request)
         players_mgr = getattr(self.bot, "players", None)
         all_players = (
             players_mgr.all_players()
             if players_mgr is not None and callable(getattr(players_mgr, "all_players", None))
             else []
         )
+        candidate_guild_ids = {int(getattr(player, "guild_id", 0) or 0) for player in all_players}
+        authorized_guild_ids = await self._authorized_claim_guild_ids(sess, candidate_guild_ids)
         sessions: list[dict[str, Any]] = []
         for player in all_players:
-            cur = getattr(player, "current", None)
+            guild_id = int(getattr(player, "guild_id", 0) or 0)
+            if guild_id not in authorized_guild_ids:
+                continue
+            cur = player.current
             if cur is None:
                 continue
-            track = getattr(cur, "track", None)
+            meta = cur.metadata
             sessions.append(
                 {
-                    "guildId": str(getattr(player, "guild_id", "")),
-                    "state": getattr(getattr(player, "state", None), "value", "unknown"),
-                    "title": getattr(track, "title", "") if track else "",
-                    "artist": getattr(track, "artist", "") if track else "",
-                    "provider": getattr(track, "provider", "") if track else "",
-                    "duration": getattr(track, "duration", None) if track else None,
-                    "positionSeconds": round(
-                        float(getattr(player, "elapsed_seconds", 0.0) or 0.0), 1
-                    ),
-                    "requesterName": getattr(cur, "requester_name", ""),
+                    "guildId": str(guild_id),
+                    "state": player.state.value,
+                    "title": meta.title,
+                    "artist": meta.artist,
+                    "provider": meta.provider,
+                    "duration": meta.duration,
+                    "positionSeconds": round(float(player.playback_position()), 1),
+                    "requesterName": cur.requester_name,
                 }
             )
         return web.json_response({"ok": True, "active": len(sessions), "sessions": sessions})
 
     async def public_top_songs(self, request: web.Request) -> web.Response:
-        """Read-only loopback JSON feed of top played songs across SQLite history."""
-        self._require_loopback_or_session(request)
+        """Authenticated read-only JSON feed of top played songs in the caller's guilds."""
+        sess = self._require_session(request)
         limit = max(1, min(50, _safe_int(request.query.get("limit"), "limit", default=10)))
         db = getattr(self.bot, "db", None)
         items: list[dict[str, Any]] = []
-        if db is not None and getattr(db, "conn", None) is not None:
+        claimed = set(sess.guilds)
+        if sess.bound_guild_id is not None:
+            claimed &= {sess.bound_guild_id}
+        if db is not None and getattr(db, "conn", None) is not None and claimed:
             try:
                 cur = await db.conn.execute(
-                    "SELECT title, artist, provider, COUNT(*) AS plays "
-                    "FROM play_history GROUP BY track_key ORDER BY plays DESC LIMIT ?",
-                    (limit,),
+                    "SELECT DISTINCT guild_id FROM play_history "
+                    "WHERE guild_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(claimed)),),
                 )
-                rows = await cur.fetchall()
-                items = [
-                    {
-                        "title": str(r[0]),
-                        "artist": str(r[1]),
-                        "provider": str(r[2]),
-                        "plays": int(r[3]),
-                    }
-                    for r in rows
-                ]
+                candidate_ids = {int(r[0]) for r in await cur.fetchall()}
+                authorized = await self._authorized_claim_guild_ids(sess, candidate_ids)
+                if authorized:
+                    cur = await db.conn.execute(
+                        "SELECT title, artist, provider, COUNT(*) AS plays "
+                        "FROM play_history "
+                        "WHERE guild_id IN (SELECT value FROM json_each(?)) "
+                        "GROUP BY track_key, title, artist, provider "
+                        "ORDER BY plays DESC LIMIT ?",
+                        (json.dumps(sorted(authorized)), limit),
+                    )
+                    rows = await cur.fetchall()
+                    items = [
+                        {
+                            "title": str(r[0]),
+                            "artist": str(r[1]),
+                            "provider": str(r[2]),
+                            "plays": int(r[3]),
+                        }
+                        for r in rows
+                    ]
             except Exception as exc:
-                logger.debug("public_top_songs query failed: %s", exc)
+                logger.warning("public_top_songs query failed: %s", exc)
         return web.json_response({"ok": True, "songs": items})
 
     async def public_top_requesters(self, request: web.Request) -> web.Response:
-        """Read-only loopback JSON feed of top requesters by play count."""
-        self._require_loopback_or_session(request)
+        """Authenticated read-only JSON feed of top requesters in the caller's guilds."""
+        sess = self._require_session(request)
         limit = max(1, min(50, _safe_int(request.query.get("limit"), "limit", default=10)))
         db = getattr(self.bot, "db", None)
         items: list[dict[str, Any]] = []
-        if db is not None and getattr(db, "conn", None) is not None:
+        claimed = set(sess.guilds)
+        if sess.bound_guild_id is not None:
+            claimed &= {sess.bound_guild_id}
+        if db is not None and getattr(db, "conn", None) is not None and claimed:
             try:
                 cur = await db.conn.execute(
-                    "SELECT requester_id, COUNT(*) AS plays "
-                    "FROM play_history WHERE requester_id > 0 "
-                    "GROUP BY requester_id ORDER BY plays DESC LIMIT ?",
-                    (limit,),
+                    "SELECT DISTINCT guild_id FROM play_history "
+                    "WHERE guild_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(claimed)),),
                 )
-                rows = await cur.fetchall()
-                items = [{"requesterId": str(r[0]), "plays": int(r[1])} for r in rows]
+                candidate_ids = {int(r[0]) for r in await cur.fetchall()}
+                authorized = await self._authorized_claim_guild_ids(sess, candidate_ids)
+                if authorized:
+                    cur = await db.conn.execute(
+                        "SELECT user_id, COUNT(*) AS plays "
+                        "FROM play_history "
+                        "WHERE user_id > 0 "
+                        "AND guild_id IN (SELECT value FROM json_each(?)) "
+                        "GROUP BY user_id ORDER BY plays DESC LIMIT ?",
+                        (json.dumps(sorted(authorized)), limit),
+                    )
+                    rows = await cur.fetchall()
+                    items = [{"requesterId": str(r[0]), "plays": int(r[1])} for r in rows]
             except Exception as exc:
-                logger.debug("public_top_requesters query failed: %s", exc)
+                logger.warning("public_top_requesters query failed: %s", exc)
         return web.json_response({"ok": True, "requesters": items})
 
     async def health(self, request: web.Request) -> web.Response:

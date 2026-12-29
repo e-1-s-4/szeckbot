@@ -142,7 +142,12 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         command="/queue move / swap / jump",
         category="Queue",
         permission="Requester / DJ",
-        description="Reorder queued tracks or jump immediately to any upcoming item.",
+        description=(
+            "Reorder queued tracks or jump immediately to any upcoming item. Precedence: "
+            "/playnext stays first (newest first), manual/fair-queue order is the base, and "
+            "upvotes only bubble the voted track past lower-voted neighbours without crossing "
+            "/playnext or breaking fair-queue balance."
+        ),
     ),
     CommandRegistryEntry(
         command="/queue shuffle / smartshuffle / reverse",

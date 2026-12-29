@@ -402,7 +402,6 @@ export default function SzeckbotCompanionPage() {
 
   const handleLogin = () => {
     // Full-page redirect required for the backend OAuth handshake API route.
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = "/api/bot/auth/login";
   };
 
