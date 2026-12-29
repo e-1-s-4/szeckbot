@@ -61,7 +61,9 @@ class TestPlayerSourceInvariants(unittest.TestCase):
     def test_lavalink_set_volume_not_capped_at_150(self) -> None:
         src = (ROOT / "src/szeckbot/audio/player.py").read_text(encoding="utf-8")
         self.assertNotIn("min(150, clamped)", src)
-        self.assertIn("await ll.set_volume(self.guild_id, clamped)", src)
+        self.assertIn("clamped = max(0, min(200, volume))", src)
+        self.assertIn("effective = self.ducking.effective_volume(clamped)", src)
+        self.assertIn("await ll.set_volume(self.guild_id, effective)", src)
 
     def test_orchestra_worker_label_no_off_by_one(self) -> None:
         src = (ROOT / "src/szeckbot/audio/player.py").read_text(encoding="utf-8")

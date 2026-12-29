@@ -565,7 +565,7 @@ def check_discord_token_online(
         "Authorization": f"Bot {token.strip()}",
         "User-Agent": "Szeckbot-Preflight (https://github.com/e-1-s-4/szeckbot)",
     }
-    req = urllib.request.Request("https://discord.com/api/v10/users/@me", headers=headers)  # noqa: S310
+    req = urllib.request.Request("https://discord.com/api/v10/users/@me", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:  # noqa: S310
             data = json.loads(resp.read().decode("utf-8"))
@@ -605,7 +605,7 @@ def check_discord_token_online(
             )
         ]
 
-    app_req = urllib.request.Request(  # noqa: S310
+    app_req = urllib.request.Request(
         "https://discord.com/api/v10/oauth2/applications/@me", headers=headers
     )
     try:
@@ -641,8 +641,15 @@ def check_discord_token_online(
                         required=False,
                     )
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        results.append(
+            DiagnosticCheck(
+                name="discord_intents",
+                status="warn",
+                detail=f"Could not verify Discord application intents online ({exc})",
+                required=False,
+            )
+        )
     return results
 
 

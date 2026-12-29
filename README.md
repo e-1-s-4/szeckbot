@@ -88,7 +88,8 @@ Full command matrix: [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) · Competitor comp
 - **Architecture & operations:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/RUNBOOK.md`](docs/RUNBOOK.md) · [`docs/persistence.md`](docs/persistence.md)
 - **Discord Activity & YouTube resilience:** [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md) · [`docs/youtube.md`](docs/youtube.md)
 - **Live verification & open items:** [`PROGRESS.md`](PROGRESS.md) · [`docs/LIVE_VERIFICATION.md`](docs/LIVE_VERIFICATION.md) · [`docs/MANUAL_TEST_PLAN.md`](docs/MANUAL_TEST_PLAN.md)
-- **Contributing & security:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`ACCESSIBILITY.md`](ACCESSIBILITY.md)
+- **Filter presets (27):** `off`, `bassboost`, `bassboost high`, `nightcore`, `vaporwave`, `daycore`, `chipmunk`, `8d`, `tremolo`, `vibrato`, `party`, `karaoke`, `treble`, `soft`, `slowed reverb`, `loudnorm`, `vocal boost`, `compressor`, `wide`, `mono`, `echo`, `lofi`, `electronic`, `pop`, `rock`, `jazz`, `classical`.
+- **Contributing & security:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`SUPPORT.md`](SUPPORT.md) · [`GOVERNANCE.md`](GOVERNANCE.md) · [`ACCESSIBILITY.md`](ACCESSIBILITY.md)
 
 ## License
 

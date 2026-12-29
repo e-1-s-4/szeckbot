@@ -994,9 +994,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                     max_bytes=max_entry_bytes,
                 )
                 if status == 200 and body:
-                    await asyncio.to_thread(
-                        disk_cache.put_bytes, key, body, suffix=suffix
-                    )
+                    await asyncio.to_thread(disk_cache.put_bytes, key, body, suffix=suffix)
             except Exception as exc:
                 logger.debug("Track disk cache fill skipped for %s: %s", key, exc)
             finally:

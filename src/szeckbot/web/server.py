@@ -23,12 +23,34 @@ if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
 
 logger = logging.getLogger(__name__)
+_WEB_UPSTREAM_KEY = web.AppKey("web_upstream", dict[str, int | None])
 
 _PROXY_SKIP_REQ_HEADERS = frozenset(
-    {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "host"}
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+    }
 )
 _PROXY_SKIP_RESP_HEADERS = frozenset(
-    {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "content-encoding", "content-length"}
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "content-encoding",
+        "content-length",
+    }
 )
 
 
@@ -110,14 +132,16 @@ def create_web_app(
     router.register(app)
     app.router.add_get("/ws", hub.handle_ws)
 
-    app["web_upstream_port"] = web_upstream_port
+    app[_WEB_UPSTREAM_KEY] = {"port": web_upstream_port}
 
     async def _proxy_to_next(request: web.Request) -> web.StreamResponse:
-        upstream_port = request.app.get("web_upstream_port")
+        upstream_port = request.app[_WEB_UPSTREAM_KEY].get("port")
         if not upstream_port:
             raise web.HTTPNotFound()
         # Prevent recursive forwarding onto embedded Python API routes.
-        if request.path.startswith(("/api/health", "/api/v1/", "/live", "/ready", "/metrics", "/ws")):
+        if request.path.startswith(
+            ("/api/health", "/api/v1/", "/live", "/ready", "/metrics", "/ws")
+        ):
             raise web.HTTPNotFound()
         if request.path.startswith("/api/") and not (
             request.path.startswith("/api/bot/") or request.path == "/api/status"
@@ -213,7 +237,7 @@ class WebServerManager:
                 start_new_session=True,
             )
             self.web_port = web_port
-            self.app["web_upstream_port"] = web_port
+            self.app[_WEB_UPSTREAM_KEY]["port"] = web_port
             logger.info(
                 "Szeckbot Web Console/Activity started on http://%s:%d (pid=%d)",
                 web_host,
@@ -224,13 +248,13 @@ class WebServerManager:
             logger.error("Failed to start Next.js web console (%s): %s", server_js, exc)
             self._web_proc = None
             self.web_port = None
-            self.app["web_upstream_port"] = None
+            self.app[_WEB_UPSTREAM_KEY]["port"] = None
 
     async def _stop_web_console(self) -> None:
         proc = self._web_proc
         self._web_proc = None
         self.web_port = None
-        self.app["web_upstream_port"] = None
+        self.app[_WEB_UPSTREAM_KEY]["port"] = None
         if proc is None or proc.poll() is not None:
             return
         with contextlib.suppress(ProcessLookupError, OSError):

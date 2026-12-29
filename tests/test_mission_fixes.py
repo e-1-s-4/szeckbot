@@ -16,8 +16,8 @@ from szeckbot.audio.ducking import VoiceDuckingController, supports_dave_voice_r
 from szeckbot.config import BotConfig
 from szeckbot.diagnostics import check_discord_token_online
 from szeckbot.ui.player_card import (
-    DEFAULT_ACCENT_COLOR,
     _ACCENT_CACHE,
+    DEFAULT_ACCENT_COLOR,
     get_cached_accent_color,
     populate_accent_color,
 )
