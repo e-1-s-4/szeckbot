@@ -180,6 +180,7 @@ class DiskAudioCache:
                 try:
                     path.unlink(missing_ok=True)
                     self._play_counts.pop(path.name, None)
+                    self._checksums.pop(path.name, None)
                     removed += 1
                 except OSError:
                     pass
@@ -205,6 +206,7 @@ class DiskAudioCache:
                 try:
                     path.unlink(missing_ok=True)
                     self._play_counts.pop(path.name, None)
+                    self._checksums.pop(path.name, None)
                     total -= st.st_size
                     removed += 1
                 except OSError:
@@ -260,7 +262,11 @@ class DiskAudioCache:
         with self._lock:
             self._load_meta_unlocked()
             self._root.mkdir(parents=True, exist_ok=True)
-            self._prune_unlocked(reserve_bytes=len(payload))
+            existing_size = 0
+            with contextlib.suppress(OSError):
+                if dest.is_file():
+                    existing_size = dest.stat().st_size
+            self._prune_unlocked(reserve_bytes=max(0, len(payload) - existing_size))
             fd, tmp_name = tempfile.mkstemp(prefix=".szeck_", suffix=".part", dir=self._root)
             tmp_path = Path(tmp_name)
             try:
@@ -286,7 +292,11 @@ class DiskAudioCache:
         with self._lock:
             self._load_meta_unlocked()
             self._root.mkdir(parents=True, exist_ok=True)
-            self._prune_unlocked(reserve_bytes=size)
+            existing_size = 0
+            with contextlib.suppress(OSError):
+                if dest.is_file():
+                    existing_size = dest.stat().st_size
+            self._prune_unlocked(reserve_bytes=max(0, size - existing_size))
             fd, tmp_name = tempfile.mkstemp(prefix=".szeck_", suffix=".part", dir=self._root)
             os.close(fd)
             tmp_path = Path(tmp_name)
@@ -304,8 +314,13 @@ class DiskAudioCache:
     def remove(self, key: str, *, suffix: str = ".audio") -> bool:
         path = self._entry_path(key, suffix)
         with self._lock:
+            self._load_meta_unlocked()
             existed = path.exists()
             path.unlink(missing_ok=True)
+            removed_count = self._play_counts.pop(path.name, None)
+            removed_sha = self._checksums.pop(path.name, None)
+            if removed_count is not None or removed_sha is not None:
+                self._save_meta_unlocked()
             return existed
 
     def prune(self) -> int:
@@ -314,6 +329,7 @@ class DiskAudioCache:
 
     def clear(self) -> int:
         with self._lock:
+            self._load_meta_unlocked()
             removed = 0
             for path, _ in self._iter_entries_unlocked():
                 try:
@@ -321,6 +337,10 @@ class DiskAudioCache:
                     removed += 1
                 except OSError:
                     continue
+            if self._play_counts or self._checksums:
+                self._play_counts.clear()
+                self._checksums.clear()
+                self._save_meta_unlocked()
             return removed
 
     def stats(self) -> DiskCacheStats:

@@ -92,6 +92,7 @@ async def test_247_session_persist_restore_roundtrip(bot_config: BotConfig) -> N
     await bot2.db.connect()
     try:
         restored_channel = _voice_channel(9901)
+        restored_channel.connect = AsyncMock(return_value=FakeVoiceClient(restored_channel))
         restored_guild = FakeGuild(guild_id, "24/7 Guild", me=MagicMock())
         restored_guild.voice_channels = [restored_channel]
         bot2.get_guild = lambda gid: restored_guild if gid == guild_id else None  # type: ignore[method-assign]

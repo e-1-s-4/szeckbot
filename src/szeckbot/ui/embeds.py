@@ -205,16 +205,28 @@ def build_queue_embed(
             )
             t_link = _format_title_link(track.metadata.title, track.metadata.webpage_url)
             req = _format_requester(track.requester_id, track.requester_name)
-            lines.append(f"`{idx:02d}` **{t_link}** · `{dur}` — {req}")
+            vote_badge = f" · `▲{len(track.upvotes)}`" if track.upvotes else ""
+            lines.append(f"`{idx:02d}` **{t_link}** · `{dur}`{vote_badge} — {req}")
         sections.append("\n".join(lines))
     else:
         sections.append("### Up Next\n-# Queue is empty. Use `/play` to add tracks.")
 
     remaining = player.queue.total_duration_seconds()
+    current_left = 0
+    if (
+        player.current is not None
+        and not player.current.metadata.is_live
+        and player.current.metadata.duration
+    ):
+        current_left = max(0, int(player.current.metadata.duration - player.playback_position()))
+    total_wait = remaining + current_left
+    wait_label = (
+        f"**{format_compact_duration(total_wait)}** total"
+        if current_left > 0
+        else f"**{format_compact_duration(remaining)}** remaining"
+    )
     summary = (
-        f"-# **{len(items)}** queued  ·  "
-        f"**{format_compact_duration(remaining)}** remaining  ·  "
-        f"Loop **{player.loop_mode.value.title()}**"
+        f"-# **{len(items)}** queued  ·  {wait_label}  ·  Loop **{player.loop_mode.value.title()}**"
     )
     sections.append(summary)
 

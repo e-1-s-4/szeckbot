@@ -191,11 +191,15 @@ class MediaResolver:
                     if sc_allowed and (
                         not yt_allowed or self._ytdlp.default_search_source == "soundcloud"
                     ):
-                        return await self._resolve_soundcloud_alternative(
-                            title=meta.title,
-                            artist=meta.artist,
-                            target_duration=meta.duration,
-                        )
+                        try:
+                            return await self._resolve_soundcloud_alternative(
+                                title=meta.title,
+                                artist=meta.artist,
+                                target_duration=meta.duration,
+                            )
+                        except (TrackNotFoundError, TrackUnavailableError):
+                            if not yt_allowed:
+                                raise
                     best = await self._ytdlp.search_best_match(
                         title=meta.title,
                         artist=meta.artist,

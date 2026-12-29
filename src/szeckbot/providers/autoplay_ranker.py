@@ -54,7 +54,7 @@ def _attr(item: Any, name: str) -> str:
     return str(val or "").strip()
 
 
-def rank_autoplay_candidates[T](
+def _score_autoplay_candidates[T](
     candidates: Sequence[T],
     *,
     seed_artist: str = "",
@@ -65,14 +65,7 @@ def rank_autoplay_candidates[T](
     recent_titles: Iterable[str] = (),
     recent_artists: Sequence[str] = (),
     preferred_artists: Iterable[str] = (),
-) -> list[T]:
-    """Rank autoplay candidates with taste steering, artist cooldown, and deduplication.
-
-    Candidates matching excluded URLs/track IDs are removed when alternatives exist.
-    Normalized disliked/early-skipped artists and recently played normalized titles
-    are heavily downweighted so re-uploads and ``Artist - Topic`` variants do not slip
-    past user taste signals.
-    """
+) -> list[tuple[float, int, T]]:
     if not candidates:
         return []
 
@@ -109,7 +102,8 @@ def rank_autoplay_candidates[T](
 
     for idx, cand in filtered:
         artist_key = normalize_artist_key(_attr(cand, "artist"))
-        title_key = normalize_title_key(_attr(cand, "title"))
+        raw_title = _attr(cand, "title")
+        title_key = normalize_title_key(raw_title)
 
         # Preserve subtle provider relevance ordering (earlier = slightly higher).
         score = max(0.0, 6.0 - (idx * 0.6))
@@ -138,7 +132,22 @@ def rank_autoplay_candidates[T](
                 score -= 12.0
             else:
                 score += 6.0
-        else:  # balanced, chill
+        elif norm_mode == "chill":
+            if artist_key and artist_key == immediate_artist:
+                score -= 16.0
+            elif artist_key and artist_key in recent_artist_set:
+                score -= 8.0
+            lower_title = raw_title.lower()
+            if any(
+                hint in lower_title
+                for hint in ("acoustic", "chill", "lofi", "lo-fi", "ambient", "piano", "soft")
+            ):
+                score += 5.0
+            if any(
+                hint in lower_title for hint in ("bass boost", "nightcore", "hardstyle", "sped up")
+            ):
+                score -= 12.0
+        else:  # balanced
             if artist_key and artist_key == immediate_artist:
                 score -= 16.0
             elif artist_key and artist_key in recent_artist_set:
@@ -156,7 +165,42 @@ def rank_autoplay_candidates[T](
         scored.append((score, idx, cand))
 
     scored.sort(key=lambda entry: (-entry[0], entry[1]))
-    return [entry[2] for entry in scored]
+    return scored
+
+
+def rank_autoplay_candidates[T](
+    candidates: Sequence[T],
+    *,
+    seed_artist: str = "",
+    mode: str = "balanced",
+    exclude_urls: Iterable[str] = (),
+    exclude_track_ids: Iterable[str] = (),
+    skipped_artists: Iterable[str] = (),
+    recent_titles: Iterable[str] = (),
+    recent_artists: Sequence[str] = (),
+    preferred_artists: Iterable[str] = (),
+) -> list[T]:
+    """Rank autoplay candidates with taste steering, artist cooldown, and deduplication.
+
+    Candidates matching excluded URLs/track IDs are removed when alternatives exist.
+    Normalized disliked/early-skipped artists and recently played normalized titles
+    are heavily downweighted so re-uploads and ``Artist - Topic`` variants do not slip
+    past user taste signals.
+    """
+    return [
+        entry[2]
+        for entry in _score_autoplay_candidates(
+            candidates,
+            seed_artist=seed_artist,
+            mode=mode,
+            exclude_urls=exclude_urls,
+            exclude_track_ids=exclude_track_ids,
+            skipped_artists=skipped_artists,
+            recent_titles=recent_titles,
+            recent_artists=recent_artists,
+            preferred_artists=preferred_artists,
+        )
+    ]
 
 
 def choose_autoplay_candidate[T](
@@ -174,7 +218,7 @@ def choose_autoplay_candidate[T](
     rng: random.Random | None = None,
 ) -> T | None:
     """Rank autoplay candidates and select among the top non-disliked matches for variety."""
-    ranked = rank_autoplay_candidates(
+    scored = _score_autoplay_candidates(
         candidates,
         seed_artist=seed_artist,
         mode=mode,
@@ -185,28 +229,39 @@ def choose_autoplay_candidate[T](
         recent_artists=recent_artists,
         preferred_artists=preferred_artists,
     )
-    if not ranked:
+    if not scored:
         return None
 
     skipped_norm = {normalize_artist_key(a) for a in skipped_artists} - {""}
     recent_titles_norm = {normalize_title_key(t) for t in recent_titles} - {""}
 
     clean_pool = [
-        c
-        for c in ranked
-        if (normalize_artist_key(_attr(c, "artist")) not in skipped_norm)
-        and (normalize_title_key(_attr(c, "title")) not in recent_titles_norm)
+        (score, cand)
+        for score, _, cand in scored
+        if (normalize_artist_key(_attr(cand, "artist")) not in skipped_norm)
+        and (normalize_title_key(_attr(cand, "title")) not in recent_titles_norm)
     ]
     pool = (
         clean_pool
         if clean_pool
-        else [c for c in ranked if normalize_artist_key(_attr(c, "artist")) not in skipped_norm]
+        else [
+            (score, cand)
+            for score, _, cand in scored
+            if normalize_artist_key(_attr(cand, "artist")) not in skipped_norm
+        ]
     )
     if not pool:
-        pool = ranked
+        pool = [(score, cand) for score, _, cand in scored]
 
-    window_size = max(1, min(top_k, len(pool)))
-    top_slice = pool[:window_size]
+    # Do not let the variety window pull in heavily penalized recent/duplicate artists
+    # when markedly stronger candidates exist.
+    best_score = pool[0][0]
+    strong_pool = [cand for score, cand in pool if score >= best_score - 10.0]
+    if not strong_pool:
+        strong_pool = [pool[0][1]]
+
+    window_size = max(1, min(top_k, len(strong_pool)))
+    top_slice = strong_pool[:window_size]
     if len(top_slice) == 1:
         return top_slice[0]
 

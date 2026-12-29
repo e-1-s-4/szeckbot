@@ -61,6 +61,8 @@ async function proxyRequest(
     "content-type",
     "accept",
     "range",
+    "if-none-match",
+    "if-modified-since",
   ]) {
     const val = req.headers.get(key);
     if (val) {
@@ -133,6 +135,8 @@ async function proxyRequest(
     "content-range",
     "accept-ranges",
     "cache-control",
+    "etag",
+    "last-modified",
     "location",
     "retry-after",
     "content-disposition",

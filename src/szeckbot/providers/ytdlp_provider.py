@@ -52,6 +52,9 @@ _NOISY_VARIANTS = (
     "nightcore",
     "slowed",
     "reverb",
+    "sped up",
+    "bass boosted",
+    "remix",
     "8d",
     "karaoke",
     "instrumental",
@@ -845,6 +848,12 @@ class YtDlpProvider:
 
         task = asyncio.create_task(_execute())
         self._inflight_urls[dedupe_key] = task
+
+        def _cleanup_url_task(done_task: asyncio.Task[TrackMetadata | PlaylistResolution]) -> None:
+            if self._inflight_urls.get(dedupe_key) is done_task:
+                self._inflight_urls.pop(dedupe_key, None)
+
+        task.add_done_callback(_cleanup_url_task)
         try:
             return await asyncio.shield(task)
         finally:
@@ -919,6 +928,18 @@ class YtDlpProvider:
                             raise classified from exc
                         if isinstance(classified, BotCheckError) and not self._yt_fallback:
                             raise classified from exc
+                        if isinstance(classified, TrackUnavailableError):
+                            low_err = str(exc).lower()
+                            if any(
+                                tok in low_err
+                                for tok in (
+                                    "private video",
+                                    "copyright",
+                                    "removed",
+                                    "unsupported url",
+                                )
+                            ):
+                                raise classified from exc
                         continue
                 if info is not None:
                     break
@@ -944,6 +965,12 @@ class YtDlpProvider:
 
         task = asyncio.create_task(_execute())
         self._inflight_streams[cache_key] = task
+
+        def _cleanup_stream_task(done_task: asyncio.Task[TrackMetadata]) -> None:
+            if self._inflight_streams.get(cache_key) is done_task:
+                self._inflight_streams.pop(cache_key, None)
+
+        task.add_done_callback(_cleanup_stream_task)
         try:
             return await asyncio.shield(task)
         finally:
@@ -990,7 +1017,10 @@ class YtDlpProvider:
             try:
                 rel_source = "soundcloud" if self._youtube_disabled else "youtube"
                 searched = await self.search(search_query, limit=limit + 6, source=rel_source)
-                candidates.extend(searched)
+                if norm_mode in {"artist", "chill"}:
+                    candidates = [*searched, *candidates]
+                else:
+                    candidates.extend(searched)
             except Exception as exc:
                 logger.debug("Related search fallback failed: %s", exc)
 
@@ -1001,7 +1031,9 @@ class YtDlpProvider:
         artist_counts: dict[str, int] = {}
 
         for cand in candidates:
-            if cand.webpage_url in seen_urls or cand.track_id == track.track_id:
+            if cand.webpage_url in seen_urls or (
+                track.track_id and cand.track_id == track.track_id
+            ):
                 continue
             norm_title = normalize_match_text(cand.title)
             if norm_title and norm_title in seen_titles:

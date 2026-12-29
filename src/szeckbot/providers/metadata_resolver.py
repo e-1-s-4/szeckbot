@@ -65,18 +65,31 @@ class MetadataCollection:
     truncated: bool = False
 
 
+_AMAZON_MUSIC_HOST_RE = re.compile(
+    r"^music\.amazon\.(?:com|co\.uk|de|fr|es|it|co\.jp|ca|com\.au|com\.br|com\.mx|in|nl|se|pl|sg|sa|ae|eg|tr|com\.be)$"
+)
+_OG_PLATFORM_SUFFIX_RE = re.compile(
+    r"\s+(?:on\s+(?:Apple Music|Amazon Music|Spotify|TIDAL|Deezer)|\|\s*(?:Qobuz|JioSaavn|TIDAL|Deezer)|-\s*Listen on Deezer)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_amazon_music_host(host: str) -> bool:
+    return bool(_AMAZON_MUSIC_HOST_RE.fullmatch(host))
+
+
 def is_metadata_only_url(url: str) -> str | None:
     """Return provider key if URL is a metadata-only external link."""
-    host = (urlparse(url).hostname or "").lower()
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
     if host == "open.spotify.com" or host.endswith(".spotify.com"):
         return "spotify"
     if host == "music.apple.com":
         return "apple_music"
-    if host == "deezer.com" or host == "www.deezer.com":
+    if host == "deezer.com" or host.endswith(".deezer.com"):
         return "deezer"
     if host == "tidal.com" or host == "listen.tidal.com":
         return "tidal"
-    if host.startswith("music.amazon."):
+    if _is_amazon_music_host(host):
         return "amazon_music"
     if host in {"play.qobuz.com", "open.qobuz.com", "www.qobuz.com", "qobuz.com"}:
         return "qobuz"
@@ -375,10 +388,13 @@ class MetadataResolver:
                             validate_thumbnail_url(str(raw_col_cover)) if raw_col_cover else None
                         )
                         parsed: list[MetadataQuery] = []
+                        truncated_mid_page = False
                         pages = 0
                         while isinstance(raw_list, list) and raw_list and len(parsed) < max_items:
-                            for row in raw_list:
+                            for row_idx, row in enumerate(raw_list):
                                 if len(parsed) >= max_items:
+                                    if row_idx < len(raw_list):
+                                        truncated_mid_page = True
                                     break
                                 if not isinstance(row, dict):
                                     continue
@@ -433,8 +449,10 @@ class MetadataResolver:
                                 break
                             raw_list = n_data.get("data", [])
                             next_url = str(n_data.get("next") or "").strip()
-                        has_more = bool(next_url) or (
-                            isinstance(raw_list, list) and len(raw_list) > max_items
+                        has_more = (
+                            truncated_mid_page
+                            or bool(next_url)
+                            or (isinstance(raw_list, list) and len(raw_list) > max_items)
                         )
                         if parsed:
                             return MetadataCollection(
@@ -478,8 +496,8 @@ class MetadataResolver:
     async def _resolve_amazon_music(
         self, session: aiohttp.ClientSession, url: str
     ) -> MetadataQuery:
-        host = (urlparse(url).hostname or "").lower()
-        if not host.startswith("music.amazon."):
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+        if not _is_amazon_music_host(host):
             raise TrackNotFoundError("URL is not a valid Amazon Music link.")
         try:
             return await self._resolve_opengraph(
@@ -556,12 +574,15 @@ class MetadataResolver:
         if not og_title:
             raise TrackNotFoundError(f"No public track metadata found at {source_provider} link.")
 
-        title = og_title
+        title = _OG_PLATFORM_SUFFIX_RE.sub("", og_title).strip() or og_title
         artist = ""
-        if " by " in og_title:
-            left, right = og_title.rsplit(" by ", 1)
-            title = left.strip()
-            artist = right.split(" on Apple Music")[0].split(" on Amazon Music")[0].strip()
+        if " by " in title:
+            left, right = title.rsplit(" by ", 1)
+            candidate_title = left.strip()
+            candidate_artist = right.strip()
+            if candidate_title and candidate_artist:
+                title = candidate_title
+                artist = candidate_artist
         elif " - song and lyrics by " in og_desc.lower():
             parts = og_desc.split("·")
             if parts:

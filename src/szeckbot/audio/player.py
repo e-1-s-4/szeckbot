@@ -532,7 +532,15 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                     target_channel.connect(**connect_kwargs),
                     timeout=25.0,
                 )
-                if getattr(vc, "is_connected", lambda: False)():
+                is_connected_fn = getattr(vc, "is_connected", None)
+                connected_result = False
+                if callable(is_connected_fn) and not inspect.iscoroutinefunction(is_connected_fn):
+                    raw_connected = is_connected_fn()
+                    if inspect.iscoroutine(raw_connected):
+                        raw_connected.close()
+                    else:
+                        connected_result = bool(raw_connected)
+                if connected_result:
                     self._voice_generation += 1
                     if not want_lavalink and not opus_ok and isinstance(vc, discord.VoiceClient):
                         with contextlib.suppress(Exception):

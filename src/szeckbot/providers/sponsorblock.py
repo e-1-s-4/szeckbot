@@ -37,15 +37,22 @@ DEFAULT_CATEGORIES: tuple[str, ...] = ("music_offtopic", "intro", "outro")
 
 def extract_youtube_video_id(url: str) -> str | None:
     parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if "youtu.be" in host:
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host == "youtu.be":
         vid = parsed.path.lstrip("/").split("/")[0]
         return vid if _YT_ID_PATTERN.match(vid) else None
-    if "youtube" in host:
-        if parsed.path.startswith("/shorts/"):
-            parts = parsed.path.split("/")
-            vid = parts[2] if len(parts) > 2 else ""
-            return vid if _YT_ID_PATTERN.match(vid) else None
+    is_youtube_host = (
+        host == "youtube.com"
+        or host.endswith(".youtube.com")
+        or host == "youtube-nocookie.com"
+        or host.endswith(".youtube-nocookie.com")
+    )
+    if is_youtube_host:
+        for prefix in ("/shorts/", "/live/", "/embed/"):
+            if parsed.path.startswith(prefix):
+                parts = parsed.path.split("/")
+                vid = parts[2] if len(parts) > 2 else ""
+                return vid if _YT_ID_PATTERN.match(vid) else None
         qs = parse_qs(parsed.query)
         vid = (qs.get("v") or [""])[0]
         return vid if _YT_ID_PATTERN.match(vid) else None

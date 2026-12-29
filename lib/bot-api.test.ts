@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   clampLyricOffset,
   findActiveLyricIndex,
+  formatTrackDuration,
   resolveEffectiveSpeed,
   resolveWebSocketUrl,
   type FilterProfilePayload,
@@ -169,4 +170,14 @@ test("resolveWebSocketUrl rewrites wildcard hosts and upgrades ws on https origi
   } finally {
     (globalThis as { window?: unknown }).window = originalWindow;
   }
+});
+
+test("formatTrackDuration distinguishes live streams and unknown durations", () => {
+  assert.equal(formatTrackDuration(185, false), "3:05");
+  assert.equal(formatTrackDuration(3725, false), "1:02:05");
+  assert.equal(formatTrackDuration(null, true), "LIVE");
+  assert.equal(formatTrackDuration(180, true), "LIVE");
+  assert.equal(formatTrackDuration(null, false), "--:--");
+  assert.equal(formatTrackDuration(0, false), "--:--");
+  assert.equal(formatTrackDuration(Number.NaN, false), "--:--");
 });

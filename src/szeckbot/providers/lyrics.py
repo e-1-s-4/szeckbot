@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from collections import OrderedDict
+from difflib import SequenceMatcher
 from urllib.parse import urlencode
 
 import aiohttp
@@ -18,14 +19,24 @@ logger = logging.getLogger(__name__)
 
 _LRCLIB_HOSTS = {"lrclib.net"}
 _LRC_LINE_PATTERN = re.compile(r"\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\](.*)")
+_LRC_OFFSET_PATTERN = re.compile(r"^\s*\[offset:\s*([+-]?\d+)\s*\]\s*$", re.IGNORECASE)
 
 
 def parse_lrc_lines(synced_lrc: str | None) -> list[LyricLine]:
-    """Parse LRC timestamped text into sorted LyricLine entries."""
+    """Parse LRC timestamped text into sorted LyricLine entries (honoring ``[offset:ms]``)."""
     if not synced_lrc:
         return []
+    offset_seconds = 0.0
     parsed: list[LyricLine] = []
     for raw_line in synced_lrc.splitlines():
+        offset_match = _LRC_OFFSET_PATTERN.match(raw_line)
+        if offset_match:
+            try:
+                raw_ms = int(offset_match.group(1))
+                offset_seconds = max(-60.0, min(60.0, raw_ms / 1000.0))
+            except ValueError:
+                pass
+            continue
         matches = list(_LRC_LINE_PATTERN.finditer(raw_line))
         if not matches:
             continue
@@ -46,6 +57,16 @@ def parse_lrc_lines(synced_lrc: str | None) -> list[LyricLine]:
             ts = minutes * 60.0 + seconds + frac
             parsed.append(LyricLine(timestamp_seconds=ts, text=lyric_text))
 
+    if offset_seconds:
+        # Per LRC spec, positive [offset:+ms] shifts lyric timestamps earlier.
+        parsed = [
+            LyricLine(
+                timestamp_seconds=max(0.0, item.timestamp_seconds - offset_seconds),
+                text=item.text,
+            )
+            for item in parsed
+        ]
+
     parsed.sort(key=lambda item: item.timestamp_seconds)
     return parsed
 
@@ -53,12 +74,47 @@ def parse_lrc_lines(synced_lrc: str | None) -> list[LyricLine]:
 def _clean_search_title(title: str) -> str:
     """Strip noisy YouTube suffixes like '(Official Music Video)' for better LRCLIB hits."""
     cleaned = re.sub(
-        r"\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyrics?|hd|4k|mv|visualizer)[\)\]]",
+        r"\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*(?:lyric\s*)?audio|lyric\s*video|lyrics?|hd|4k|hq|mv|visualizer|feat\.?\s*[^\)\]]+|ft\.?\s*[^\)\]]+)[\)\]]",
         "",
         title,
         flags=re.IGNORECASE,
     )
+    cleaned = re.sub(
+        r"\s+(?:[-|]\s*(?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics?))\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+(?:feat\.?|ft\.?)\s+.*$", "", cleaned, flags=re.IGNORECASE)
     return sanitize_input_text(cleaned, max_length=200) or title
+
+
+def _score_lyric_candidate(
+    item: dict[str, object],
+    *,
+    target_title: str,
+    target_artist: str,
+    target_duration: int | None,
+) -> float:
+    score = 50.0 if item.get("syncedLyrics") else 0.0
+    cand_title = str(item.get("trackName") or "").strip().lower()
+    cand_artist = str(item.get("artistName") or "").strip().lower()
+    norm_title = target_title.strip().lower()
+    norm_artist = target_artist.strip().lower()
+    if norm_title and cand_title:
+        title_ratio = SequenceMatcher(None, norm_title, cand_title).ratio()
+        score += title_ratio * 80.0
+        if norm_title in cand_title or cand_title in norm_title:
+            score += 12.0
+    if norm_artist and cand_artist:
+        artist_ratio = SequenceMatcher(None, norm_artist, cand_artist).ratio()
+        score += artist_ratio * 45.0
+        if norm_artist in cand_artist or cand_artist in norm_artist:
+            score += 10.0
+    item_dur = item.get("duration")
+    if target_duration and isinstance(item_dur, (int, float)):
+        score -= min(60.0, abs(float(item_dur) - target_duration))
+    return score
 
 
 class LrclibClient:
@@ -113,7 +169,11 @@ class LrclibClient:
         if result is None:
             search_query = f"{clean_artist} {clean_title}".strip() if clean_artist else clean_title
             result, search_err = await self._fetch_search(
-                session, q=search_query, target_duration=duration
+                session,
+                q=search_query,
+                target_title=clean_title,
+                target_artist=clean_artist,
+                target_duration=duration,
             )
             had_transient_error = had_transient_error or search_err
 
@@ -148,9 +208,12 @@ class LrclibClient:
             parsed = self._payload_to_result(item)
             if parsed is None:
                 continue
-            score = 50.0 if parsed.synced_lyrics else 0.0
-            if duration and parsed.duration:
-                score -= abs(float(parsed.duration) - duration)
+            score = _score_lyric_candidate(
+                item,
+                target_title=clean_title,
+                target_artist=clean_artist,
+                target_duration=duration,
+            )
             scored.append((score, parsed))
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [res for _, res in scored[:limit]]
@@ -229,6 +292,8 @@ class LrclibClient:
         *,
         q: str,
         target_duration: int | None,
+        target_title: str = "",
+        target_artist: str = "",
     ) -> tuple[LyricsResult | None, bool]:
         params = urlencode({"q": q})
         status, data = await self._request_json_with_backoff(
@@ -246,12 +311,12 @@ class LrclibClient:
                 continue
             if not item.get("syncedLyrics") and not item.get("plainLyrics"):
                 continue
-            score = 0.0
-            if item.get("syncedLyrics"):
-                score += 50.0
-            item_dur = item.get("duration")
-            if target_duration and isinstance(item_dur, (int, float)):
-                score -= abs(float(item_dur) - target_duration)
+            score = _score_lyric_candidate(
+                item,
+                target_title=target_title or q,
+                target_artist=target_artist,
+                target_duration=target_duration,
+            )
             if score > best_score:
                 best_score = score
                 best = item

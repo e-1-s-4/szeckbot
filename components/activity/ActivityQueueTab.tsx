@@ -30,7 +30,7 @@ import type {
   RadioStationItem,
   TrackItem,
 } from "@/lib/bot-api";
-import { formatDuration } from "@/lib/bot-api";
+import { formatDuration, formatTrackDuration } from "@/lib/bot-api";
 import type { ActivityBootstrapResult } from "@/lib/discord-activity";
 import type { UiDictionary } from "@/lib/i18n";
 import { SMART_DJ_MOODS } from "./activityShared";
@@ -368,7 +368,7 @@ export function ActivityQueueTab({
                 <div className="min-w-0">
                   <div className="truncate font-medium text-slate-200">{track.title}</div>
                   <div className="font-mono text-[11px] text-slate-400">
-                    {track.artist} · {formatDuration(track.duration)}
+                    {track.artist} · {formatTrackDuration(track.duration, track.isLive)}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -687,7 +687,7 @@ export function ActivityQueueTab({
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium text-slate-200">{item.title}</div>
                 <div className="truncate font-mono text-[11px] text-slate-400">
-                  {item.artist} · {formatDuration(item.duration)}
+                  {item.artist} · {formatTrackDuration(item.duration, item.provider === "radio")}
                 </div>
               </div>
               <button

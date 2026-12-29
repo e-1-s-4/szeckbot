@@ -264,20 +264,49 @@ class GuildQueue:
             raise ValueError(f"Unsupported sort field: {field}")
         if len(self._items) < 2:
             return len(self._items)
-        self._push_undo(f"sort ({norm_field})")
         if norm_field == "duration":
             known = [t for t in self._items if t.metadata.duration and t.metadata.duration > 0]
             unknown = [
                 t for t in self._items if not (t.metadata.duration and t.metadata.duration > 0)
             ]
-            known.sort(key=lambda t: int(t.metadata.duration or 0), reverse=reverse)
-            self._items = known + unknown
+            known.sort(
+                key=lambda t: (
+                    int(t.metadata.duration or 0),
+                    (t.metadata.title or "").lower(),
+                ),
+                reverse=reverse,
+            )
+            reordered = known + unknown
         elif norm_field == "artist":
-            self._items.sort(key=lambda t: (t.metadata.artist or "").lower(), reverse=reverse)
+            reordered = sorted(
+                self._items,
+                key=lambda t: (
+                    (t.metadata.artist or "").lower(),
+                    (t.metadata.title or "").lower(),
+                ),
+                reverse=reverse,
+            )
         elif norm_field == "requester":
-            self._items.sort(key=lambda t: (t.requester_name or "").lower(), reverse=reverse)
+            reordered = sorted(
+                self._items,
+                key=lambda t: (
+                    (t.requester_name or "").lower(),
+                    (t.metadata.title or "").lower(),
+                ),
+                reverse=reverse,
+            )
         else:
-            self._items.sort(key=lambda t: (t.metadata.title or "").lower(), reverse=reverse)
+            reordered = sorted(
+                self._items,
+                key=lambda t: (
+                    (t.metadata.title or "").lower(),
+                    (t.metadata.artist or "").lower(),
+                ),
+                reverse=reverse,
+            )
+        if reordered != self._items:
+            self._push_undo(f"sort ({norm_field})")
+            self._items = reordered
         return len(self._items)
 
     def move_user_tracks(self, user_id: int, *, to_top: bool = True) -> int:
@@ -287,8 +316,10 @@ class GuildQueue:
         if not matching:
             return 0
         others = [t for t in self._items if int(t.requester_id or 0) != target_uid]
-        self._push_undo(f"moveuser ({len(matching)} {'top' if to_top else 'bottom'})")
-        self._items = matching + others if to_top else others + matching
+        reordered = matching + others if to_top else others + matching
+        if reordered != self._items:
+            self._push_undo(f"moveuser ({len(matching)} {'top' if to_top else 'bottom'})")
+            self._items = reordered
         return len(matching)
 
     def smart_shuffle(self, *, recent_urls: set[str] | None = None) -> None:

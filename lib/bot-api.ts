@@ -478,6 +478,19 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+export function formatTrackDuration(
+  seconds: number | null | undefined,
+  isLive?: boolean,
+): string {
+  if (isLive) {
+    return "LIVE";
+  }
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) {
+    return "--:--";
+  }
+  return formatDuration(seconds);
+}
+
 export function resolveWebSocketUrl(rawWsUrl?: string | null, bearerToken?: string | null): string {
   if (typeof window === "undefined") {
     return "";
