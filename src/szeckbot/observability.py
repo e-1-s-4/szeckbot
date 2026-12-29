@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,9 @@ class Telemetry:
             )
 
             provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
-            provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=self._endpoint)))
+            provider.add_span_processor(
+                BatchSpanProcessor(OTLPSpanExporter(endpoint=self._endpoint))
+            )
             trace.set_tracer_provider(provider)
             self._tracer = trace.get_tracer(service_name)
             logger.info("OpenTelemetry tracing enabled (privacy-safe attributes only).")

@@ -31,5 +31,7 @@ def test_fallback_to_english_on_missing_key() -> None:
 
 def test_validate_i18n_script_passes() -> None:
     script = Path(__file__).resolve().parent.parent / "scripts" / "validate_i18n.py"
-    proc = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, check=False)
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, str(script)], capture_output=True, text=True, check=False
+    )
     assert proc.returncode == 0, proc.stderr or proc.stdout

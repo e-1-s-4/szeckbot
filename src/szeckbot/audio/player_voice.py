@@ -34,15 +34,20 @@ def classify_voice_handshake_failure(exc: BaseException | str) -> tuple[str, str
             "ChannelObfuscated",
             "Bot lacks VIEW_CHANNEL, CONNECT, or SPEAK in that voice channel (Discord Nov-16 channel obfuscation).",
         )
+    if any(k in msg for k in ("ws", "websocket", "handshake", "1006", "4006", "4014")):
+        return (
+            "OpeningWs",
+            "Outbound TCP/TLS voice WebSocket handshake failed or timed out. Verify DNS and outbound HTTPS/WSS access.",
+        )
     if any(k in msg for k in ("udp", "ip discovery", "holepunch", "stun", "nat", "socket")):
         return (
             "UdpHandshaking",
             "Outbound UDP voice handshake failed. Allow outbound UDP 50000-65535 (or check container NAT/firewall).",
         )
-    if any(k in msg for k in ("ws", "websocket", "handshake", "timeout", "timed out", "1006", "4006", "4014")):
+    if any(k in msg for k in ("timeout", "timed out")):
         return (
             "OpeningWs",
-            "Outbound TCP/TLS voice WebSocket handshake failed or timed out. Verify DNS and outbound HTTPS/WSS access.",
+            "Voice connection timed out during handshake. Verify DNS, outbound WSS, and UDP 50000-65535.",
         )
     return (
         "Unknown",

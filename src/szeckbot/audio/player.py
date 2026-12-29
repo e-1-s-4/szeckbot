@@ -814,7 +814,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 await self._refresh_panel_soon(force=True)
             return profile
 
-    async def stop(self, *, disconnect: bool = False) -> None:
+    async def stop(self, *, disconnect: bool = False, preserve_session: bool = False) -> None:
         async with self.lock:
             self._finalize_lastfm_track_locked()
             self._stop_playback_locked()
@@ -846,7 +846,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                     with contextlib.suppress(Exception):
                         await vc.disconnect(force=True)
                 session_repo = getattr(self.bot, "session_repo", None)
-                if session_repo is not None:
+                if session_repo is not None and not preserve_session:
                     with contextlib.suppress(Exception):
                         await session_repo.delete_session(
                             self.guild_id, bot_index=self.assigned_bot_index

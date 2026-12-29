@@ -676,15 +676,17 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         )
     )
 
-    cookie_check = check_cookies_file(config.ytdlp_cookies_file)
+    cookie_check = check_cookies_file(str(getattr(config, "ytdlp_cookies_file", "") or ""))
     if cookie_check is not None:
         checks.append(cookie_check)
 
-    if config.pot_provider_url or config.youtube_po_token:
+    pot_provider_url = str(getattr(config, "pot_provider_url", "") or "")
+    youtube_po_token = str(getattr(config, "youtube_po_token", "") or "")
+    if pot_provider_url or youtube_po_token:
         mode = []
-        if config.pot_provider_url:
+        if pot_provider_url:
             mode.append("provider-sidecar")
-        if config.youtube_po_token:
+        if youtube_po_token:
             mode.append("static-token")
         checks.append(
             DiagnosticCheck(
@@ -695,11 +697,12 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
             )
         )
 
-    if config.proxy_urls:
+    proxy_urls = tuple(getattr(config, "proxy_urls", ()) or ())
+    if proxy_urls:
         from szeckbot.security.ssrf import SSRFError, validate_http_url
 
         valid_cnt = 0
-        for p_url in config.proxy_urls:
+        for p_url in proxy_urls:
             try:
                 validate_http_url(p_url)
                 valid_cnt += 1
@@ -708,10 +711,8 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         checks.append(
             DiagnosticCheck(
                 name="proxy_pool",
-                status="ok" if valid_cnt == len(config.proxy_urls) else "warn",
-                detail=(
-                    f"{valid_cnt}/{len(config.proxy_urls)} proxy URL(s) passed SSRF validation"
-                ),
+                status="ok" if valid_cnt == len(proxy_urls) else "warn",
+                detail=f"{valid_cnt}/{len(proxy_urls)} proxy URL(s) passed SSRF validation",
                 required=False,
             )
         )

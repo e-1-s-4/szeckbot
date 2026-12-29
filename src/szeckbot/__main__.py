@@ -109,6 +109,12 @@ async def _run_bot(config: BotConfig) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="szeckbot", description="Szeckbot Discord music bot")
     parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["check-config"],
+        help="Optional command alias: 'check-config' runs preflight diagnostics and exits.",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         help="Run startup preflight diagnostics (FFmpeg, libopus, davey, Deno, SQLite) and exit.",
@@ -124,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Verify and atomically restore the SQLite database from backup PATH (keeps .pre-restore.bak) and exit.",
     )
     args = parser.parse_args(argv)
+    check_only = bool(args.check or args.command == "check-config")
 
     if args.backup and args.restore:
         parser.error("Use either --backup or --restore, not both.")

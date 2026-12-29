@@ -314,7 +314,7 @@ class TestDiagnosticsChecks(unittest.TestCase):
 
         l_status, l_detail = diag.check_locale_catalog()
         self.assertEqual(l_status, "ok", msg=l_detail)
-        self.assertIn("5 locales", l_detail)
+        self.assertIn("8 locales", l_detail)
         match = re.search(r"(\d+)\s+keys", l_detail)
         self.assertIsNotNone(match, msg=l_detail)
         assert match is not None

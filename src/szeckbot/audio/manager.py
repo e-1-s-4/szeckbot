@@ -138,5 +138,5 @@ class PlayerManager:
 
     async def shutdown_all(self) -> None:
         for player in list(self._players.values()):
-            await player.stop(disconnect=True)
+            await player.stop(disconnect=True, preserve_session=True)
         self._players.clear()

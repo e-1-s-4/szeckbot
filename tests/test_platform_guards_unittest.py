@@ -121,7 +121,9 @@ class TestYtDlpErrorClassification(unittest.TestCase):
         resilience_mod.BreakerRegistry = type("BreakerRegistry", (), {})
         resilience_mod.CircuitOpenError = type("CircuitOpenError", (Exception,), {})
         ssrf_mod = types.ModuleType("szeckbot.security.ssrf")
+        ssrf_mod.SSRFError = type("SSRFError", (ValueError,), {})
         ssrf_mod.sanitize_input_text = lambda text, max_length=512: text[:max_length]
+        ssrf_mod.validate_http_url = lambda u, **kw: u
         ssrf_mod.validate_http_url_async = AsyncMock(side_effect=lambda u, **kw: u)
         ssrf_mod.validate_thumbnail_url = lambda u: u
         return _load_module(

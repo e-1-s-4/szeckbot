@@ -14,7 +14,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -30,7 +30,7 @@ def _check_http(url: str, timeout: float = 3.0) -> tuple[bool, str]:
 
 def main() -> int:
     results: dict[str, object] = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "python": sys.version.split()[0],
         "checks": {},
     }
@@ -42,9 +42,10 @@ def main() -> int:
     for binary in ("ffmpeg", "deno", "yt-dlp", "docker"):
         checks[f"binary_{binary}"] = shutil.which(binary) is not None
 
-    if shutil.which("szeckbot"):
+    szeckbot_bin = shutil.which("szeckbot")
+    if szeckbot_bin:
         proc = subprocess.run(  # noqa: S603
-            ["szeckbot", "check-config"],
+            [szeckbot_bin, "check-config"],
             capture_output=True,
             text=True,
             timeout=20,

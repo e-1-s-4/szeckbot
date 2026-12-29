@@ -54,6 +54,10 @@ def is_obfuscated_channel(channel: Any) -> bool:
     """Detect partial/redacted channel objects returned without VIEW_CHANNEL access."""
     if channel is None:
         return True
+    if bool(getattr(channel, "obfuscated", False)):
+        return True
+    if not hasattr(channel, "name"):
+        return False
     name = getattr(channel, "name", None)
     return not isinstance(name, str) or not name.strip()
 

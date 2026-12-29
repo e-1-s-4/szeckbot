@@ -63,7 +63,9 @@ def test_config_cookies_alias_and_proxy_list(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("DISCORD_TOKEN", "dummy-token-value")
     monkeypatch.setenv("SZECKBOT_COOKIES_FILE", "/tmp/new-cookies.txt")
     monkeypatch.setenv("SZECKBOT_YTDLP_COOKIES_FILE", "/tmp/old-cookies.txt")
-    monkeypatch.setenv("SZECKBOT_PROXY_URL", "https://proxy1.example:8443, https://proxy2.example:8443")
+    monkeypatch.setenv(
+        "SZECKBOT_PROXY_URL", "https://proxy1.example:8443, https://proxy2.example:8443"
+    )
     monkeypatch.setenv("SZECKBOT_YT_FALLBACK", "false")
     monkeypatch.setenv("SZECKBOT_YTDLP_UPDATE_INTERVAL_HOURS", "12")
     cfg = BotConfig.from_env()

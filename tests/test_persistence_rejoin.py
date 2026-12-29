@@ -48,14 +48,24 @@ def test_should_rejoin_session_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod.discord, "StageChannel", FakeVoiceChannel)
 
     bot_member = object()
-    sess_ok = SimpleNamespace(voice_channel_id=123, destroyed=False, was_kicked=False, stay_24_7=False)
+    sess_ok = SimpleNamespace(
+        voice_channel_id=123, destroyed=False, was_kicked=False, stay_24_7=False
+    )
     human_ch = FakeVoiceChannel([SimpleNamespace(bot=False)])
     empty_ch = FakeVoiceChannel([SimpleNamespace(bot=True)])
 
-    assert should_rejoin_session(sess_ok, channel=human_ch, bot_member=bot_member, stay_24_7=False) == (True, "ok")
-    assert should_rejoin_session(sess_ok, channel=empty_ch, bot_member=bot_member, stay_24_7=False) == (False, "no_humans_present")
-    assert should_rejoin_session(sess_ok, channel=empty_ch, bot_member=bot_member, stay_24_7=True) == (True, "ok")
-    assert should_rejoin_session(sess_ok, channel=human_ch, bot_member=bot_member, stay_24_7=False, restore_enabled=False) == (False, "restore_disabled")
+    assert should_rejoin_session(
+        sess_ok, channel=human_ch, bot_member=bot_member, stay_24_7=False
+    ) == (True, "ok")
+    assert should_rejoin_session(
+        sess_ok, channel=empty_ch, bot_member=bot_member, stay_24_7=False
+    ) == (False, "no_humans_present")
+    assert should_rejoin_session(
+        sess_ok, channel=empty_ch, bot_member=bot_member, stay_24_7=True
+    ) == (True, "ok")
+    assert should_rejoin_session(
+        sess_ok, channel=human_ch, bot_member=bot_member, stay_24_7=False, restore_enabled=False
+    ) == (False, "restore_disabled")
     assert should_rejoin_session(
         SimpleNamespace(voice_channel_id=123, destroyed=True, was_kicked=False, stay_24_7=True),
         channel=human_ch,

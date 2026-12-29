@@ -725,6 +725,15 @@ class Szeckbot(commands.AutoShardedBot):
                 settings = await self.settings_repo.get_settings(sess.guild_id)
                 guild = self.orchestrator.get_guild(sess.guild_id, sess.bot_index)
                 if guild is None:
+                    if not settings.stay_24_7 and not getattr(sess, "stay_24_7", False):
+                        logger.info(
+                            "Pruning stale session for unavailable guild %s (bot=%d): 24/7 disabled",
+                            sess.guild_id,
+                            sess.bot_index,
+                        )
+                        await self.session_repo.delete_session(
+                            sess.guild_id, bot_index=sess.bot_index
+                        )
                     continue
                 vc_chan = (
                     guild.get_channel(sess.voice_channel_id)
@@ -834,7 +843,9 @@ class Szeckbot(commands.AutoShardedBot):
                         connected = True
                         break
                     except Exception as conn_exc:
-                        delay = compute_reconnect_backoff(attempt, base_seconds=2.0, cap_seconds=30.0)
+                        delay = compute_reconnect_backoff(
+                            attempt, base_seconds=2.0, cap_seconds=30.0
+                        )
                         logger.warning(
                             "Reconnect attempt %d/3 failed for guild %s (%s); retrying in %.1fs",
                             attempt + 1,

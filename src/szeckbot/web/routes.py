@@ -469,7 +469,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                     "artist": getattr(track, "artist", "") if track else "",
                     "provider": getattr(track, "provider", "") if track else "",
                     "duration": getattr(track, "duration", None) if track else None,
-                    "positionSeconds": round(float(getattr(player, "elapsed_seconds", 0.0) or 0.0), 1),
+                    "positionSeconds": round(
+                        float(getattr(player, "elapsed_seconds", 0.0) or 0.0), 1
+                    ),
                     "requesterName": getattr(cur, "requester_name", ""),
                 }
             )
@@ -478,7 +480,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
     async def public_top_songs(self, request: web.Request) -> web.Response:
         """Read-only loopback JSON feed of top played songs across SQLite history."""
         self._require_loopback_or_session(request)
-        limit = max(1, min(50, _safe_int(request.query.get("limit"), 10)))
+        limit = max(1, min(50, _safe_int(request.query.get("limit"), "limit", default=10)))
         db = getattr(self.bot, "db", None)
         items: list[dict[str, Any]] = []
         if db is not None and getattr(db, "conn", None) is not None:
@@ -505,7 +507,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
     async def public_top_requesters(self, request: web.Request) -> web.Response:
         """Read-only loopback JSON feed of top requesters by play count."""
         self._require_loopback_or_session(request)
-        limit = max(1, min(50, _safe_int(request.query.get("limit"), 10)))
+        limit = max(1, min(50, _safe_int(request.query.get("limit"), "limit", default=10)))
         db = getattr(self.bot, "db", None)
         items: list[dict[str, Any]] = []
         if db is not None and getattr(db, "conn", None) is not None:
@@ -517,10 +519,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                     (limit,),
                 )
                 rows = await cur.fetchall()
-                items = [
-                    {"requesterId": str(r[0]), "plays": int(r[1])}
-                    for r in rows
-                ]
+                items = [{"requesterId": str(r[0]), "plays": int(r[1])} for r in rows]
             except Exception as exc:
                 logger.debug("public_top_requesters query failed: %s", exc)
         return web.json_response({"ok": True, "requesters": items})
@@ -2396,7 +2395,13 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                         ],
                     )
             await self.ws_hub.broadcast_guild_event(
-                gid, {"type": "playlist_updated", "guildId": str(gid), "action": "create", "name": pl.name}
+                gid,
+                {
+                    "type": "playlist_updated",
+                    "guildId": str(gid),
+                    "action": "create",
+                    "name": pl.name,
+                },
             )
             return web.json_response({"ok": True, "name": pl.name, "visibility": pl.visibility})
         except ValueError as exc:
@@ -2603,7 +2608,13 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         if updated is None:
             return web.json_response({"error": "No valid playlist updates provided."}, status=400)
         await self.ws_hub.broadcast_guild_event(
-            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "update", "name": updated.name}
+            gid,
+            {
+                "type": "playlist_updated",
+                "guildId": str(gid),
+                "action": "update",
+                "name": updated.name,
+            },
         )
         return web.json_response(
             {
@@ -2668,7 +2679,13 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         added = await self.bot.playlist_repo.add_items(pl.id, sess.user_id, [track_in])
         items = await self.bot.playlist_repo.get_items(pl.id)
         await self.ws_hub.broadcast_guild_event(
-            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "add_item", "name": pl.name}
+            gid,
+            {
+                "type": "playlist_updated",
+                "guildId": str(gid),
+                "action": "add_item",
+                "name": pl.name,
+            },
         )
         return web.json_response(
             {
@@ -2703,7 +2720,13 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             return web.json_response({"error": "Playlist item position not found."}, status=404)
         items = await self.bot.playlist_repo.get_items(pl.id)
         await self.ws_hub.broadcast_guild_event(
-            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "remove_item", "name": pl.name}
+            gid,
+            {
+                "type": "playlist_updated",
+                "guildId": str(gid),
+                "action": "remove_item",
+                "name": pl.name,
+            },
         )
         return web.json_response(
             {
@@ -2740,7 +2763,8 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             return web.json_response({"error": "Position out of range."}, status=400)
         items = await self.bot.playlist_repo.get_items(pl.id)
         await self.ws_hub.broadcast_guild_event(
-            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "reorder", "name": pl.name}
+            gid,
+            {"type": "playlist_updated", "guildId": str(gid), "action": "reorder", "name": pl.name},
         )
         return web.json_response(
             {
@@ -2896,7 +2920,8 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         await self.ws_hub.broadcast_guild_event(
-            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "import", "name": pl.name}
+            gid,
+            {"type": "playlist_updated", "guildId": str(gid), "action": "import", "name": pl.name},
         )
         return web.json_response(
             {"ok": True, "name": pl.name, "importedCount": added, "skippedCount": skipped}

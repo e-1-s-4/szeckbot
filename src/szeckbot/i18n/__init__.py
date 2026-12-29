@@ -55,7 +55,9 @@ MESSAGES, LOCALE_META = _load_locale_catalogs()
 
 def unreviewed_locales() -> list[str]:
     """Return locale codes whose _meta.reviewed flag is not True."""
-    return [code for code in SUPPORTED_LOCALES if not bool(LOCALE_META.get(code, {}).get("reviewed"))]
+    return [
+        code for code in SUPPORTED_LOCALES if not bool(LOCALE_META.get(code, {}).get("reviewed"))
+    ]
 
 
 def log_unreviewed_locales() -> list[str]:

@@ -155,6 +155,19 @@ docker compose --profile lavalink up -d
 - **Interactive UI:** Classic embed or Discord Components V2 player card with 83 custom Application Emojis, synced LRCLIB lyrics with saved offset, Wrapped PNG cards, Music Quiz trivia, soundboard, customizable `/setup controls`, and zero privileged intents required by default.
 - **Read-Only Ops & Assistant API:** `/live`, `/health`, `/ready`, `/metrics` (Prometheus), plus loopback-guarded `/api/now-playing`, `/api/top-songs`, and `/api/top-requesters`.
 
+<details>
+<summary><b>🎛️ All 27 Real-Time DSP Presets</b></summary>
+
+| Category | Presets |
+| :--- | :--- |
+| **Bass & tone** | `bassboost` `bassboost_high` `treble` `soft` `vocal_boost` |
+| **Speed & pitch** | `nightcore` `daycore` `vaporwave` `slowed_reverb` `chipmunk` |
+| **Space & modulation** | `8d` `wide` `mono` `echo` `tremolo` `vibrato` |
+| **Genre & mood** | `pop` `rock` `jazz` `classical` `electronic` `lofi` `party` |
+| **Utility** | `off` `loudnorm` `compressor` `karaoke` |
+
+</details>
+
 <p align="right"><a href="#top">↑ Back to top</a></p>
 
 ---
@@ -355,7 +368,8 @@ Ready-to-import deployment assets live under [`deploy/`](deploy/):
 ## Security, Contributing & Credits
 
 - **Security:** Report vulnerabilities privately via [`SECURITY.md`](SECURITY.md).
-- **Contributing:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`ACCESSIBILITY.md`](ACCESSIBILITY.md).
+- **Support:** Need help? See [`SUPPORT.md`](SUPPORT.md).
+- **Contributing:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`GOVERNANCE.md`](GOVERNANCE.md), and [`ACCESSIBILITY.md`](ACCESSIBILITY.md).
 - **Credits:** Built with gratitude to `discord.py`, `davey`, `yt-dlp`, `yt-dlp-ejs`, `bgutil-ytdlp-pot-provider`, FFmpeg, Deno, Next.js, Lavalink, and ideas inspired by open-source pioneers (`arif-banai/MusicBot`, `museofficial/muse`, `umutxyp/MusicBot`, `najuaircrack/ding`, `chenmmh/dcdj`, `kurodaze/musicart`, `ChocoMeow/Vocard`, `smakus/smakbot-discord-music-bot`, `Zenalghi/Rusty-Music-Bot`).
 - **License:** [MIT License](LICENSE).
 

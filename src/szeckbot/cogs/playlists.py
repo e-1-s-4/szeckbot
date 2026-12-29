@@ -760,7 +760,9 @@ class PlaylistCog(
                         blocked_skipped += 1
                         continue
                     try:
-                        check_blocked_content(f"{row['title']} {row['artist']} {safe_url}", settings)
+                        check_blocked_content(
+                            f"{row['title']} {row['artist']} {safe_url}", settings
+                        )
                     except ValueError:
                         blocked_skipped += 1
                         continue
@@ -777,7 +779,9 @@ class PlaylistCog(
             else:
                 resolved = await self.bot.media_resolver.resolve_query(
                     url or "",
-                    max_playlist_items=getattr(self.bot.playlist_repo, "max_items_per_playlist", 100),
+                    max_playlist_items=getattr(
+                        self.bot.playlist_repo, "max_items_per_playlist", 100
+                    ),
                     guild_id=interaction.guild.id,
                     enabled_sources_csv=settings.enabled_sources,
                     disabled_sources_csv=settings.disabled_sources,
