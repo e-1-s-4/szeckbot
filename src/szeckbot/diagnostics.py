@@ -43,6 +43,7 @@ class DiagnosticCheck:
     status: str  # "ok", "warn", "fail"
     detail: str
     required: bool = True
+    fix: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,8 @@ class PreflightReport:
         for check in self.checks:
             tag = {"ok": "[OK]  ", "warn": "[WARN]", "fail": "[FAIL]"}[check.status]
             lines.append(f"  {tag} {check.name}: {check.detail}")
+            if check.fix and check.status in {"warn", "fail"}:
+                lines.append(f"         Fix: {check.fix}")
         return "\n".join(lines)
 
 

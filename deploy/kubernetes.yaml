@@ -1,0 +1,105 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: szeckbot-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: szeckbot-secrets
+type: Opaque
+stringData:
+  DISCORD_TOKEN: "replace-with-your-discord-bot-token"
+  SZECKBOT_SESSION_SECRET: "replace-with-a-strong-random-secret"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: szeckbot
+  labels:
+    app: szeckbot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: szeckbot
+  template:
+    metadata:
+      labels:
+        app: szeckbot
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: szeckbot
+          image: ghcr.io/e-1-s-4/szeckbot:latest
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef:
+                name: szeckbot-secrets
+          env:
+            - name: SZECKBOT_DB_PATH
+              value: "/data/szeckbot.db"
+            - name: SZECKBOT_LOG_DIR
+              value: "/data/logs"
+            - name: SZECKBOT_AUDIO_BACKEND
+              value: "ffmpeg"
+            - name: SZECKBOT_API_HOST
+              value: "0.0.0.0"
+            - name: SZECKBOT_API_PORT
+              value: "8765"
+          ports:
+            - name: http
+              containerPort: 8765
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "2"
+              memory: "1536Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: szeckbot-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: szeckbot
+spec:
+  selector:
+    app: szeckbot
+  ports:
+    - name: http
+      port: 8765
+      targetPort: http

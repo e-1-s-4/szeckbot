@@ -1,0 +1,93 @@
+{
+  "_comment": "Pelican / Pterodactyl Egg for Szeckbot (MIT, zero-setup Docker runtime)",
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-29T00:00:00+00:00",
+  "name": "Szeckbot Discord Music Bot",
+  "author": "e-1-s-4",
+  "description": "Self-hosted Discord music bot with DAVE E2EE voice, 27 DSP presets, synced lyrics, persistent queues, web console, and Discord Activity.",
+  "features": null,
+  "docker_images": {
+    "Szeckbot (Latest)": "ghcr.io/e-1-s-4/szeckbot:latest",
+    "Szeckbot (yt-dlp-latest)": "ghcr.io/e-1-s-4/szeckbot:yt-dlp-latest"
+  },
+  "file_denylist": [],
+  "startup": "szeckbot",
+  "config": {
+    "files": "{}",
+    "startup": "{\"done\": \"Szeckbot is ready\"}",
+    "logs": "{}",
+    "stop": "^C"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/ash\nmkdir -p /mnt/server/data /mnt/server/logs\necho 'Szeckbot uses the prebuilt GHCR container image. Set DISCORD_TOKEN and start.'\n",
+      "container": "alpine:3.20",
+      "entrypoint": "ash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Discord Bot Token",
+      "description": "Bot token from the Discord Developer Portal.",
+      "env_variable": "DISCORD_TOKEN",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Session Secret",
+      "description": "Long random secret for encrypting linked accounts and persisting web sessions.",
+      "env_variable": "SZECKBOT_SESSION_SECRET",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Audio Backend",
+      "description": "Audio engine: ffmpeg (default), lavalink, or auto.",
+      "env_variable": "SZECKBOT_AUDIO_BACKEND",
+      "default_value": "ffmpeg",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|in:ffmpeg,lavalink,auto",
+      "field_type": "text"
+    },
+    {
+      "name": "API Port",
+      "description": "Embedded REST/WebSocket API port.",
+      "env_variable": "SZECKBOT_API_PORT",
+      "default_value": "8765",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|integer|between:1,65535",
+      "field_type": "text"
+    },
+    {
+      "name": "SQLite DB Path",
+      "description": "Persistent database file location.",
+      "env_variable": "SZECKBOT_DB_PATH",
+      "default_value": "/home/container/data/szeckbot.db",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Auto-update yt-dlp",
+      "description": "Automatically keep the managed yt-dlp binary fresh.",
+      "env_variable": "SZECKBOT_YTDLP_AUTOUPDATE",
+      "default_value": "true",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|in:true,false",
+      "field_type": "text"
+    }
+  ]
+}

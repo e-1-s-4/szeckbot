@@ -156,7 +156,14 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         return preferred
 
     def register(self, app: web.Application) -> None:
+        app.router.add_get("/live", self.live_probe)
+        app.router.add_get("/health", self.health)
+        app.router.add_get("/ready", self.ready_probe)
+        app.router.add_get("/metrics", self.metrics_exposition)
         app.router.add_get("/api/health", self.health)
+        app.router.add_get("/api/now-playing", self.public_now_playing)
+        app.router.add_get("/api/top-songs", self.public_top_songs)
+        app.router.add_get("/api/top-requesters", self.public_top_requesters)
         app.router.add_get("/api/artwork", self.artwork_proxy)
         app.router.add_get("/api/auth/login", self.auth_login)
         app.router.add_get("/api/auth/callback", self.auth_callback)
@@ -373,6 +380,150 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
 
     def _oauth_redirect_uri(self) -> str:
         return f"{self.bot.config.public_url}/api/bot/auth/callback"
+
+    def _require_loopback_or_session(self, request: web.Request) -> None:
+        """Allow local automation/assistants on loopback without leaking data over public binds."""
+        remote = (request.remote or "").strip().lower()
+        if remote in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+            return
+        _ = self._require_session(request)
+
+    async def live_probe(self, request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "status": "alive"})
+
+    async def ready_probe(self, request: web.Request) -> web.Response:
+        ready = bool(self.bot.is_ready())
+        return web.json_response(
+            {"ok": ready, "status": "ready" if ready else "starting"},
+            status=200 if ready else 503,
+        )
+
+    async def metrics_exposition(self, request: web.Request) -> web.Response:
+        self._require_loopback_or_session(request)
+        metrics = getattr(self.bot, "metrics", None)
+        players_mgr = getattr(self.bot, "players", None)
+        active_players = 0
+        if players_mgr is not None and callable(getattr(players_mgr, "active_count", None)):
+            active_players = int(players_mgr.active_count())
+        elif players_mgr is not None and callable(getattr(players_mgr, "all_players", None)):
+            active_players = len(players_mgr.all_players())
+        started_at = getattr(self.bot, "started_at", None)
+        uptime_s = (
+            round(max(0.0, time.monotonic() - float(started_at)), 1)
+            if isinstance(started_at, (int, float))
+            else 0.0
+        )
+        lines = [
+            "# HELP szeckbot_ready Whether the Discord bot gateway is ready (1 or 0).",
+            "# TYPE szeckbot_ready gauge",
+            f"szeckbot_ready {1 if self.bot.is_ready() else 0}",
+            "# HELP szeckbot_active_players Active guild players.",
+            "# TYPE szeckbot_active_players gauge",
+            f"szeckbot_active_players {active_players}",
+            "# HELP szeckbot_uptime_seconds Process uptime in seconds.",
+            "# TYPE szeckbot_uptime_seconds gauge",
+            f"szeckbot_uptime_seconds {uptime_s}",
+            "# HELP szeckbot_tracks_played_total Total tracks played since start.",
+            "# TYPE szeckbot_tracks_played_total counter",
+            f"szeckbot_tracks_played_total {int(getattr(metrics, 'tracks_played', 0) or 0)}",
+            "# HELP szeckbot_extraction_failures_total Extraction failures since start.",
+            "# TYPE szeckbot_extraction_failures_total counter",
+            f"szeckbot_extraction_failures_total {int(getattr(metrics, 'extraction_failures', 0) or 0)}",
+            "# HELP szeckbot_playback_failures_total Playback failures since start.",
+            "# TYPE szeckbot_playback_failures_total counter",
+            f"szeckbot_playback_failures_total {int(getattr(metrics, 'playback_failures', 0) or 0)}",
+            "# HELP szeckbot_stream_recoveries_total Mid-stream recoveries since start.",
+            "# TYPE szeckbot_stream_recoveries_total counter",
+            f"szeckbot_stream_recoveries_total {int(getattr(metrics, 'stream_recoveries', 0) or 0)}",
+            "# HELP szeckbot_sponsorblock_skips_total SponsorBlock segments skipped.",
+            "# TYPE szeckbot_sponsorblock_skips_total counter",
+            f"szeckbot_sponsorblock_skips_total {int(getattr(metrics, 'sponsorblock_skips', 0) or 0)}",
+            "",
+        ]
+        return web.Response(
+            text="\n".join(lines),
+            content_type="text/plain; version=0.0.4; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def public_now_playing(self, request: web.Request) -> web.Response:
+        """Read-only loopback JSON feed of currently active tracks (zero secrets)."""
+        self._require_loopback_or_session(request)
+        players_mgr = getattr(self.bot, "players", None)
+        all_players = (
+            players_mgr.all_players()
+            if players_mgr is not None and callable(getattr(players_mgr, "all_players", None))
+            else []
+        )
+        sessions: list[dict[str, Any]] = []
+        for player in all_players:
+            cur = getattr(player, "current", None)
+            if cur is None:
+                continue
+            track = getattr(cur, "track", None)
+            sessions.append(
+                {
+                    "guildId": str(getattr(player, "guild_id", "")),
+                    "state": getattr(getattr(player, "state", None), "value", "unknown"),
+                    "title": getattr(track, "title", "") if track else "",
+                    "artist": getattr(track, "artist", "") if track else "",
+                    "provider": getattr(track, "provider", "") if track else "",
+                    "duration": getattr(track, "duration", None) if track else None,
+                    "positionSeconds": round(float(getattr(player, "elapsed_seconds", 0.0) or 0.0), 1),
+                    "requesterName": getattr(cur, "requester_name", ""),
+                }
+            )
+        return web.json_response({"ok": True, "active": len(sessions), "sessions": sessions})
+
+    async def public_top_songs(self, request: web.Request) -> web.Response:
+        """Read-only loopback JSON feed of top played songs across SQLite history."""
+        self._require_loopback_or_session(request)
+        limit = max(1, min(50, _safe_int(request.query.get("limit"), 10)))
+        db = getattr(self.bot, "db", None)
+        items: list[dict[str, Any]] = []
+        if db is not None and getattr(db, "conn", None) is not None:
+            try:
+                cur = await db.conn.execute(
+                    "SELECT title, artist, provider, COUNT(*) AS plays "
+                    "FROM play_history GROUP BY track_key ORDER BY plays DESC LIMIT ?",
+                    (limit,),
+                )
+                rows = await cur.fetchall()
+                items = [
+                    {
+                        "title": str(r[0]),
+                        "artist": str(r[1]),
+                        "provider": str(r[2]),
+                        "plays": int(r[3]),
+                    }
+                    for r in rows
+                ]
+            except Exception as exc:
+                logger.debug("public_top_songs query failed: %s", exc)
+        return web.json_response({"ok": True, "songs": items})
+
+    async def public_top_requesters(self, request: web.Request) -> web.Response:
+        """Read-only loopback JSON feed of top requesters by play count."""
+        self._require_loopback_or_session(request)
+        limit = max(1, min(50, _safe_int(request.query.get("limit"), 10)))
+        db = getattr(self.bot, "db", None)
+        items: list[dict[str, Any]] = []
+        if db is not None and getattr(db, "conn", None) is not None:
+            try:
+                cur = await db.conn.execute(
+                    "SELECT requester_id, COUNT(*) AS plays "
+                    "FROM play_history WHERE requester_id > 0 "
+                    "GROUP BY requester_id ORDER BY plays DESC LIMIT ?",
+                    (limit,),
+                )
+                rows = await cur.fetchall()
+                items = [
+                    {"requesterId": str(r[0]), "plays": int(r[1])}
+                    for r in rows
+                ]
+            except Exception as exc:
+                logger.debug("public_top_requesters query failed: %s", exc)
+        return web.json_response({"ok": True, "requesters": items})
 
     async def health(self, request: web.Request) -> web.Response:
         ll = getattr(self.bot, "lavalink", None)

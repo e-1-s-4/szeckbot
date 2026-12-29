@@ -279,7 +279,7 @@ export default function SzeckbotCompanionPage() {
   // Live WebSocket subscription with exponential backoff
   const wsRef = useRef<WebSocket | null>(null);
   useEffect(() => {
-    if (!auth?.authenticated || !selectedGuildId) {
+    if (!auth?.authenticated || !selectedGuildId || auth.mockMode) {
       return;
     }
     let cancelled = false;
@@ -398,7 +398,7 @@ export default function SzeckbotCompanionPage() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [auth?.authenticated, auth?.wsUrl, selectedGuildId, selectedBotIndex, applyPlayerState, fetchPlayerState]);
+  }, [auth?.authenticated, auth?.mockMode, auth?.wsUrl, selectedGuildId, selectedBotIndex, applyPlayerState, fetchPlayerState]);
 
   const handleLogin = () => {
     // Full-page redirect required for the backend OAuth handshake API route.

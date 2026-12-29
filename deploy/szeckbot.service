@@ -1,0 +1,21 @@
+[Unit]
+Description=Szeckbot Discord Music Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=szeckbot
+Group=szeckbot
+WorkingDirectory=/opt/szeckbot
+EnvironmentFile=/opt/szeckbot/.env
+ExecStart=/opt/szeckbot/.venv/bin/szeckbot
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/szeckbot/data /opt/szeckbot/logs
+
+[Install]
+WantedBy=multi-user.target

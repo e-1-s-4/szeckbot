@@ -58,6 +58,64 @@ class DiskAudioCache:
         self._max_bytes = int(max_bytes)
         self._ttl_seconds = float(ttl_seconds)
         self._lock = threading.Lock()
+        self._play_counts: dict[str, int] = {}
+        self._pinned_names: set[str] = set()
+        self._meta_loaded = False
+
+    def _meta_path(self) -> Path:
+        return self._root / ".cache_meta.json"
+
+    def _load_meta_unlocked(self) -> None:
+        if self._meta_loaded:
+            return
+        self._meta_loaded = True
+        import json
+
+        meta_path = self._meta_path()
+        if not meta_path.is_file():
+            return
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                counts = data.get("counts", {})
+                if isinstance(counts, dict):
+                    self._play_counts = {
+                        str(k): max(0, int(v)) for k, v in counts.items() if isinstance(v, int)
+                    }
+
+    def _save_meta_unlocked(self) -> None:
+        import json
+
+        try:
+            self._root.mkdir(parents=True, exist_ok=True)
+            tmp = self._root / ".cache_meta.json.tmp"
+            tmp.write_text(json.dumps({"counts": self._play_counts}), encoding="utf-8")
+            os.replace(tmp, self._meta_path())
+        except OSError:
+            pass
+
+    def pin(self, key: str, *, suffix: str = ".audio") -> None:
+        """Protect an active or queued track from eviction until unpinned."""
+        if not key.strip():
+            return
+        name = self._entry_path(key, suffix).name
+        with self._lock:
+            self._pinned_names.add(name)
+
+    def unpin(self, key: str, *, suffix: str = ".audio") -> None:
+        """Release an eviction pin previously acquired via ``pin()``."""
+        if not key.strip():
+            return
+        name = self._entry_path(key, suffix).name
+        with self._lock:
+            self._pinned_names.discard(name)
+
+    def top_entries(self, limit: int = 10) -> list[tuple[str, int]]:
+        """Return the highest play-count cached entry filenames (up to ``limit``)."""
+        with self._lock:
+            self._load_meta_unlocked()
+            items = sorted(self._play_counts.items(), key=lambda kv: kv[1], reverse=True)
+            return items[: max(0, limit)]
 
     @property
     def root(self) -> Path:
@@ -80,7 +138,11 @@ class DiskAudioCache:
             return []
         entries: list[tuple[Path, os.stat_result]] = []
         for path in self._root.iterdir():
-            if not path.is_file() or path.name.endswith(".part"):
+            if (
+                not path.is_file()
+                or path.name.endswith(".part")
+                or path.name.startswith(".cache_meta.")
+            ):
                 continue
             try:
                 st = path.stat()
@@ -90,13 +152,15 @@ class DiskAudioCache:
         return entries
 
     def _prune_unlocked(self, *, reserve_bytes: int = 0) -> int:
+        self._load_meta_unlocked()
         now = time.time()
         removed = 0
         kept: list[tuple[Path, os.stat_result]] = []
         for path, st in self._iter_entries_unlocked():
-            if (now - st.st_mtime) > self._ttl_seconds:
+            if path.name not in self._pinned_names and (now - st.st_mtime) > self._ttl_seconds:
                 try:
                     path.unlink(missing_ok=True)
+                    self._play_counts.pop(path.name, None)
                     removed += 1
                 except OSError:
                     pass
@@ -106,17 +170,28 @@ class DiskAudioCache:
         total = sum(st.st_size for _, st in kept)
         target = max(0, self._max_bytes - max(0, reserve_bytes))
         if total > target:
-            # Evict oldest mtime first (LRU).
-            kept.sort(key=lambda item: item[1].st_mtime)
-            for path, st in kept:
+            # Play-count-weighted LRU: frequently played entries retain effective freshness
+            # (each play grants 12h effective recency credit, capped at 14 days).
+            def _eviction_score(item: tuple[Path, os.stat_result]) -> float:
+                p, s = item
+                plays = self._play_counts.get(p.name, 0)
+                bonus = min(14 * 86_400.0, plays * 43_200.0)
+                return s.st_mtime + bonus
+
+            evictable = [item for item in kept if item[0].name not in self._pinned_names]
+            evictable.sort(key=_eviction_score)
+            for path, st in evictable:
                 if total <= target:
                     break
                 try:
                     path.unlink(missing_ok=True)
+                    self._play_counts.pop(path.name, None)
                     total -= st.st_size
                     removed += 1
                 except OSError:
                     continue
+        if removed:
+            self._save_meta_unlocked()
         return removed
 
     def get(self, key: str, *, suffix: str = ".audio") -> Path | None:
@@ -124,6 +199,7 @@ class DiskAudioCache:
             return None
         path = self._entry_path(key, suffix)
         with self._lock:
+            self._load_meta_unlocked()
             if not path.is_file():
                 return None
             try:
@@ -131,11 +207,15 @@ class DiskAudioCache:
             except OSError:
                 return None
             now = time.time()
-            if (now - st.st_mtime) > self._ttl_seconds:
+            if path.name not in self._pinned_names and (now - st.st_mtime) > self._ttl_seconds:
                 path.unlink(missing_ok=True)
+                self._play_counts.pop(path.name, None)
+                self._save_meta_unlocked()
                 return None
             with contextlib.suppress(OSError):
                 os.utime(path, (now, now))
+            self._play_counts[path.name] = self._play_counts.get(path.name, 0) + 1
+            self._save_meta_unlocked()
             return path
 
     def put_bytes(self, key: str, payload: bytes, *, suffix: str = ".audio") -> Path | None:

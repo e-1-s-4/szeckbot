@@ -471,13 +471,21 @@ class YtDlpProvider:
         self._validated_proxies = accepted
         return list(accepted)
 
-    def _next_proxy_order(self) -> list[str | None]:
-        """Return proxies rotated round-robin for retry-next-on-failure, or [None] if unconfigured."""
+    def _next_proxy_order(self, *, guild_id: int | None = None) -> list[str | None]:
+        """Return proxies ordered for retry-next-on-failure.
+
+        When ``guild_id`` is provided, hashes the guild deterministically to a sticky
+        primary proxy so YouTube's IP-bound stream URLs stay consistent per server.
+        Falls back to round-robin rotation when ``guild_id`` is omitted.
+        """
         proxies = self._get_validated_proxies()
         if not proxies:
             return [None]
-        start = self._proxy_cursor % len(proxies)
-        self._proxy_cursor = (self._proxy_cursor + 1) % len(proxies)
+        if guild_id is not None and guild_id > 0:
+            start = guild_id % len(proxies)
+        else:
+            start = self._proxy_cursor % len(proxies)
+            self._proxy_cursor = (self._proxy_cursor + 1) % len(proxies)
         return [proxies[(start + i) % len(proxies)] for i in range(len(proxies))]
 
     def _check_and_resolve_cookie_file(self) -> str | None:

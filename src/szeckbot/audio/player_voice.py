@@ -17,6 +17,39 @@ from szeckbot.audio.state import PlayerState
 logger = logging.getLogger("szeckbot.audio.player")
 
 
+def classify_voice_handshake_failure(exc: BaseException | str) -> tuple[str, str]:
+    """Classify a voice connect/handshake error without leaking tokens or session IDs.
+
+    Returns ``(stage, hint)`` where ``stage`` is one of ``OpeningWs``,
+    ``UdpHandshaking``, ``DaveE2EE``, ``ChannelObfuscated``, or ``Unknown``.
+    """
+    msg = str(exc).lower()
+    if any(k in msg for k in ("4017", "dave", "mls", "encrypt", "davey")):
+        return (
+            "DaveE2EE",
+            "DAVE E2EE negotiation failed. Verify `davey>=0.1.7,<0.2` (or patched `discord.py`) via `szeckbot --check`.",
+        )
+    if any(k in msg for k in ("403", "forbidden", "missing access", "view_channel", "obfuscat")):
+        return (
+            "ChannelObfuscated",
+            "Bot lacks VIEW_CHANNEL, CONNECT, or SPEAK in that voice channel (Discord Nov-16 channel obfuscation).",
+        )
+    if any(k in msg for k in ("udp", "ip discovery", "holepunch", "stun", "nat", "socket")):
+        return (
+            "UdpHandshaking",
+            "Outbound UDP voice handshake failed. Allow outbound UDP 50000-65535 (or check container NAT/firewall).",
+        )
+    if any(k in msg for k in ("ws", "websocket", "handshake", "timeout", "timed out", "1006", "4006", "4014")):
+        return (
+            "OpeningWs",
+            "Outbound TCP/TLS voice WebSocket handshake failed or timed out. Verify DNS and outbound HTTPS/WSS access.",
+        )
+    return (
+        "Unknown",
+        "Voice connection failed unexpectedly. Run `szeckbot --check` and inspect redacted logs.",
+    )
+
+
 class VoiceDiagnosticsMixin:
     """Voice transport diagnostics, Opus tuning, and stage/DAVE helpers."""
 

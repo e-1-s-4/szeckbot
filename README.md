@@ -2,35 +2,39 @@
 
 <div align="center">
 
-<img width="50%" alt="Szeckbot banner" src="https://github.com/user-attachments/assets/267388cd-c249-4cf9-b4c3-aeb77807b306" />
+<img width="72%" alt="Szeckbot studio hero banner" src="docs/assets/szeckbot-studio-hero.jpg" />
 
 <br />
 <br />
 
-<img width="180" alt="Szeckbot vinyl logo" src="https://github.com/user-attachments/assets/e8937768-d02d-4542-b6e8-9fcb675a01f5" />
+<img width="150" alt="Szeckbot vinyl emblem" src="docs/assets/szeckbot-vinyl-emblem.jpg" />
 
 # Szeckbot
 
 ### The self-hosted Discord music bot with nothing locked away
 
-End-to-end encrypted voice · 27 DSP presets · Synced lyrics · Web console · Discord Activity
+DAVE E2EE voice · 27 DSP presets · 10-band EQ · Synced lyrics · Web console · Discord Activity
 
 [![CI](https://img.shields.io/github/actions/workflow/status/e-1-s-4/szeckbot/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/e-1-s-4/szeckbot/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-2.7.0-success?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/version-2.7.0-success?style=flat-square)](CHANGELOG.md)
+[![GHCR](https://img.shields.io/badge/GHCR-multi--arch-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/e-1-s-4/szeckbot/pkgs/container/szeckbot)
 [![Python](https://img.shields.io/badge/Python-3.12%E2%80%933.14-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=nextdotjs&logoColor=white)](package.json)
 [![DAVE E2EE](https://img.shields.io/badge/Voice-DAVE%20E2EE-5865F2?style=flat-square&logo=discord&logoColor=white)](docs/ARCHITECTURE.md)
-[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white)](docker-compose.yml)
+[![Discord API](https://img.shields.io/badge/Discord%20API-Nov--16%20Ready-5865F2?style=flat-square&logo=discord&logoColor=white)](docs/LIVE_VERIFICATION.md)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](CONTRIBUTING.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
 [**Quick Start**](#quick-start) ·
 [**Features**](#features) ·
+[**Compare**](#open-source-comparison) ·
 [**Commands**](#command-reference) ·
+[**Web Console**](#web-console--discord-activity) ·
+[**Architecture**](#architecture) ·
 [**Configuration**](#configuration) ·
+[**Deploy**](#deploy-anywhere) ·
 [**Troubleshooting**](#troubleshooting--faq) ·
-[**Docs**](#documentation) ·
-[**Contributing**](#contributing)
+[**Docs**](#documentation)
 
 </div>
 
@@ -38,48 +42,48 @@ End-to-end encrypted voice · 27 DSP presets · Synced lyrics · Web console · 
 
 ## Why Szeckbot?
 
-Every feature other bots put behind paywalls or vote-walls ships **100% free** here. You host it, you own the data, and the code is MIT licensed.
+Every feature commercial bots lock behind paywalls or vote-walls ships **100% free and MIT licensed**. Self-host with zero setup on plain FFmpeg, or scale horizontally with Lavalink v4.3 and Multi-Bot Orchestra workers.
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-### 🔐 Encrypted voice
-**DAVE E2EE** audio built on `discord.py`, `davey` and `PyNaCl`, with automatic Stage channel handling.
+### 🔐 Encrypted & Compliant Voice
+**DAVE E2EE** via `discord.py`, `davey>=0.1.7,<0.2`, and `PyNaCl`. Built-in Stage auto-unsuppress, `OpeningWs`/`UdpHandshaking` diagnostics, and Nov-16 Channel Obfuscation guards.
 
 </td>
 <td width="50%" valign="top">
 
-### 🎚️ Studio-grade audio
-Equal-power dual-deck crossfades, **27 real-time DSP presets** and a **10-band EQ** on plain FFmpeg.
-
-</td>
-</tr>
-<tr>
-<td width="50%" valign="top">
-
-### 🖥️ Web console & Activity
-Live queue control, drag-and-drop, voting, Filter Studio and karaoke lyrics, in the browser or inside Discord.
-
-</td>
-<td width="50%" valign="top">
-
-### 📈 Scales when you do
-Start with zero setup. Add **Lavalink v4.2+** or **Multi-Bot Orchestra** workers when you outgrow it.
+### 🎚️ Studio-Grade Audio Pipeline
+Zero-transcode **Opus passthrough** when flat at 100%, equal-power dual-deck crossfades, **27 real-time DSP presets**, **10-band EQ**, and soft-limited loudness normalization.
 
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
 
-### 🛡️ Hardened & ops-ready
-SSRF-safe URL validation, bounded rate limiters, encrypted account links and atomic SQLite backup/restore.
+### 🖥️ Web Console & Discord Activity
+Real-time WebSocket queue control, drag-and-drop reordering, voting, Filter Studio, karaoke lyrics, Wrapped stats, and **`MOCK_MODE=true`** zero-token contributor previews.
 
 </td>
 <td width="50%" valign="top">
 
-### ⚖️ Open & compliant
-No DRM circumvention. Subscription services are used for **metadata only**. No vote-locks, ever.
+### 🛡️ Bulletproof YouTube & 10+ Open Sources
+Hot-reloaded `0600` cookies, `bgutil-ytdlp-pot-provider` PO tokens, **sticky per-guild proxy pools**, managed `yt-dlp` auto-updater with SHA-256 verification, and open fallbacks.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### ♻️ Survivable & Ops-Ready
+24/7 persistence & auto-rejoin, atomic SQLite backup/restore, `szeckbot check-config` doctor, Prometheus `/metrics`, `/live`, `/ready`, and opt-in privacy-safe OpenTelemetry.
+
+</td>
+<td width="50%" valign="top">
+
+### ⚖️ Open, Private & Zero Paywalls
+No DRM circumvention. Subscription streaming links are resolved from **public metadata only**. Zero vote-locks, zero ads, and full `/privacy export|delete|optout`.
 
 </td>
 </tr>
@@ -89,71 +93,42 @@ No DRM circumvention. Subscription services are used for **metadata only**. No v
 
 ## Quick Start
 
-### Requirements
-
-| Dependency | Version | Needed for |
-| :--- | :--- | :--- |
-| **Python** | 3.12 – 3.14 | Bot, audio engine, REST/WebSocket API |
-| **FFmpeg** + **libopus** | System packages | Decoding, filters, Opus encoding |
-| **Deno** | 2.3.0+ on `PATH` | YouTube JavaScript solvers (`yt-dlp`) |
-| **Node.js** | 20+ (22 in CI) | Web console and Discord Activity only |
-
-> [!TIP]
-> Using Docker? Pull and run the prebuilt multi-arch image (`linux/amd64` & `linux/arm64`) with `docker compose pull && docker compose up -d`. See [`docs/deployment.md`](docs/deployment.md) for tags, cookies mount, and source builds.
-
-### 1. Create your Discord app
-
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications), create an application and add a **Bot**.
-2. Copy the bot token. You will need it in the next step.
-3. Under **OAuth2 → URL Generator**, select the `bot` and `applications.commands` scopes, then invite the bot with these permissions:
-   `View Channels` · `Send Messages` · `Embed Links` · `Read Message History` · `Manage Messages` · `Connect` · `Speak` · `Use Voice Activity`
-
-<details>
-<summary><b>Optional portal settings</b> (request channel, web console, Last.fm, Spotify)</summary>
-
-<br />
-
-| Feature | What to do |
-| :--- | :--- |
-| **Request channel** (`/settings request-channel`) | Enable **Message Content Intent** and set `SZECKBOT_MESSAGE_CONTENT_INTENT=true`. Server Members Intent is not required. |
-| **Web console & Activity** | Add the OAuth2 redirect `<PUBLIC_URL>/api/bot/auth/callback` and configure Activity URL Mappings. See [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md). |
-| **Last.fm scrobbling** | Set `SZECKBOT_LASTFM_API_KEY`, `SZECKBOT_LASTFM_API_SECRET` and `SZECKBOT_SESSION_SECRET`. |
-| **Spotify playlists** | Register a Spotify developer app (requires Premium, dev mode allows 5 test users), use `127.0.0.1` rather than `localhost`, and add the redirect `<PUBLIC_URL>/api/bot/auth/spotify/callback`. |
-
-</details>
-
-### 2. Run the bot
-
-#### 🐳 Docker Compose (recommended)
+### 1. Docker Compose (Recommended — Multi-Arch GHCR)
 
 ```bash
-git clone https://github.com/e-1-s-4/szeckbot.git
-cd szeckbot
-cp .env.example .env        # set DISCORD_TOKEN (and SZECKBOT_SESSION_SECRET)
-docker compose up -d --build
+curl -fsSL https://raw.githubusercontent.com/e-1-s-4/szeckbot/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/e-1-s-4/szeckbot/main/.env.example -o .env
+# Edit .env: set DISCORD_TOKEN (and SZECKBOT_SESSION_SECRET)
+docker compose pull && docker compose up -d
+docker compose exec szeckbot szeckbot check-config
 ```
 
-Then run **`/start`** in your server to check permissions and launch a starter station. 🎶
+Or run the one-step helper scripts: `./deploy/quickstart.sh` (Linux/macOS) or `.\deploy\quickstart.ps1` (Windows PowerShell).
 
-#### 🐍 Local with `uv`
+### 2. Native Python + Node (Linux / macOS / Windows)
 
 ```bash
 git clone https://github.com/e-1-s-4/szeckbot.git
 cd szeckbot
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install -e .          # use ".[dev]" for development
+uv pip install -e .
 cp .env.example .env         # set DISCORD_TOKEN
-szeckbot --check             # preflight diagnostics
+szeckbot check-config        # startup doctor with fix hints
 szeckbot
+```
+
+> **Requirements:** Python `3.12–3.14`, **FFmpeg**, **libopus**, and **Deno `>=2.3.0`** (for `yt-dlp` JS solvers). Node.js `22` is only needed for the Web Console / Discord Activity.
+
+### 3. Try the Web Console With Zero Discord Token (`MOCK_MODE`)
+
+```bash
+npm ci
+npm run dev:mock             # opens http://localhost:3000 with full interactive demo state
 ```
 
 <details>
 <summary><b>Optional: Lavalink v4.3 + <code>yt-cipher</code> profile</b></summary>
-
-<br />
-
-Set these in `.env`:
 
 ```env
 SZECKBOT_AUDIO_BACKEND=lavalink   # or "auto" for hybrid Lavalink + FFmpeg DSP
@@ -162,29 +137,11 @@ LAVALINK_SERVER_PASSWORD=<strong-password>
 YT_CIPHER_PASSWORD=<strong-password>
 ```
 
-Then start the profile:
-
 ```bash
-docker compose --profile lavalink up -d --build
+docker compose --profile lavalink up -d
 ```
-
-Compose mounts `lavalink/application.docker.yml`, which is wired to `yt-cipher`. Use `lavalink/application.yml` only for a standalone host Lavalink without it. See the [Runbook](docs/RUNBOOK.md) for node draining, migration and secret rotation.
 
 </details>
-
-### 3. Web console & Discord Activity (optional)
-
-```bash
-npm ci
-npm run dev
-```
-
-| App | Local URL |
-| :--- | :--- |
-| Companion Console | `http://localhost:3000` |
-| Discord Activity | `http://localhost:3000/activity` |
-
-For production builds, run `NODE_ENV=production npm run build`.
 
 <p align="right"><a href="#top">↑ Back to top</a></p>
 
@@ -192,65 +149,36 @@ For production builds, run `NODE_ENV=production npm run build`.
 
 ## Features
 
-### 🎵 Playback & queues
+- **Playback & Queues:** Play, playnext, pause, resume, skip/vote-skip, previous, seek, restart, replay, loop (`off`/`track`/`queue`), volume `0–200%`, fair-play round-robin queue, smart shuffle, dedupe, 10-step undo, snapshots, lockdown, JSON/TXT export/import.
+- **Audio Engine:** Zero-transcode Opus passthrough, equal-power dual-deck crossfade, 27 DSP presets, 10-band graphic EQ, voice-activity audio ducking, SponsorBlock circuit breaker, play-count-weighted LRU disk cache with eviction pinning.
+- **Sources (no keys required by default):** YouTube, SoundCloud, Bandcamp, Mixcloud, Vimeo, Twitch, Audius, Internet Archive, Bilibili, Podcast RSS, SomaFM / Radio-Browser, direct HTTP(S) audio, Discord attachments, and diagnostic `tone:<hz>:<ms>`. Metadata-only bridging for Spotify, Apple Music, Deezer, Tidal, Amazon Music, Qobuz, and JioSaavn.
+- **Interactive UI:** Classic embed or Discord Components V2 player card with 83 custom Application Emojis, synced LRCLIB lyrics with saved offset, Wrapped PNG cards, Music Quiz trivia, soundboard, customizable `/setup controls`, and zero privileged intents required by default.
+- **Read-Only Ops & Assistant API:** `/live`, `/health`, `/ready`, `/metrics` (Prometheus), plus loopback-guarded `/api/now-playing`, `/api/top-songs`, and `/api/top-requesters`.
 
-- **Full transport control:** play, seek, skip and vote-skip, loop (`off` / `track` / `queue`), volume up to 200%, sleep timer, chapters and TTS.
-- **Powerful queue tools:** move, swap, sort, smart shuffle, dedupe, 10-step undo, snapshots, lockdown, JSON import/export, Fair-Play interleaving and per-user quotas.
-- **Interactive player:** classic embed or Components V2 card with album-art tint, inline synced lyrics, effects picker and session recap.
-- **Multi-server, multi-channel:** per-guild players with strict async locking, proactive stream refresh, and worker tokens for simultaneous voice channels.
+<p align="right"><a href="#top">↑ Back to top</a></p>
 
-### 🔎 Sources & discovery
+---
 
-| Type | Services |
-| :--- | :--- |
-| **Playable** | YouTube, SoundCloud, Bandcamp, Vimeo, Mixcloud, Twitch, SomaFM & custom radio, direct HTTP/HTTPS audio, Discord attachments |
-| **Metadata only** (matched to playable sources) | Spotify, Apple Music, Deezer, Tidal, Amazon Music, Qobuz, JioSaavn |
+## Open-Source Comparison
 
-- **Smart DJ:** `/dj <prompt>` builds mixes deterministically, or through your own OpenAI-compatible endpoint.
-- **Autoplay that learns:** early-skipped tracks are ranked lower.
-- **Synced lyrics:** powered by LRCLIB, with saved per-user timing offsets.
-- **Account linking:** Spotify playlist browsing and listener-aware Last.fm scrobbling, confirmed with a single-use code and encrypted at rest. Spotify audio is never downloaded or streamed.
+Factual overview against notable self-hosted Discord music bots (see [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) for detailed evidence):
 
-### 🎛️ 27 DSP presets
+| Capability | **Szeckbot** | JMusicBot | Muse | Beatra | Music-Disc | musicart | Vocard | dcdj | Kenium | smakbot | Rusty-Music-Bot | ding |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| License | MIT | Apache-2.0 | MIT | MIT | MIT | MIT | MIT | MIT | MIT | MIT | MIT | MIT |
+| Primary Stack | Python + Next.js | Java | TS | JS | JS | TS | Python | TS | JS | Python | Rust | Rust |
+| DAVE E2EE Ready | ✅ (`0.1.x` pin) | ✅ | ✅ | ✅ | ✅ (LL 4.3) | ✅ | ✅ (LL 4.2+) | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Zero-Setup (No Lavalink Req.) | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | ❌ | ✅ | ✅ | ✅ |
+| Optional Lavalink v4.3+ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
+| 27+ DSP / 10-Band EQ | ✅ | ❌ | Basic | ✅ | ✅ | Basic | ✅ | Basic | ✅ | Basic | Basic | ✅ |
+| Web Console + Activity | ✅ | ❌ | ❌ | ❌ | Web | ❌ | Web | Web | ❌ | JSON API | ❌ | ❌ |
+| `MOCK_MODE` UI Preview | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Multi-Bot Orchestra | ✅ | ❌ | ❌ | ❌ | ❌ | Workers | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Cookies + PO-Token + Sticky Proxy | ✅ | OAuth | Cookies | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| 24/7 Persist + Auto-Rejoin | ✅ | Partial | ❌ | ✅ | Partial | Partial | Partial | ✅ | Partial | Partial | ✅ | Partial |
+| Prometheus + OTEL (opt-in) | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 
-| Category | Presets |
-| :--- | :--- |
-| **Bass & tone** | `bassboost` `bassboost_high` `treble` `soft` `vocal_boost` |
-| **Speed & pitch** | `nightcore` `daycore` `vaporwave` `slowed_reverb` `chipmunk` |
-| **Space & modulation** | `8d` `wide` `mono` `echo` `tremolo` `vibrato` |
-| **Genre & mood** | `pop` `rock` `jazz` `classical` `electronic` `lofi` `party` |
-| **Utility** | `off` `loudnorm` `compressor` `karaoke` |
-
-Need more control? Use `/filter eq` for the 10-band equalizer or `/filter custom` with built-in limiting. Details are in the [Filter Matrix](docs/FILTER_MATRIX.md).
-
-### 🖥️ Web console & Discord Activity
-
-| **Companion Console** (`/`) | **Discord Activity** (`/activity`) |
-| :--- | :--- |
-| Discord OAuth2 with CSRF protection and RBAC parity | Runs inside voice channels via the Embedded App SDK |
-| Real-time WebSocket queue, voting, drag-and-drop | FFT spectrum visualizer and karaoke lyrics |
-| Smart DJ mood chips and guild settings editor | Keyboard shortcuts, emoji bursts and trivia |
-| Persistent sessions and Orchestra bot switcher | Browser listen-along for open sources only |
-
-### 🎉 Community & moderation
-
-- **Social:** Wrapped cards, leaderboards, Guess the Song, soundboard clips and shareable playlists.
-- **Moderation:** DJ role and DJ-only mode, source and phrase blocklists, allowed command channels and audit logging.
-- **Privacy:** `/privacy export`, `/privacy delete` and `/privacy optout`.
-- **Localization:** `en`, `es`, `pt-BR`, `fr`, `de`.
-
-<details>
-<summary><b>✨ Preview the 83 custom Application Emojis</b></summary>
-
-<br />
-
-<div align="center">
-<img width="600" alt="Szeckbot Application Emoji set" src="assets/emojis/preview.png" />
-</div>
-
-They upload automatically on startup. See the [Emoji System](docs/EMOJI_SYSTEM.md).
-
-</details>
+> Note: Feature availability in peer projects changes frequently; this table reflects publicly documented capabilities and is updated honestly in [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md).
 
 <p align="right"><a href="#top">↑ Back to top</a></p>
 
@@ -260,17 +188,18 @@ They upload automatically on startup. See the [Emoji System](docs/EMOJI_SYSTEM.m
 
 ```mermaid
 flowchart LR
-    Discord["Discord Gateway & Voice<br/>DAVE E2EE / Stage"]
-    Web["Next.js Console<br/>& Discord Activity"]
+    Discord["Discord Gateway & Voice<br/>DAVE E2EE · Stage · Nov-16 Safe"]
+    Web["Next.js 16 Console<br/>& Discord Activity<br/>(MOCK_MODE optional)"]
 
-    subgraph Core["Szeckbot"]
-        Bot["Python Bot<br/>discord.py + SQLite WAL"]
-        API["REST & WebSocket API<br/>aiohttp :8765"]
+    subgraph Core["Szeckbot Python Core"]
+        Bot["discord.py Bot<br/>SQLite WAL · Weighted LRU Cache"]
+        API["aiohttp REST & WS :8765<br/>/live /ready /metrics<br/>/api/now-playing /api/top-songs"]
+        Doctor["Startup Doctor & OTEL<br/>(opt-in, redacted)"]
     end
 
-    Audio["Audio Engine<br/>FFmpeg · Lavalink · Auto"]
-    Providers["Providers<br/>yt-dlp · Radio · Direct · Metadata"]
-    Orchestra["Multi-Bot Orchestra<br/>optional"]
+    Audio["Audio Engine<br/>Opus Passthrough · FFmpeg DSP<br/>Optional Lavalink v4.3+"]
+    Providers["10+ Providers<br/>yt-dlp + Deno + Cookies + PO-Token<br/>Sticky Per-Guild Proxies · Fallbacks"]
+    Orchestra["Multi-Bot Orchestra<br/>optional workers"]
 
     Discord <--> Bot
     Web <-->|"/api/bot/* + WS"| API
@@ -278,311 +207,156 @@ flowchart LR
     Bot --> Audio
     Bot --> Providers
     Bot --> Orchestra
+    Bot -.-> Doctor
 ```
 
-Read the full design in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for concurrency invariants and audio internals.
+
+---
+
+## Web Console & Discord Activity
+
+| Surface | Path | Highlights |
+| :--- | :--- | :--- |
+| **Companion Console** | `/` | Discord OAuth2, live WebSocket queue, drag-and-drop, Filter Studio (27 presets + 10-band EQ), Wrapped stats, telemetry, command explorer |
+| **Discord Activity** | `/activity` | Embedded App SDK voice-channel player, spectrum visualizer, synced karaoke lyrics, emoji bursts, Music Trivia |
+| **Demo Preview** | `npm run dev:mock` | Full interactive preview via `MOCK_MODE=true` with zero Discord token |
 
 ---
 
 ## Command Reference
 
-Run `/help` in Discord for the interactive version. Expand a category below.
+Run `/help` inside Discord for the interactive catalog.
 
 <details>
 <summary><b>▶️ Playback</b></summary>
 
-<br />
-
-| Command | Description |
-| :--- | :--- |
-| `/start` | Setup check and one-click starter stations |
-| `/play [query] [attachment]` | Play or queue a track, playlist, radio, file or link |
-| `/playnext <query>` | Add to the top of the queue |
-| `Message → Apps → Add to Queue` | Queue from any message |
-| `/join` · `/leave` · `/stop` | Voice connection and stop |
-| `/pause` · `/resume` · `/previous` | Transport controls |
-| `/skip` · `/forceskip` · `/skipto` | Vote, force or jump skip |
-| `/seek` · `/restart` · `/replay` | Move within the current track |
-| `/volume <0-200>` · `/loop <mode>` · `/autoplay` | Playback behavior |
-| `/nowplaying` · `/session` · `/grab` | Player card, session stats, save track privately |
-| `/chapters` · `/sleeptimer` · `/tts` · `/activity` | Chapters, timer, speech, launch Activity |
+`/start` · `/play` · `/playnext` · `Message → Apps → Add to Queue` · `/join` · `/leave` · `/stop` · `/pause` · `/resume` · `/previous` · `/skip` · `/forceskip` · `/skipto` · `/seek` · `/restart` · `/replay` · `/volume` · `/loop` · `/autoplay` · `/nowplaying` · `/session` · `/grab` · `/chapters` · `/sleeptimer` · `/tts` · `/activity`
 
 </details>
 
 <details>
-<summary><b>📜 Queue, playlists & favorites</b></summary>
+<summary><b>📜 Queue, Playlists & Favorites</b></summary>
 
-<br />
-
-| Command | Subcommands |
-| :--- | :--- |
-| `/queue` | `view` `remove` `removeuser` `move` `moveuser` `swap` `jump` `search` `sort` `shuffle` `smartshuffle` `reverse` `clear` `dedupe` `leavecleanup` `undo` `lockdown` `snapshot-save` `snapshot-load` `export` `import` |
-| `/playlist` | `create` `delete` `rename` `visibility` `list` `view` `add` `remove` `move` `play` `shuffle` `share` `join` `save-queue` `import` `vote` `export` |
-| `/favorites` | `add` `remove` `list` `play` `shuffle` |
-| `/history [scope]` | Personal or server playback history |
+- `/queue`: `view` `remove` `removeuser` `move` `moveuser` `swap` `jump` `search` `sort` `shuffle` `smartshuffle` `reverse` `clear` `dedupe` `leavecleanup` `undo` `lockdown` `snapshot-save` `snapshot-load` `export` `import`
+- `/playlist`: `create` `delete` `rename` `visibility` `list` `view` `add` `addqueue` `remove` `move` `play` `shuffle` `share` `join` `save-queue` `import` `vote` `export`
+- `/favorites`: `add` `remove` `list` `play` `shuffle` · `/history`
 
 </details>
 
 <details>
-<summary><b>🔎 Discovery, lyrics & filters</b></summary>
+<summary><b>🔎 Discovery, Lyrics, Filters & Social</b></summary>
 
-<br />
-
-| Command | Description |
-| :--- | :--- |
-| `/search <query> [source]` | Interactive search |
-| `/discover` | `recommendations` `radio` `mood` `decade` |
-| `/radio [station]` | Live radio stations |
-| `/dj <prompt>` | Smart DJ mixes |
-| `/notforme` | Tell Autoplay to avoid this track and artist |
-| `/lyrics [query] [artist] [offset]` | Synced lyrics |
-| `/filter` | `preset` `eq` `custom` `save` `load` `list` `delete` |
+- `/search` · `/discover` (`recommendations` `radio` `mood` `decade`) · `/radio` · `/dj` · `/notforme` · `/lyrics`
+- `/filter` (`preset` `eq` `custom` `save` `load` `list` `delete`)
+- `/wrapped` · `/leaderboard` · `/quiz` · `/soundboard` · `/lastfm` · `/spotify` · `/privacy`
 
 </details>
 
 <details>
-<summary><b>🎉 Social, accounts & privacy</b></summary>
+<summary><b>⚙️ Administration & Diagnostics</b></summary>
 
-<br />
-
-| Command | Description |
-| :--- | :--- |
-| `/wrapped [period]` · `/leaderboard` · `/quiz [rounds]` | Recaps, rankings and trivia |
-| `/soundboard` | `add` `play` `list` `remove` |
-| `/lastfm` | `link` `status` `unlink` `scrobbling` |
-| `/spotify` | `link` `status` `unlink` `playlists` `play` |
-| `/privacy` | `export` `delete` `optout` |
+- `/language` · `/settings` · `/setup` (`idlefallback` `controls` `tts` `botprofile`)
+- `/instances` · `/lavalink` (`status` `nodes` `drain` `migrate` `reconnect` `clearcooldown`)
+- `/stats` (`bot` `server` `me`) · `/about` · `/ping` · `/diagnostics`
 
 </details>
-
-<details>
-<summary><b>⚙️ Administration & diagnostics</b></summary>
-
-<br />
-
-| Command | Description |
-| :--- | :--- |
-| `/settings` (general) | `view` `language` `player_style` `announce_tracks` `default_volume` `crossfade` `loudnorm` `sponsorblock` `stay_24_7` `inactivity_timeout` |
-| `/settings` (queue) | `max_queue_size` `max_track_duration` `user_queue_limit` `fair_queue` `vote_skip_ratio` `autoplay_default` `autoplay_mode` |
-| `/settings` (moderation) | `dj_role` `dj_only_queue` `sources` `blocklist` `command_channels` `request-channel` `audit_channel` `soundboard` |
-| `/setup` | `idlefallback` `controls` `tts` `botprofile` |
-| `/instances` | Multi-Bot Orchestra status |
-| `/lavalink` (owner) | `status` `nodes` `drain` `migrate` `reconnect` `clearcooldown` |
-| `/stats` | `bot` `server` `me` |
-| `/about` · `/ping` · `/diagnostics` | Info, latency and health checks |
-
-</details>
-
-<p align="right"><a href="#top">↑ Back to top</a></p>
 
 ---
 
 ## Configuration
 
-All settings live in `.env`. Only **`DISCORD_TOKEN`** is required to run the bot. Start from [`.env.example`](.env.example).
+Only **`DISCORD_TOKEN`** is required. Copy [`.env.example`](.env.example) to `.env`.
 
 <details>
-<summary><b>🔑 Core</b></summary>
+<summary><b>Complete `.env` Reference</b></summary>
 
-<br />
-
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `DISCORD_TOKEN` | **required** | Primary bot token |
-| `SZECKBOT_SESSION_SECRET` | ephemeral | Persists web sessions and encrypts linked tokens (recommended) |
-| `SZECKBOT_DB_PATH` | `./data/szeckbot.db` | SQLite database path |
-| `SZECKBOT_DEV_GUILD_ID` | — | Guild for instant slash-command sync |
-| `SZECKBOT_LOG_LEVEL` | `INFO` | `DEBUG` `INFO` `WARNING` `ERROR` |
-| `SZECKBOT_LOG_DIR` | `./logs` | Rotating logs (empty disables) |
-| `SZECKBOT_HEALTH_FILE` | `<temp>/szeckbot.health` | Docker healthcheck heartbeat |
-| `SZECKBOT_ALERT_WEBHOOK_URL` | — | Webhook for failover alerts |
+| Group | Variables |
+| :--- | :--- |
+| **Core** | `DISCORD_TOKEN` (required), `SZECKBOT_SESSION_SECRET`, `SZECKBOT_DB_PATH`, `SZECKBOT_DEV_GUILD_ID`, `SZECKBOT_LOG_LEVEL`, `SZECKBOT_LOG_DIR`, `SZECKBOT_HEALTH_FILE`, `SZECKBOT_RESTORE_PLAYERS` |
+| **Web & API** | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `SZECKBOT_PUBLIC_URL`, `SZECKBOT_PUBLIC_WS_URL`, `SZECKBOT_API_ENABLED`, `SZECKBOT_API_HOST`, `SZECKBOT_API_PORT`, `SZECKBOT_API_INTERNAL_URL`, `SZECKBOT_CORS_ORIGINS`, `SZECKBOT_PUBLIC_STATUS`, `MOCK_MODE` |
+| **Audio & YouTube** | `SZECKBOT_AUDIO_BACKEND`, `SZECKBOT_DEFAULT_SEARCH_SOURCE`, `SZECKBOT_DISABLE_YOUTUBE`, `SZECKBOT_SPONSORBLOCK_ENABLED`, `SZECKBOT_COOKIES_FILE`, `SZECKBOT_YTDLP_COOKIES_FROM_BROWSER`, `SZECKBOT_POT_PROVIDER_URL`, `SZECKBOT_YOUTUBE_PO_TOKEN`, `SZECKBOT_PROXY_URL`, `SZECKBOT_YT_FALLBACK`, `SZECKBOT_YTDLP_AUTOUPDATE`, `SZECKBOT_YTDLP_UPDATE_INTERVAL_HOURS`, `SZECKBOT_DISK_CACHE_DIR`, `SZECKBOT_DISK_CACHE_MAX_MB` |
+| **Lavalink** | `SZECKBOT_LAVALINK_NODES`, `LAVALINK_SERVER_PASSWORD`, `YT_CIPHER_PASSWORD`, `SZECKBOT_LAVALINK_CLIENT_NAME`, `SZECKBOT_LAVALINK_RESUME_TIMEOUT`, `SZECKBOT_LAVALINK_RETRY_AMOUNT`, `SZECKBOT_LAVALINK_SEARCH_PREFIX` |
+| **Ops & Scaling** | `OTEL_EXPORTER_OTLP_ENDPOINT`, `SZECKBOT_ALERT_WEBHOOK_URL`, `SZECKBOT_WORKER_TOKENS`, `SZECKBOT_MAX_ORCHESTRA_BOTS`, `SZECKBOT_SHARDED`, `SZECKBOT_SHARD_COUNT`, `SZECKBOT_MESSAGE_CONTENT_INTENT`, `SZECKBOT_IMAGE_TAG` |
+| **Integrations** | `SZECKBOT_LASTFM_API_KEY`, `SZECKBOT_LASTFM_API_SECRET`, `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI`, `SZECKBOT_DJ_LLM_ENDPOINT`, `SZECKBOT_DJ_LLM_API_KEY`, `SZECKBOT_DJ_LLM_MODEL`, `SZECKBOT_MAX_PLAYLISTS_PER_USER`, `SZECKBOT_MAX_TRACKS_PER_PLAYLIST` |
 
 </details>
 
 <details>
-<summary><b>🖥️ Web console, Activity & API</b></summary>
+<summary><b>Languages (Honest Review Status)</b></summary>
 
-<br />
-
-| Variable | Default | Description |
+| Locale | Language | Review Status (`_meta.reviewed`) |
 | :--- | :--- | :--- |
-| `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` | — | OAuth2 credentials |
-| `SZECKBOT_PUBLIC_URL` / `SZECKBOT_PUBLIC_WS_URL` | `http://localhost:3000` | Public origin and optional `wss://` endpoint |
-| `SZECKBOT_API_ENABLED` | `true` | Embedded REST + WebSocket API |
-| `SZECKBOT_API_HOST` / `SZECKBOT_API_PORT` | `127.0.0.1` / `8765` | API bind address |
-| `SZECKBOT_API_INTERNAL_URL` | `http://127.0.0.1:8765` | Next.js proxy target |
-| `SZECKBOT_CORS_ORIGINS` | — | Extra allowed origins |
-| `SZECKBOT_PUBLIC_STATUS` | `false` | Extended details on `/api/status` |
+| `en` | English | ✅ Verified baseline (`true`) |
+| `de`, `es`, `fr`, `pt-BR`, `tr`, `ja`, `ru` | German, Spanish, French, Portuguese (BR), Turkish, Japanese, Russian | 🟡 Machine-translated — native review welcome (`false`) |
+
+Validated automatically by `scripts/validate_i18n.py` (placeholders, Markdown balance, key parity). See [`docs/i18n.md`](docs/i18n.md).
 
 </details>
 
 <details>
-<summary><b>🎧 Audio & sources</b></summary>
+<summary><b>YouTube Datacenter / Anti-Bot Playbook</b></summary>
 
-<br />
+1. Keep `SZECKBOT_YTDLP_AUTOUPDATE=true` and Deno `>=2.3.0` on `PATH`.
+2. Mount Netscape cookies read-only (`chmod 600`) via `SZECKBOT_COOKIES_FILE` (copied per extraction to a private `0600` temp file — never mutated). Use a throwaway account.
+3. Optional `bgutil-ytdlp-pot-provider` sidecar via `SZECKBOT_POT_PROVIDER_URL`.
+4. Optional sticky per-guild proxies via `SZECKBOT_PROXY_URL` (comma-separated, SSRF-validated).
+5. Keep `SZECKBOT_YT_FALLBACK=true` for transparent fallback to SoundCloud / open sources.
 
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `SZECKBOT_AUDIO_BACKEND` | `ffmpeg` | `ffmpeg` `lavalink` `auto` |
-| `SZECKBOT_DEFAULT_SEARCH_SOURCE` | `youtube` | `youtube` or `soundcloud` |
-| `SZECKBOT_DISABLE_YOUTUBE` | `false` | Fall back to SoundCloud |
-| `SZECKBOT_SPONSORBLOCK_ENABLED` | `true` | SponsorBlock lookups |
-| `SZECKBOT_MAX_CONCURRENT_EXTRACTIONS` | `4` | `yt-dlp` concurrency (1–16) |
-| `SZECKBOT_MAX_CONCURRENT_FFMPEG` | `32` | FFmpeg processes (1–256) |
-| `SZECKBOT_YTDLP_COOKIES_FILE` | — | Cookie file for `yt-dlp` |
-| `SZECKBOT_YTDLP_COOKIES_FROM_BROWSER` | — | Browser profile for cookies |
-| `SZECKBOT_YTDLP_HEALTH_PROBE` | `false` | Startup extraction probe |
-| `SZECKBOT_USER_AGENT` | `Szeckbot/2.6.0 (...)` | Sent to LRCLIB and metadata APIs |
-| `SZECKBOT_DISK_CACHE_DIR` / `SZECKBOT_DISK_CACHE_MAX_MB` | — / `256` | Disk cache (currently TTS output) |
+See [`docs/youtube.md`](docs/youtube.md) for full details and warnings.
 
 </details>
 
-<details>
-<summary><b>🌋 Lavalink</b></summary>
+---
 
-<br />
+## Deploy Anywhere
 
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `SZECKBOT_LAVALINK_NODES` | — | Comma-separated URIs or JSON array (v4.2+) |
-| `LAVALINK_SERVER_PASSWORD` | — | Required for the Compose profile, must not be the default |
-| `YT_CIPHER_PASSWORD` | — | Shared token for `yt-cipher` |
-| `SZECKBOT_LAVALINK_CLIENT_NAME` | — | Custom `Client-Name` header |
-| `SZECKBOT_LAVALINK_RESUME_TIMEOUT` | `60` | Seconds (0–3600) |
-| `SZECKBOT_LAVALINK_RETRY_AMOUNT` | `3` | Retries (1–10) |
-| `SZECKBOT_LAVALINK_SEARCH_PREFIX` | `ytsearch:` | Search prefix |
+Ready-to-import deployment assets live under [`deploy/`](deploy/):
 
-</details>
-
-<details>
-<summary><b>🧩 Integrations, scaling & assets</b></summary>
-
-<br />
-
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `SZECKBOT_WORKER_TOKENS` | — | Comma-separated Orchestra worker tokens |
-| `SZECKBOT_MAX_ORCHESTRA_BOTS` | `4` | Bots per guild (1–10) |
-| `SZECKBOT_SHARDED` / `SZECKBOT_SHARD_COUNT` | `false` / — | Sharding for 2,000+ guilds |
-| `SZECKBOT_MESSAGE_CONTENT_INTENT` | `false` | Required for the request channel |
-| `SZECKBOT_LASTFM_API_KEY` / `SZECKBOT_LASTFM_API_SECRET` | — | Last.fm credentials |
-| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | — | Spotify app credentials |
-| `SPOTIFY_REDIRECT_URI` | `<PUBLIC_URL>/api/bot/auth/spotify/callback` | Exact redirect URI |
-| `SZECKBOT_DJ_LLM_ENDPOINT` | — | OpenAI-compatible endpoint for `/dj` |
-| `SZECKBOT_DJ_LLM_API_KEY` / `SZECKBOT_DJ_LLM_MODEL` | — | Key and model for that endpoint |
-| `SZECKBOT_AUTO_SYNC_EMOJIS` | `true` | Upload missing emojis on startup |
-| `SZECKBOT_ASSETS_DIR` | auto | Path containing `emojis/manifest.json` |
-
-</details>
-
-### Backup & restore
-
-Atomic, integrity-checked and safe to run while the bot is online. No `DISCORD_TOKEN` needed.
-
-```bash
-szeckbot --backup  ./backups/szeckbot.db.bak
-szeckbot --restore ./backups/szeckbot.db.bak   # keeps a .pre-restore.bak safety copy
-```
+| Platform | File |
+| :--- | :--- |
+| **Docker Compose (GHCR)** | [`docker-compose.yml`](docker-compose.yml) · [`deploy/quickstart.sh`](deploy/quickstart.sh) · [`deploy/quickstart.ps1`](deploy/quickstart.ps1) |
+| **Pelican / Pterodactyl Egg** | [`deploy/pterodactyl-egg.json`](deploy/pterodactyl-egg.json) |
+| **Unraid XML Template** | [`deploy/unraid-template.xml`](deploy/unraid-template.xml) |
+| **Kubernetes Manifest** | [`deploy/kubernetes.yaml`](deploy/kubernetes.yaml) |
+| **systemd Unit** | [`deploy/szeckbot.service`](deploy/szeckbot.service) |
 
 ---
 
 ## Troubleshooting & FAQ
 
-<details>
-<summary><b>The bot joins, but there is no audio</b></summary>
-
-<br />
-
-1. Run `szeckbot --check` and confirm `dave_e2ee` reports `davey` **0.1.x**. Version 0.2.x changed its MLS transition API and breaks audio with `discord.py` 2.7.1.
-2. Confirm `ffmpeg` and `libopus` are installed.
-3. Make sure the bot is not muted or suppressed. In Stage channels it needs `Mute Members` or a manual speaker promotion.
-
-</details>
-
-<details>
-<summary><b>Web sessions reset after a restart</b></summary>
-
-<br />
-
-Set a strong, stable `SZECKBOT_SESSION_SECRET`. Without it, a temporary secret is generated on each boot and sessions stay in memory.
-
-</details>
-
-<details>
-<summary><b>YouTube fails with JavaScript signature errors or bot-check / 403</b></summary>
-
-<br />
-
-Install **Deno 2.3.0+** on `PATH` and leave `SZECKBOT_YTDLP_AUTOUPDATE=true` enabled so the managed binary stays fresh. For datacenter/VPS bot checks, see [`docs/youtube.md`](docs/youtube.md) for hot-reloaded cookies (`SZECKBOT_COOKIES_FILE`, `chmod 600`, throwaway account recommended), PO tokens (`SZECKBOT_POT_PROVIDER_URL` / `SZECKBOT_YOUTUBE_PO_TOKEN`), SSRF-validated proxy rotation (`SZECKBOT_PROXY_URL`), and SoundCloud fallback (`SZECKBOT_YT_FALLBACK=true`).
-
-</details>
-
-<details>
-<summary><b>Next.js build fails with an <code>&lt;Html&gt;</code> prerender error</b></summary>
-
-<br />
-
-Run `NODE_ENV=production npm run build`. Some shells export `NODE_ENV=development`.
-
-</details>
-
-Still stuck? See [SUPPORT.md](SUPPORT.md) or [open an issue](https://github.com/e-1-s-4/szeckbot/issues).
+- **Bot joins with no audio / silent voice:** Run `szeckbot check-config` and verify `davey` is `0.1.x` (`davey>=0.1.7,<0.2` pinned due to `discord.py` 2.7.x transition changes). Check `ffmpeg` + `libopus` and Stage suppression.
+- **`OpeningWs` vs `UdpHandshaking` timeout:** `OpeningWs` indicates outbound TCP/WSS or DNS issues; `UdpHandshaking` indicates blocked outbound UDP (`50000–65535`) or container NAT issues.
+- **Channel Obfuscation (Nov 16, 2026):** Ensure the bot has `View Channel`, `Connect`, and `Speak` on target voice channels. Inaccessible channels are skipped gracefully instead of crashing.
+- **YouTube bot-check / 403:** See the YouTube Playbook above and [`docs/youtube.md`](docs/youtube.md).
+- **Backup & Restore:** `szeckbot --backup ./backups/szeckbot.db.bak` and `szeckbot --restore ./backups/szeckbot.db.bak`.
 
 ---
 
 ## Documentation
 
-| Guide | What's inside |
+| Guide | Contents |
 | :--- | :--- |
-| [Architecture](docs/ARCHITECTURE.md) | System design, concurrency and audio pipeline |
-| [Deployment (Docker/GHCR)](docs/deployment.md) | Prebuilt multi-arch images, tags, healthchecks, compose profiles |
-| [YouTube Resilience](docs/youtube.md) | Cookies, PO tokens, proxies, fallbacks, yt-dlp auto-update & ban-risk warnings |
-| [Player Persistence](docs/persistence.md) | State snapshots, auto-rejoin guards, backoff & resume |
-| [Internationalization](docs/i18n.md) | 8 JSON locales, `/language`, validator & review workflow |
-| [Native Playlists](docs/playlists.md) | Caps, commands, JSON/TXT import/export & WS sync |
-| [Conventions](docs/CONVENTIONS.md) | Engineering, security and locking rules |
-| [Runbook](docs/RUNBOOK.md) | Operations, Lavalink, secret rotation, backups |
-| [Activity Setup](docs/ACTIVITY_SETUP.md) | OAuth2 and Activity URL mappings |
-| [Emoji System](docs/EMOJI_SYSTEM.md) | The bundled Application Emojis |
-| [Filter Matrix](docs/FILTER_MATRIX.md) | All DSP presets and Lavalink mappings |
-| [Manual Test Plan](docs/MANUAL_TEST_PLAN.md) | Live verification checklist |
-| [Feature Matrix](FEATURE_MATRIX.md) | Feature status and parity comparison |
-| [Changelog](CHANGELOG.md) | Release history |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | System design, concurrency, audio pipeline |
+| [`docs/LIVE_VERIFICATION.md`](docs/LIVE_VERIFICATION.md) | 2-minute live-token proof checklist & GHCR tag verification |
+| [`docs/deployment.md`](docs/deployment.md) | Multi-arch Docker/GHCR tags, compose profiles |
+| [`docs/youtube.md`](docs/youtube.md) | Cookies, PO tokens, sticky proxies, auto-update |
+| [`docs/persistence.md`](docs/persistence.md) | 24/7 rejoin, backoff, Channel Obfuscation guards |
+| [`docs/i18n.md`](docs/i18n.md) | 8 JSON locales, validator, review status |
+| [`docs/playlists.md`](docs/playlists.md) | Limits, import/export, WS sync |
+| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Operations, Lavalink, secret rotation, backups |
+| [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md) | OAuth2 & Activity URL mappings |
+| [`docs/FILTER_MATRIX.md`](docs/FILTER_MATRIX.md) | 27 DSP presets & Lavalink mappings |
+| [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) | Full parity & verification matrix |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history |
 
 ---
 
-## Legal & Provider Compliance
+## Security, Contributing & Credits
 
-Szeckbot does **not** circumvent DRM, bypass paywalls or download protected subscription streams. Subscription service links are resolved from public metadata only, and browser listen-along is limited to open sources (`radio`, `direct`, `attachment`). Operators are responsible for following the terms of the services they use.
+- **Security:** Report vulnerabilities privately via [`SECURITY.md`](SECURITY.md).
+- **Contributing:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`ACCESSIBILITY.md`](ACCESSIBILITY.md).
+- **Credits:** Built with gratitude to `discord.py`, `davey`, `yt-dlp`, `yt-dlp-ejs`, `bgutil-ytdlp-pot-provider`, FFmpeg, Deno, Next.js, Lavalink, and ideas inspired by open-source pioneers (`arif-banai/MusicBot`, `museofficial/muse`, `umutxyp/MusicBot`, `najuaircrack/ding`, `chenmmh/dcdj`, `kurodaze/musicart`, `ChocoMeow/Vocard`, `smakus/smakbot-discord-music-bot`, `Zenalghi/Rusty-Music-Bot`).
+- **License:** [MIT License](LICENSE).
 
-See also [Privacy](docs/PRIVACY.md) and [Terms](docs/TERMS.md).
-
-## Security
-
-Please report vulnerabilities privately by following [SECURITY.md](SECURITY.md). Do not open a public issue.
-
-## Contributing
-
-Contributions of all sizes are welcome.
-
-1. Read the [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md).
-2. Fork the repo and create a branch.
-3. Open a pull request.
-
-Project health: [Governance](GOVERNANCE.md) · [Support](SUPPORT.md) · [Accessibility](ACCESSIBILITY.md)
-
-## License
-
-Released under the [MIT License](LICENSE).
-
----
-
-<div align="center">
-
-**If Szeckbot keeps your server's music going, consider giving it a ⭐**
-
-[Report a bug](https://github.com/e-1-s-4/szeckbot/issues) · [Request a feature](https://github.com/e-1-s-4/szeckbot/issues) · [Discussions](https://github.com/e-1-s-4/szeckbot/discussions)
-
-<a href="#top">↑ Back to top</a>
-
-</div>
+<p align="right"><a href="#top">↑ Back to top</a></p>

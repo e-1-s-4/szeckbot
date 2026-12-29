@@ -134,6 +134,41 @@ DEFAULT_PROVIDERS: dict[str, ProviderDescriptor] = {
         browser_playable=True,
         description="Uploaded audio files inside Discord messages",
     ),
+    "audius": ProviderDescriptor(
+        key="audius",
+        name="Audius",
+        kind="playable",
+        browser_playable=True,
+        description="Open artist streaming catalog via yt-dlp / public API (no key required)",
+    ),
+    "internet_archive": ProviderDescriptor(
+        key="internet_archive",
+        name="Internet Archive",
+        kind="playable",
+        browser_playable=True,
+        description="Public-domain audio, live concerts, and archive.org recordings",
+    ),
+    "bilibili": ProviderDescriptor(
+        key="bilibili",
+        name="Bilibili",
+        kind="playable",
+        browser_playable=False,
+        description="Bilibili audio/video extraction via yt-dlp (Discord Voice)",
+    ),
+    "podcast": ProviderDescriptor(
+        key="podcast",
+        name="Podcast RSS",
+        kind="direct",
+        browser_playable=True,
+        description="SSRF-validated RSS/Atom podcast episode feeds",
+    ),
+    "test_tone": ProviderDescriptor(
+        key="test_tone",
+        name="Diagnostic Test Tone",
+        kind="direct",
+        browser_playable=False,
+        description="Built-in synthesized sine tone (tone:<hz>:<ms>) for /diagnose",
+    ),
 }
 
 
@@ -169,12 +204,15 @@ class ProviderRegistry:
         return self._providers.get(key.strip().lower())
 
     def match_url(self, url: str) -> str:
-        meta_provider = is_metadata_only_url(url)
+        raw = url.strip()
+        if raw.lower().startswith("tone:"):
+            return "test_tone"
+        meta_provider = is_metadata_only_url(raw)
         if meta_provider:
             return meta_provider
-        if looks_like_direct_audio_url(url):
+        if looks_like_direct_audio_url(raw):
             return "direct"
-        host = (urlparse(url).hostname or "").lower()
+        host = (urlparse(raw).hostname or "").lower()
         if "youtube" in host or "youtu.be" in host:
             return "youtube"
         if "soundcloud" in host:
@@ -187,6 +225,12 @@ class ProviderRegistry:
             return "vimeo"
         if "twitch.tv" in host:
             return "twitch"
+        if "audius.co" in host:
+            return "audius"
+        if "archive.org" in host:
+            return "internet_archive"
+        if "bilibili.com" in host or "b23.tv" in host:
+            return "bilibili"
         if "somafm.com" in host or "radio-browser.info" in host:
             return "radio"
         return "ytdlp"

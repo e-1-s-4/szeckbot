@@ -33,8 +33,33 @@ def count_human_listeners(channel: Any) -> int:
     return sum(1 for m in members if not getattr(m, "bot", False))
 
 
+def safe_resolve_guild_channel(guild: Any, channel_id: int | None) -> Any | None:
+    """Safely look up a guild channel under Discord's Nov-16 Channel Obfuscation rules.
+
+    Returns ``None`` if the channel is missing, inaccessible, or raises on lookup.
+    """
+    if guild is None or not channel_id:
+        return None
+    getter = getattr(guild, "get_channel", None)
+    if not callable(getter):
+        return None
+    try:
+        chan = getter(int(channel_id))
+    except (TypeError, ValueError, Exception):
+        return None
+    return chan
+
+
+def is_obfuscated_channel(channel: Any) -> bool:
+    """Detect partial/redacted channel objects returned without VIEW_CHANNEL access."""
+    if channel is None:
+        return True
+    name = getattr(channel, "name", None)
+    return not isinstance(name, str) or not name.strip()
+
+
 def has_voice_permissions(channel: Any, bot_member: Any) -> bool:
-    """Verify the bot has Connect and Speak (or Request/Speak) permissions on channel."""
+    """Verify the bot has View Channel, Connect, and Speak (or Request/Speak) permissions."""
     if channel is None or bot_member is None:
         return False
     perms_fn = getattr(channel, "permissions_for", None)
@@ -44,8 +69,11 @@ def has_voice_permissions(channel: Any, bot_member: Any) -> bool:
         perms = perms_fn(bot_member)
     except Exception:
         return False
+    can_view = bool(getattr(perms, "view_channel", True))
     can_connect = bool(getattr(perms, "connect", True))
     can_speak = bool(getattr(perms, "speak", True))
+    if not can_view:
+        return False
     if isinstance(channel, discord.StageChannel):
         # Stage channels allow joining as speaker or requesting to speak.
         return can_connect and (can_speak or bool(getattr(perms, "request_to_speak", False)))
@@ -74,6 +102,8 @@ def should_rejoin_session(
         return False, "no_channel"
     if channel is None or not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
         return False, "channel_missing"
+    if is_obfuscated_channel(channel):
+        return False, "channel_obfuscated"
     if not has_voice_permissions(channel, bot_member):
         return False, "missing_permissions"
     effective_24_7 = bool(stay_24_7 or getattr(sess, "stay_24_7", False))

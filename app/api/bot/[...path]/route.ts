@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { handleMockBotRequest, isMockModeEnabled } from "@/lib/mock-bot-api";
 
 export const dynamic = "force-dynamic";
 
@@ -78,6 +79,22 @@ async function proxyRequest(
   const bodyBuffer = hasBody ? await req.arrayBuffer() : undefined;
   if (bodyBuffer && bodyBuffer.byteLength > MAX_PROXY_BODY_BYTES) {
     return NextResponse.json({ error: "Request body too large." }, { status: 413 });
+  }
+
+  if (isMockModeEnabled()) {
+    const rawBody =
+      bodyBuffer && bodyBuffer.byteLength > 0
+        ? new TextDecoder().decode(bodyBuffer)
+        : undefined;
+    const mockRes = await handleMockBotRequest(method, path, req.nextUrl.searchParams, rawBody);
+    return NextResponse.json(mockRes.body, {
+      status: mockRes.status,
+      headers: {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Szeckbot-Mock-Mode": "true",
+      },
+    });
   }
 
   let upstream: Response;

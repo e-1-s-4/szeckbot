@@ -12,6 +12,7 @@ export interface AuthMePayload {
   discordClientId: string | null;
   wsUrl: string;
   csrfToken?: string;
+  mockMode?: boolean;
   user?: AuthUser;
 }
 

@@ -162,10 +162,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[FAIL] Database restore failed: {exc}", file=sys.stderr)
             return 1
 
-    report = run_preflight(config, require_token=not args.check)
+    report = run_preflight(config, require_token=not check_only)
     print(report.format_summary())
 
-    if args.check:
+    if check_only:
         return 0 if report.ok else 1
 
     if not report.ok:
