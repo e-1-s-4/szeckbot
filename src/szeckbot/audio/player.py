@@ -845,6 +845,12 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                     await self._clear_voice_status_before_disconnect(vc)
                     with contextlib.suppress(Exception):
                         await vc.disconnect(force=True)
+                session_repo = getattr(self.bot, "session_repo", None)
+                if session_repo is not None:
+                    with contextlib.suppress(Exception):
+                        await session_repo.delete_session(
+                            self.guild_id, bot_index=self.assigned_bot_index
+                        )
             else:
                 self._auto_paused_empty_vc = False
                 settings = await self.sync_defaults()
@@ -2489,6 +2495,12 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                         await self._clear_voice_status_before_disconnect(vc_now)
                         with contextlib.suppress(Exception):
                             await vc_now.disconnect(force=True)
+                        session_repo = getattr(self.bot, "session_repo", None)
+                        if session_repo is not None:
+                            with contextlib.suppress(Exception):
+                                await session_repo.delete_session(
+                                    self.guild_id, bot_index=self.assigned_bot_index
+                                )
                         await self._send_notice(
                             "Left Voice Channel",
                             f"Disconnected after {timeout}s of inactivity.",
@@ -2562,6 +2574,9 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         else:
             coro = self.bot.refresh_now_playing_panel(self.guild_id)
         self.bot.track_task(coro, name=f"panel_refresh:{self.guild_id}")
+        persister = getattr(self.bot, "session_persister", None)
+        if persister is not None:
+            persister.schedule()
 
     async def evaluate_voice_presence(self, settings: GuildSettings) -> None:
         """Called on voice_state_update when members join/leave the bot's VC."""
@@ -2675,6 +2690,17 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             if voice_status is not None and vc_channel_id > 0:
                 with contextlib.suppress(Exception):
                     voice_status.forget(vc_channel_id)
+            if not was_intentional:
+                session_repo = getattr(self.bot, "session_repo", None)
+                mark_fn = getattr(session_repo, "mark_session_terminated", None)
+                if callable(mark_fn):
+                    with contextlib.suppress(Exception):
+                        await mark_fn(
+                            self.guild_id,
+                            bot_index=self.assigned_bot_index,
+                            was_kicked=True,
+                            destroyed=False,
+                        )
             logger.info(
                 "Voice disconnected (intentional=%s)",
                 was_intentional,

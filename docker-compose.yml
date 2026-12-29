@@ -1,9 +1,41 @@
 services:
   szeckbot:
+    # Default: pull the prebuilt multi-arch image from GHCR (amd64 & arm64).
+    # Override tag via SZECKBOT_IMAGE_TAG (e.g. v2.7.0, 2.7, latest).
+    # To build from source instead: docker compose --profile build up -d --build
+    image: ghcr.io/e-1-s-4/szeckbot:${SZECKBOT_IMAGE_TAG:-latest}
+    container_name: szeckbot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      SZECKBOT_DB_PATH: /data/szeckbot.db
+      SZECKBOT_LOG_DIR: /data/logs
+      SZECKBOT_AUDIO_BACKEND: ${SZECKBOT_AUDIO_BACKEND:-ffmpeg}
+      SZECKBOT_LAVALINK_NODES: ${SZECKBOT_LAVALINK_NODES:-}
+      SZECKBOT_COOKIES_FILE: ${SZECKBOT_COOKIES_FILE:-}
+      SZECKBOT_POT_PROVIDER_URL: ${SZECKBOT_POT_PROVIDER_URL:-}
+    volumes:
+      - szeckbot_data:/data
+      # Optional read-only YouTube cookies mount (set chmod 600 on host & SZECKBOT_COOKIES_FILE=/secrets/cookies.txt):
+      # - ./cookies.txt:/secrets/cookies.txt:ro
+    networks:
+      - szeckbot_internal
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    init: true
+    security_opt:
+      - no-new-privileges:true
+
+  # Source-build fallback profile (use when developing locally or testing forks)
+  szeckbot-build:
+    profiles: ["build"]
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: szeckbot
+    container_name: szeckbot-build
     restart: unless-stopped
     env_file:
       - .env
@@ -24,8 +56,23 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Optional PO-token generator sidecar (bgutil-ytdlp-pot-provider) for YouTube bot-check resilience.
+  # Uncomment this service and set SZECKBOT_POT_PROVIDER_URL=http://bgutil-pot:4416 in .env.
+  # bgutil-pot:
+  #   image: brainicism/bgutil-ytdlp-pot-provider:latest
+  #   container_name: szeckbot-bgutil-pot
+  #   restart: unless-stopped
+  #   networks:
+  #     - szeckbot_internal
+  #   deploy:
+  #     resources:
+  #       limits:
+  #         memory: 256M
+  #   security_opt:
+  #     - no-new-privileges:true
+
   # Optional opt-in Lavalink v4.3+ audio node (DAVE E2EE requires v4.2.0+ and Java 17+)
-  # Start with: docker compose --profile lavalink up -d --build
+  # Start with: docker compose --profile lavalink up -d
   # Then set in .env:
   #   SZECKBOT_AUDIO_BACKEND=lavalink   (or auto for hybrid Lavalink + FFmpeg DSP)
   #   SZECKBOT_LAVALINK_NODES=http://lavalink:2333:<your-LAVALINK_SERVER_PASSWORD>

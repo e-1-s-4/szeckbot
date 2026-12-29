@@ -28,6 +28,11 @@ logs/
 *.db-wal
 *.db-shm
 *.log
+cookies.txt
+*cookies*.txt
+*.cookies
+*.pot
+secrets/
 
 # Node / Editor artifacts
 node_modules/

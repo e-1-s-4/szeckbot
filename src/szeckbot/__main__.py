@@ -132,7 +132,13 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(
         level=config.log_level,
         log_dir=config.log_dir,
-        secrets=[config.discord_token],
+        secrets=[
+            config.discord_token,
+            config.discord_client_secret,
+            config.session_secret,
+            config.youtube_po_token,
+            *config.worker_tokens,
+        ],
     )
     logger = logging.getLogger(__name__)
 

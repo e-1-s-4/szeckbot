@@ -220,7 +220,7 @@ def test_moderation_channel_and_blocklist_guards() -> None:
 
 
 def test_i18n_translations_all_locales() -> None:
-    assert set(SUPPORTED_LOCALES) == {"en", "es", "pt-BR", "fr", "de"}
+    assert set(SUPPORTED_LOCALES) == {"en", "de", "es", "fr", "pt-BR", "tr", "ja", "ru"}
     assert resolve_locale("", "pt_br") == "pt-BR"
     assert resolve_locale("fr-CA", "en") == "fr"
     for loc in SUPPORTED_LOCALES:

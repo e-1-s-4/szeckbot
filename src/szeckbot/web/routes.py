@@ -206,7 +206,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         app.router.add_get("/api/guilds/{guild_id}/playlists", self.playlists_list)
         app.router.add_post("/api/guilds/{guild_id}/playlists", self.playlists_create)
         app.router.add_post("/api/guilds/{guild_id}/playlists/clone", self.playlists_clone)
+        app.router.add_post("/api/guilds/{guild_id}/playlists/import", self.playlists_import)
         app.router.add_get("/api/guilds/{guild_id}/playlists/{name}", self.playlists_detail)
+        app.router.add_get("/api/guilds/{guild_id}/playlists/{name}/export", self.playlists_export)
         app.router.add_patch("/api/guilds/{guild_id}/playlists/{name}", self.playlists_update)
         app.router.add_post("/api/guilds/{guild_id}/playlists/{name}/play", self.playlists_play)
         app.router.add_post("/api/guilds/{guild_id}/playlists/{name}/share", self.playlists_share)
@@ -2242,6 +2244,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                             for t in q_tracks
                         ],
                     )
+            await self.ws_hub.broadcast_guild_event(
+                gid, {"type": "playlist_updated", "guildId": str(gid), "action": "create", "name": pl.name}
+            )
             return web.json_response({"ok": True, "name": pl.name, "visibility": pl.visibility})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
@@ -2367,6 +2372,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             return web.json_response(
                 {"error": "Playlist not found or not owned by you."}, status=404
             )
+        await self.ws_hub.broadcast_guild_event(
+            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "delete", "name": name}
+        )
         return web.json_response({"ok": True})
 
     async def _playlist_auth(
@@ -2443,6 +2451,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             return web.json_response({"error": str(exc)}, status=400)
         if updated is None:
             return web.json_response({"error": "No valid playlist updates provided."}, status=400)
+        await self.ws_hub.broadcast_guild_event(
+            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "update", "name": updated.name}
+        )
         return web.json_response(
             {
                 "ok": True,
@@ -2505,6 +2516,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             )
         added = await self.bot.playlist_repo.add_items(pl.id, sess.user_id, [track_in])
         items = await self.bot.playlist_repo.get_items(pl.id)
+        await self.ws_hub.broadcast_guild_event(
+            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "add_item", "name": pl.name}
+        )
         return web.json_response(
             {
                 "ok": True,
@@ -2537,6 +2551,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         if removed is None:
             return web.json_response({"error": "Playlist item position not found."}, status=404)
         items = await self.bot.playlist_repo.get_items(pl.id)
+        await self.ws_hub.broadcast_guild_event(
+            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "remove_item", "name": pl.name}
+        )
         return web.json_response(
             {
                 "ok": True,
@@ -2571,6 +2588,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         if not ok:
             return web.json_response({"error": "Position out of range."}, status=400)
         items = await self.bot.playlist_repo.get_items(pl.id)
+        await self.ws_hub.broadcast_guild_event(
+            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "reorder", "name": pl.name}
+        )
         return web.json_response(
             {
                 "ok": True,
@@ -2625,6 +2645,111 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             )
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+
+    async def playlists_export(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=False)
+        name = request.match_info["name"]
+        fmt = (request.query.get("format") or "json").strip().lower()
+        pl = await self.bot.playlist_repo.get_accessible_playlist(gid, sess.user_id, name)
+        if pl is None:
+            return web.json_response({"error": f"Playlist '{name}' not found."}, status=404)
+        data = await self.bot.playlist_repo.export_playlist_data(pl.id)
+        if data is None:
+            return web.json_response({"error": "Playlist data could not be loaded."}, status=404)
+        safe_slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in pl.name).strip("_")
+        if fmt in {"txt", "text"}:
+            from szeckbot.playlists_io import format_playlist_export_text
+
+            body_text = format_playlist_export_text(data.get("items", []))
+            return web.Response(
+                text=body_text,
+                content_type="text/plain",
+                headers={
+                    "Content-Disposition": f'attachment; filename="szeckbot-playlist-{safe_slug or pl.id}.txt"',
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        return web.Response(
+            text=json.dumps(data, indent=2, ensure_ascii=False),
+            content_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="szeckbot-playlist-{safe_slug or pl.id}.json"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    async def playlists_import(self, request: web.Request) -> web.Response:
+        sess, gid = await self._playlist_auth(request, mutation=True)
+        body = await _json_body(request)
+        raw_content = str(body.get("content") or "").strip()
+        if not raw_content:
+            return web.json_response({"error": "Missing playlist import content."}, status=400)
+        if len(raw_content.encode("utf-8")) > 2 * 1024 * 1024:
+            return web.json_response({"error": "Playlist payload exceeds 2 MiB limit."}, status=413)
+        from szeckbot.playlists_io import parse_playlist_import_payload
+
+        settings = await self.bot.settings_repo.get_settings(gid)
+        max_items = getattr(self.bot.playlist_repo, "max_items_per_playlist", 100)
+        try:
+            suggested_name, parsed_items = parse_playlist_import_payload(
+                raw_content.encode("utf-8"), max_items=max_items
+            )
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        target_name = str(body.get("name") or suggested_name or "").strip()[:60]
+        if not target_name:
+            return web.json_response({"error": "Playlist name is required."}, status=400)
+        vis = "shared" if body.get("visibility") == "shared" else "private"
+        registry = getattr(self.bot, "provider_registry", None)
+        inputs: list[TrackInput] = []
+        skipped = 0
+        for row in parsed_items:
+            try:
+                safe_url = await validate_http_url_async(str(row["url"]))
+            except SSRFError:
+                skipped += 1
+                continue
+            if registry is not None and not registry.is_source_allowed(
+                str(row["provider"]),
+                enabled_sources_csv=settings.enabled_sources,
+                disabled_sources_csv=settings.disabled_sources,
+            ):
+                skipped += 1
+                continue
+            try:
+                check_blocked_content(f"{row['title']} {row['artist']} {safe_url}", settings)
+            except ValueError:
+                skipped += 1
+                continue
+            inputs.append(
+                TrackInput(
+                    title=str(row["title"]),
+                    url=safe_url,
+                    artist=str(row["artist"]),
+                    duration=row["duration"],
+                    thumbnail_url=None,
+                    provider=str(row["provider"]),
+                )
+            )
+        if not inputs:
+            return web.json_response(
+                {"error": "No imported tracks passed SSRF, source policy, or moderation checks."},
+                status=400,
+            )
+        try:
+            pl = await self.bot.playlist_repo.create_playlist(
+                gid, sess.user_id, target_name, visibility=vis
+            )
+            added = await self.bot.playlist_repo.add_items(pl.id, sess.user_id, inputs)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        await self.ws_hub.broadcast_guild_event(
+            gid, {"type": "playlist_updated", "guildId": str(gid), "action": "import", "name": pl.name}
+        )
+        return web.json_response(
+            {"ok": True, "name": pl.name, "importedCount": added, "skippedCount": skipped}
+        )
 
     async def favorites_list(self, request: web.Request) -> web.Response:
         sess = self._require_session(request)

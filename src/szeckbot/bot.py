@@ -19,6 +19,12 @@ from szeckbot.audio.disk_cache import DiskAudioCache
 from szeckbot.audio.ffmpeg import ensure_windows_high_res_timer, set_ffmpeg_cap
 from szeckbot.audio.lavalink import LavalinkManager
 from szeckbot.audio.manager import PlayerManager
+from szeckbot.audio.persistence import (
+    DebouncedSessionPersister,
+    compute_reconnect_backoff,
+    serialize_filter_profile,
+    should_rejoin_session,
+)
 from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.audio.state import PlayerState
 from szeckbot.audio.voice_status import VoiceStatusController, format_voice_status_text
@@ -56,6 +62,7 @@ from szeckbot.providers import (
 from szeckbot.providers.lastfm import LastFmClient
 from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.providers.spotify import SpotifyClient
+from szeckbot.providers.ytdlp_updater import YtDlpUpdater
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.security.pending_links import PendingLinkStore
@@ -110,7 +117,11 @@ class Szeckbot(commands.AutoShardedBot):
 
         self.db = DatabaseManager(config.db_path)
         self.settings_repo = SettingsRepository(self.db)
-        self.playlist_repo = PlaylistRepository(self.db)
+        self.playlist_repo = PlaylistRepository(
+            self.db,
+            max_playlists_per_user=config.max_playlists_per_user,
+            max_items_per_playlist=config.max_tracks_per_playlist,
+        )
         self.favorites_repo = FavoritesRepository(self.db)
         self.history_repo = HistoryRepository(self.db)
         self.filter_repo = FilterPresetRepository(self.db)
@@ -157,6 +168,20 @@ class Szeckbot(commands.AutoShardedBot):
             cookies_from_browser=config.ytdlp_cookies_from_browser,
             default_search_source=config.default_search_source,
             youtube_disabled=config.disable_youtube,
+            pot_provider_url=config.pot_provider_url,
+            youtube_po_token=config.youtube_po_token,
+            proxy_urls=config.proxy_urls,
+            yt_fallback=config.yt_fallback,
+        )
+        self.ytdlp_updater = YtDlpUpdater(
+            config.db_path.parent,
+            enabled=config.ytdlp_autoupdate,
+            interval_hours=config.ytdlp_update_interval_hours,
+            is_busy=lambda: self.players.active_count() > 0,
+        )
+        self.session_persister = DebouncedSessionPersister(
+            self._persist_active_sessions,
+            debounce_seconds=2.0,
         )
         self.direct_provider = DirectStreamProvider(user_agent=config.user_agent)
         self.metadata_resolver = MetadataResolver(user_agent=config.user_agent)
@@ -552,7 +577,15 @@ class Szeckbot(commands.AutoShardedBot):
         self.orchestrator.start_workers()
         if self.config.api_enabled:
             await self.web_server.start()
+        with contextlib.suppress(Exception):
+            from szeckbot.i18n import log_unreviewed_locales
+
+            log_unreviewed_locales()
+        with contextlib.suppress(Exception):
+            self.ytdlp_updater.ensure_seeded()
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
+        if self.config.ytdlp_autoupdate:
+            self.track_task(self._ytdlp_autoupdate_loop(), name="szeckbot:ytdlp_autoupdate")
 
     async def _sync_global_preserving_entry_points(self) -> int:
         app_id = self.application_id
@@ -690,16 +723,32 @@ class Szeckbot(commands.AutoShardedBot):
         for sess in sessions:
             try:
                 settings = await self.settings_repo.get_settings(sess.guild_id)
-                if not settings.stay_24_7 or sess.voice_channel_id is None:
-                    await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
-                    continue
                 guild = self.orchestrator.get_guild(sess.guild_id, sess.bot_index)
                 if guild is None:
                     continue
-                vc_chan = guild.get_channel(sess.voice_channel_id)
-                if not isinstance(vc_chan, (discord.VoiceChannel, discord.StageChannel)):
+                vc_chan = (
+                    guild.get_channel(sess.voice_channel_id)
+                    if sess.voice_channel_id is not None
+                    else None
+                )
+                bot_member = getattr(guild, "me", None)
+                allowed, reason = should_rejoin_session(
+                    sess,
+                    channel=vc_chan,
+                    bot_member=bot_member,
+                    stay_24_7=settings.stay_24_7,
+                    restore_enabled=self.config.restore_players,
+                )
+                if not allowed:
+                    logger.info(
+                        "Skipping session restore for guild %s (bot=%d): %s",
+                        sess.guild_id,
+                        sess.bot_index,
+                        reason,
+                    )
                     await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
                     continue
+                assert isinstance(vc_chan, (discord.VoiceChannel, discord.StageChannel))
 
                 raw_items: list[dict[str, Any]] = []
                 if sess.current_json:
@@ -777,18 +826,60 @@ class Szeckbot(commands.AutoShardedBot):
                                     fdata.get("eq_bands") or base_fp.eq_bands
                                 ),
                             )
+
+                connected = False
+                for attempt in range(3):
+                    try:
+                        await player.ensure_voice_connected(vc_chan)
+                        connected = True
+                        break
+                    except Exception as conn_exc:
+                        delay = compute_reconnect_backoff(attempt, base_seconds=2.0, cap_seconds=30.0)
+                        logger.warning(
+                            "Reconnect attempt %d/3 failed for guild %s (%s); retrying in %.1fs",
+                            attempt + 1,
+                            sess.guild_id,
+                            conn_exc,
+                            delay,
+                        )
+                        if attempt < 2:
+                            await asyncio.sleep(delay)
+                if not connected:
+                    continue
+
                 if restored_tracks:
-                    await player.enqueue_and_play(restored_tracks, vc_chan)
                     resume_pos = max(0.0, float(getattr(sess, "position_seconds", 0.0) or 0.0))
-                    if (
-                        resume_pos >= 2.0
-                        and player.current is not None
-                        and not player.current.metadata.is_live
-                    ):
-                        with contextlib.suppress(Exception):
-                            await player.seek(resume_pos)
-                else:
-                    await player.ensure_voice_connected(vc_chan)
+                    try:
+                        await player.enqueue_and_play(restored_tracks, vc_chan)
+                        if (
+                            resume_pos >= 2.0
+                            and player.current is not None
+                            and not player.current.metadata.is_live
+                        ):
+                            with contextlib.suppress(Exception):
+                                await player.seek(resume_pos)
+                    except Exception as play_exc:
+                        logger.warning(
+                            "Restored track failed for guild %s (%s); attempting skip-and-notify",
+                            sess.guild_id,
+                            play_exc,
+                        )
+                        if len(restored_tracks) > 1:
+                            with contextlib.suppress(Exception):
+                                await player.enqueue_and_play(restored_tracks[1:], vc_chan)
+                        text_ch = (
+                            guild.get_channel(sess.text_channel_id)
+                            if sess.text_channel_id
+                            else None
+                        )
+                        if isinstance(text_ch, discord.abc.Messageable):
+                            with contextlib.suppress(Exception):
+                                await text_ch.send(
+                                    embed=error_embed(
+                                        "Skipped Dead Track",
+                                        "Could not restore the previous track after restart; moving on to the next queued song.",
+                                    )
+                                )
                 await self.session_repo.delete_session(sess.guild_id, bot_index=sess.bot_index)
             except Exception as exc:
                 logger.debug("Session restore skipped for guild %s: %s", sess.guild_id, exc)
@@ -805,25 +896,7 @@ class Szeckbot(commands.AutoShardedBot):
             exported = player.queue.export_tracks(current=player.current)
             cur_json = json.dumps(exported[0]) if player.current is not None and exported else None
             q_rows = exported[1:] if player.current is not None and exported else exported
-            fp = player.filter_profile
-            filter_payload = json.dumps(
-                {
-                    "key": fp.key,
-                    "label": fp.label,
-                    "speed": fp.speed,
-                    "pitch": fp.pitch,
-                    "bass": fp.bass,
-                    "treble": fp.treble,
-                    "loudnorm": fp.loudnorm,
-                    "compressor": fp.compressor,
-                    "stereo_width": fp.stereo_width,
-                    "mono": fp.mono,
-                    "vocal_boost": fp.vocal_boost,
-                    "reverb": fp.reverb,
-                    "echo": fp.echo,
-                    "eq_bands": list(fp.eq_bands),
-                }
-            )
+            filter_payload = serialize_filter_profile(player.filter_profile)
             await self.session_repo.save_session(
                 guild_id=guild_id,
                 bot_index=b_idx,
@@ -836,6 +909,9 @@ class Szeckbot(commands.AutoShardedBot):
                 autoplay=player.autoplay,
                 position_seconds=player.playback_position() if player.current is not None else 0.0,
                 filter_json=filter_payload,
+                stay_24_7=bool(settings.stay_24_7),
+                was_kicked=False,
+                destroyed=False,
             )
 
     def _use_modern_player_card(self, settings: Any) -> bool:
@@ -1152,6 +1228,9 @@ class Szeckbot(commands.AutoShardedBot):
                 with contextlib.suppress(Exception):
                     latency = await self.db.measure_latency_ms()
                     self.metrics.record_db_latency(latency)
+                if tick % 2 == 0:
+                    with contextlib.suppress(Exception):
+                        await self._persist_active_sessions()
                 if tick % 4 == 0:
                     with contextlib.suppress(Exception):
                         self.players.prune_idle(max_idle_seconds=3600.0)
@@ -1159,10 +1238,22 @@ class Szeckbot(commands.AutoShardedBot):
         except asyncio.CancelledError:
             return
 
+    async def _ytdlp_autoupdate_loop(self) -> None:
+        interval_seconds = max(3600, int(self.config.ytdlp_update_interval_hours) * 3600)
+        try:
+            await asyncio.sleep(30.0)
+            while not self.is_closed():
+                with contextlib.suppress(Exception):
+                    await self.ytdlp_updater.check_and_update(self.http_session)
+                await asyncio.sleep(interval_seconds)
+        except asyncio.CancelledError:
+            return
+
     async def close(self) -> None:
         logger.info("Shutting down Szeckbot gracefully...")
         with contextlib.suppress(Exception):
-            await self._persist_active_sessions()
+            await self.session_persister.flush_now()
+            self.session_persister.close()
         if hasattr(self, "voice_status") and hasattr(self, "players"):
             with contextlib.suppress(Exception):
                 for player in list(getattr(self.players, "_players", {}).values()):

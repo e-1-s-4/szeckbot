@@ -663,7 +663,7 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
         )
     )
 
-    ytdlp_status, ytdlp_detail = check_ytdlp_runtime()
+    ytdlp_status, ytdlp_detail = check_ytdlp_runtime(data_dir=config.db_path.parent)
     checks.append(
         DiagnosticCheck(
             name="yt_dlp",
@@ -672,6 +672,46 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
             required=False,
         )
     )
+
+    cookie_check = check_cookies_file(config.ytdlp_cookies_file)
+    if cookie_check is not None:
+        checks.append(cookie_check)
+
+    if config.pot_provider_url or config.youtube_po_token:
+        mode = []
+        if config.pot_provider_url:
+            mode.append("provider-sidecar")
+        if config.youtube_po_token:
+            mode.append("static-token")
+        checks.append(
+            DiagnosticCheck(
+                name="youtube_po_token",
+                status="ok",
+                detail=f"PO-token configured ({', '.join(mode)}; value redacted)",
+                required=False,
+            )
+        )
+
+    if config.proxy_urls:
+        from szeckbot.security.ssrf import SSRFError, validate_http_url
+
+        valid_cnt = 0
+        for p_url in config.proxy_urls:
+            try:
+                validate_http_url(p_url)
+                valid_cnt += 1
+            except SSRFError:
+                continue
+        checks.append(
+            DiagnosticCheck(
+                name="proxy_pool",
+                status="ok" if valid_cnt == len(config.proxy_urls) else "warn",
+                detail=(
+                    f"{valid_cnt}/{len(config.proxy_urls)} proxy URL(s) passed SSRF validation"
+                ),
+                required=False,
+            )
+        )
 
     emoji_status, emoji_detail = check_emoji_pack()
     checks.append(
@@ -745,8 +785,64 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
     return PreflightReport(checks=checks)
 
 
-def check_ytdlp_runtime() -> tuple[str, str]:
-    """Check whether yt-dlp and yt-dlp-ejs (external JS solver scripts) are available."""
+def check_cookies_file(cookies_file: str) -> DiagnosticCheck | None:
+    """Inspect cookie file existence and POSIX permissions without ever reading its contents."""
+    import stat
+
+    raw = (cookies_file or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        return DiagnosticCheck(
+            name="cookies_file",
+            status="warn",
+            detail=f"Configured cookies file not found: {path.name}",
+            required=False,
+        )
+    if os.name == "posix":
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError as exc:
+            return DiagnosticCheck(
+                name="cookies_file",
+                status="warn",
+                detail=f"Could not stat cookies file {path.name}: {exc}",
+                required=False,
+            )
+        if mode & 0o077:
+            return DiagnosticCheck(
+                name="cookies_file",
+                status="warn",
+                detail=(
+                    f"{path.name} permissions are {mode:o} (looser than 600); "
+                    "run `chmod 600` to protect session cookies"
+                ),
+                required=False,
+            )
+    return DiagnosticCheck(
+        name="cookies_file",
+        status="ok",
+        detail=f"{path.name} present (contents never logged)",
+        required=False,
+    )
+
+
+def check_ytdlp_runtime(*, data_dir: Path | None = None) -> tuple[str, str]:
+    """Check yt-dlp, yt-dlp-ejs, and optional managed binary version + last update time."""
+    managed_note = ""
+    if data_dir is not None and str(data_dir) != ":memory:":
+        try:
+            from szeckbot.providers.ytdlp_updater import YtDlpUpdater
+
+            st = YtDlpUpdater(data_dir).get_status()
+            if st.exists or st.version or st.last_updated_at:
+                ver_lbl = st.version or "unknown"
+                upd_lbl = st.last_updated_at or "never"
+                managed_note = f"; managed binary={ver_lbl} (updated: {upd_lbl})"
+        except Exception:
+            managed_note = ""
+
     try:
         mod = importlib.import_module("yt_dlp")
         ver = getattr(getattr(mod, "version", None), "__version__", "unknown")
@@ -756,14 +852,17 @@ def check_ytdlp_runtime() -> tuple[str, str]:
             return (
                 "warn",
                 f"yt-dlp {ver} installed, but yt-dlp-ejs is missing "
-                "(install 'yt-dlp[default]' and 'yt-dlp-ejs' for YouTube JS challenges)",
+                f"(install 'yt-dlp[default]' and 'yt-dlp-ejs' for YouTube JS challenges){managed_note}",
             )
-        return "ok", f"yt-dlp {ver} + yt-dlp-ejs installed"
+        return "ok", f"yt-dlp {ver} + yt-dlp-ejs installed{managed_note}"
     except Exception:
         exe = shutil.which("yt-dlp")
         if exe:
-            return "ok", f"yt-dlp binary found at {exe}"
-    return "warn", "yt-dlp not found (required for YouTube/SoundCloud fallback extraction)"
+            return "ok", f"yt-dlp binary found at {exe}{managed_note}"
+    return (
+        "warn",
+        f"yt-dlp not found (required for YouTube/SoundCloud fallback extraction){managed_note}",
+    )
 
 
 def check_emoji_pack() -> tuple[str, str]:

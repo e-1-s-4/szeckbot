@@ -287,9 +287,9 @@ class SettingsQuizRoutesMixin:
             updates["soundboard_enabled"] = bool(body["soundboardEnabled"])
         if "locale" in body:
             raw_locale = str(body["locale"] or "").strip()
-            if raw_locale not in {"en", "es", "pt-BR", "fr", "de"}:
+            if raw_locale not in {"en", "de", "es", "fr", "pt-BR", "tr", "ja", "ru"}:
                 return web.json_response(
-                    {"error": "locale must be one of: en, es, pt-BR, fr, de."},
+                    {"error": "locale must be one of: en, de, es, fr, pt-BR, tr, ja, ru."},
                     status=400,
                 )
             updates["locale"] = raw_locale

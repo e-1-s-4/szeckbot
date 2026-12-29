@@ -287,32 +287,18 @@ def main() -> int:
     if unused_env:
         print(f"  (Info) .env.example keys used externally (e.g. Docker Compose): {unused_env}")
 
-    # 4. Python i18n locale key & placeholder parity
-    i18n_src = (REPO_ROOT / "src" / "szeckbot" / "i18n" / "__init__.py").read_text(encoding="utf-8")
-    i18n_tree = ast.parse(i18n_src)
+    # 4. Python i18n JSON locale key & placeholder parity
+    import json
+
+    locales_dir = REPO_ROOT / "src" / "szeckbot" / "locales"
     locale_entries: dict[str, dict[str, str]] = {}
-    for node in i18n_tree.body:
-        if (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and node.target.id == "MESSAGES"
-            and isinstance(node.value, ast.Dict)
-        ):
-            for loc_node, dict_node in zip(node.value.keys, node.value.values, strict=True):
-                if isinstance(loc_node, ast.Constant) and isinstance(dict_node, ast.Dict):
-                    entries: dict[str, str] = {}
-                    for k, v in zip(dict_node.keys, dict_node.values, strict=True):
-                        if (
-                            isinstance(k, ast.Constant)
-                            and isinstance(k.value, str)
-                            and isinstance(v, ast.Constant)
-                            and isinstance(v.value, str)
-                        ):
-                            entries[k.value] = v.value
-                    locale_entries[str(loc_node.value)] = entries
+    for loc_path in sorted(locales_dir.glob("*.json")):
+        raw = json.loads(loc_path.read_text(encoding="utf-8"))
+        msgs = raw.get("messages", {}) if isinstance(raw, dict) else {}
+        locale_entries[loc_path.stem] = {str(k): str(v) for k, v in msgs.items()}
     placeholder_pat = re.compile(r"\{([a-zA-Z0-9_]+)\}")
     if "en" not in locale_entries:
-        issues.append("i18n MESSAGES missing 'en' locale")
+        issues.append("i18n locales missing 'en.json'")
     else:
         en_map = locale_entries["en"]
         en_keys = set(en_map.keys())

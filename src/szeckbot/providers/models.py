@@ -60,6 +60,8 @@ class TrackMetadata:
     isrc: str | None = None
     search_query: str | None = None
     scrobble_eligible: bool | None = None
+    fallback_from: str | None = None
+    fallback_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

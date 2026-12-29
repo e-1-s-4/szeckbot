@@ -512,11 +512,14 @@ class MediaResolver:
         self,
         track: TrackMetadata,
         *,
+        reason: str = "bot_check",
         guild_id: int | None = None,
         enabled_sources_csv: str = "",
         disabled_sources_csv: str = "",
     ) -> TrackMetadata:
         """Attempt SoundCloud playback fallback when YouTube rejects a cloud/server IP."""
+        if not getattr(self._ytdlp, "yt_fallback_enabled", True):
+            raise TrackUnavailableError("YouTube fallback to SoundCloud is disabled by config.")
         self._assert_source_allowed(
             "soundcloud",
             enabled_sources_csv=enabled_sources_csv,
@@ -524,11 +527,14 @@ class MediaResolver:
         )
         token = extraction_guild_id.set(guild_id) if guild_id is not None else None
         try:
-            return await self._resolve_soundcloud_alternative(
+            alt = await self._resolve_soundcloud_alternative(
                 title=track.title,
                 artist=track.artist,
                 target_duration=track.duration,
             )
+            alt.fallback_from = "youtube"
+            alt.fallback_reason = reason
+            return alt
         finally:
             if token is not None:
                 extraction_guild_id.reset(token)

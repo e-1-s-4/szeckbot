@@ -1,4 +1,4 @@
-export const SUPPORTED_UI_LOCALES = ["en", "es", "pt-BR", "fr", "de"] as const;
+export const SUPPORTED_UI_LOCALES = ["en", "de", "es", "fr", "pt-BR", "tr", "ja", "ru"] as const;
 
 export type UiLocale = (typeof SUPPORTED_UI_LOCALES)[number];
 
@@ -6,10 +6,13 @@ export const LOCALE_STORAGE_KEY = "szeckbot_locale";
 
 export const LOCALE_LABELS: Record<UiLocale, string> = {
   en: "English",
-  es: "Español",
-  "pt-BR": "Português",
-  fr: "Français",
   de: "Deutsch",
+  es: "Español",
+  fr: "Français",
+  "pt-BR": "Português",
+  tr: "Türkçe",
+  ja: "日本語",
+  ru: "Русский",
 };
 
 export interface UiDictionary {
@@ -386,6 +389,192 @@ export const UI_TRANSLATIONS: Record<UiLocale, UiDictionary> = {
       notForMe: "Nicht mein Fall",
     },
   },
+  tr: {
+    tabs: {
+      player: "Canlı Oynatıcı",
+      filters: "Filtre Stüdyosu",
+      stats: "Wrapped & İstatistik",
+      overview: "Çalışma & DB",
+      commands: "Komutlar",
+      deploy: "Kurulum",
+    },
+    auth: {
+      signIn: "Giriş yap",
+      signOut: "Çıkış yap",
+      botOnline: "Bot Çevrimiçi",
+      botOffline: "Bot Çevrimdışı",
+      languageLabel: "Arayüz dili",
+    },
+    activity: {
+      connecting: "Discord Activity'ye bağlanılıyor...",
+      stageReady: "Sahne Hazır",
+      stageHint: "Aşağıdaki Sıra sekmesinden şarkı arayın veya ekleyin",
+      openConsole: "Yardımcı Konsolu Aç",
+      tabs: {
+        queue: "Sıra",
+        lyrics: "Sözler",
+        trivia: "Bilgi Yarışması",
+        room: "Oda & Filtreler",
+      },
+      searchPlaceholder: "Şarkı ara veya URL yapıştır...",
+      find: "Bul",
+      add: "Ekle",
+      playNow: "Çal",
+      playNext: "Sonraki",
+      queueAll: "Tümünü Ekle",
+      smartDjPlaceholder: "Smart DJ havası (örn. gece synthwave)...",
+      smartDjRun: "Smart DJ",
+      radioStations: "Radyo İstasyonları",
+      upcomingTracks: "Sıradaki Parçalar",
+      smartShuffle: "Akıllı Karıştır",
+      shuffleQueue: "Karıştır",
+      reverseQueue: "Ters Çevir",
+      dedupeQueue: "Tekrarları Sil",
+      clearQueue: "Temizle",
+      confirmClear: "Temizlemeyi Onayla",
+      filterQueuePlaceholder: "Sırayı filtrele...",
+      libraryTitle: "Çalma Listeleri & Favoriler",
+      voiceTarget: "Ses Kanalı",
+      volumeLabel: "Ses Düzeyi",
+      startTrivia: "Yarışmayı Başlat",
+      roundsLabel: "Turlar",
+      queueEmpty: "Sıra boş.",
+      noLyrics: "Bu parça için senkronize söz bulunamadı.",
+      startForLyrics: "Sözleri takip etmek için bir parça başlatın.",
+      triviaStage: "Müzik Yarışması Sahnesi",
+      voiceListeners: "Ses Dinleyicileri",
+      quickFilters: "Hızlı DSP Filtresi",
+      skip: "Atla",
+      vote: "Oy ver",
+      listenBrowser: "Tarayıcıda Dinle",
+      muteBrowser: "Tarayıcı Sesini Kapat",
+      notForMe: "Bana göre değil",
+    },
+  },
+  ja: {
+    tabs: {
+      player: "ライブプレイヤー",
+      filters: "フィルタースタジオ",
+      stats: "Wrapped・統計",
+      overview: "稼働状況・DB",
+      commands: "コマンド",
+      deploy: "デプロイ",
+    },
+    auth: {
+      signIn: "ログイン",
+      signOut: "ログアウト",
+      botOnline: "ボット稼働中",
+      botOffline: "ボット停止中",
+      languageLabel: "表示言語",
+    },
+    activity: {
+      connecting: "Discord Activity に接続中...",
+      stageReady: "ステージ準備完了",
+      stageHint: "下のキューから曲を検索または追加してください",
+      openConsole: "コンパニオンコンソールを開く",
+      tabs: {
+        queue: "キュー",
+        lyrics: "歌詞",
+        trivia: "トリビア",
+        room: "ルーム・フィルター",
+      },
+      searchPlaceholder: "曲を検索または URL を貼り付け...",
+      find: "検索",
+      add: "追加",
+      playNow: "再生",
+      playNext: "次に再生",
+      queueAll: "すべて追加",
+      smartDjPlaceholder: "Smart DJ の雰囲気 (例: 夜のシンセウェーブ)...",
+      smartDjRun: "Smart DJ",
+      radioStations: "ラジオ局",
+      upcomingTracks: "次の曲",
+      smartShuffle: "スマートシャッフル",
+      shuffleQueue: "シャッフル",
+      reverseQueue: "反転",
+      dedupeQueue: "重複削除",
+      clearQueue: "クリア",
+      confirmClear: "クリアを確認",
+      filterQueuePlaceholder: "キューを絞り込む...",
+      libraryTitle: "プレイリスト・お気に入り",
+      voiceTarget: "ボイスチャンネル",
+      volumeLabel: "音量",
+      startTrivia: "トリビア開始",
+      roundsLabel: "ラウンド",
+      queueEmpty: "キューは空です。",
+      noLyrics: "この曲の同期歌詞が見つかりません。",
+      startForLyrics: "歌詞を表示するには曲を再生してください。",
+      triviaStage: "音楽トリビアステージ",
+      voiceListeners: "ボイス参加者",
+      quickFilters: "クイック DSP フィルター",
+      skip: "スキップ",
+      vote: "投票",
+      listenBrowser: "ブラウザで聴く",
+      muteBrowser: "ブラウザ同期をミュート",
+      notForMe: "合わない",
+    },
+  },
+  ru: {
+    tabs: {
+      player: "Живой плеер",
+      filters: "Студия фильтров",
+      stats: "Wrapped и статистика",
+      overview: "Работа и БД",
+      commands: "Команды",
+      deploy: "Развёртывание",
+    },
+    auth: {
+      signIn: "Войти",
+      signOut: "Выйти",
+      botOnline: "Бот в сети",
+      botOffline: "Бот не в сети",
+      languageLabel: "Язык интерфейса",
+    },
+    activity: {
+      connecting: "Подключение к Discord Activity...",
+      stageReady: "Сцена готова",
+      stageHint: "Найдите или добавьте трек во вкладке «Очередь»",
+      openConsole: "Открыть консоль управления",
+      tabs: {
+        queue: "Очередь",
+        lyrics: "Текст",
+        trivia: "Викторина",
+        room: "Комната и фильтры",
+      },
+      searchPlaceholder: "Поиск треков или вставьте URL...",
+      find: "Найти",
+      add: "Добавить",
+      playNow: "Играть",
+      playNext: "Следующим",
+      queueAll: "Добавить всё",
+      smartDjPlaceholder: "Настроение Smart DJ (напр. ночной синтвейв)...",
+      smartDjRun: "Smart DJ",
+      radioStations: "Радиостанции",
+      upcomingTracks: "Далее в очереди",
+      smartShuffle: "Умное перемешивание",
+      shuffleQueue: "Перемешать",
+      reverseQueue: "Развернуть",
+      dedupeQueue: "Без дубликатов",
+      clearQueue: "Очистить",
+      confirmClear: "Подтвердить очистку",
+      filterQueuePlaceholder: "Фильтр очереди...",
+      libraryTitle: "Плейлисты и избранное",
+      voiceTarget: "Голосовой канал",
+      volumeLabel: "Громкость",
+      startTrivia: "Начать викторину",
+      roundsLabel: "Раунды",
+      queueEmpty: "Очередь пуста.",
+      noLyrics: "Синхронизированный текст не найден.",
+      startForLyrics: "Включите трек, чтобы следить за текстом.",
+      triviaStage: "Музыкальная викторина",
+      voiceListeners: "Слушатели в канале",
+      quickFilters: "Быстрый DSP-фильтр",
+      skip: "Пропустить",
+      vote: "Голосовать",
+      listenBrowser: "Слушать в браузере",
+      muteBrowser: "Заглушить браузер",
+      notForMe: "Не для меня",
+    },
+  },
 };
 
 export function resolveUiLocale(raw?: string | null, fallback: UiLocale = "en"): UiLocale {
@@ -407,6 +596,15 @@ export function resolveUiLocale(raw?: string | null, fallback: UiLocale = "en"):
   }
   if (normalized.startsWith("de")) {
     return "de";
+  }
+  if (normalized.startsWith("tr")) {
+    return "tr";
+  }
+  if (normalized.startsWith("ja")) {
+    return "ja";
+  }
+  if (normalized.startsWith("ru")) {
+    return "ru";
   }
   if (normalized.startsWith("en")) {
     return "en";

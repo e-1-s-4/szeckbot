@@ -132,6 +132,12 @@ def build_now_playing_embed(
         progress_line,
         f"-# {'  ·  '.join(status_bits)}",
     ]
+    if getattr(meta, "fallback_from", None):
+        src_name = str(meta.fallback_from).title()
+        dst_name = str(meta.provider).title()
+        description_lines.append(
+            f"-# Fallback active: playing from **{dst_name}** ({src_name} unavailable)"
+        )
 
     upcoming = player.queue.peek_next()
     if upcoming is not None:

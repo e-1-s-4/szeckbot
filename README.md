@@ -16,7 +16,7 @@
 End-to-end encrypted voice · 27 DSP presets · Synced lyrics · Web console · Discord Activity
 
 [![CI](https://img.shields.io/github/actions/workflow/status/e-1-s-4/szeckbot/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/e-1-s-4/szeckbot/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/version-2.6.0-success?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.7.0-success?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.12%E2%80%933.14-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=nextdotjs&logoColor=white)](package.json)
 [![DAVE E2EE](https://img.shields.io/badge/Voice-DAVE%20E2EE-5865F2?style=flat-square&logo=discord&logoColor=white)](docs/ARCHITECTURE.md)
@@ -99,7 +99,7 @@ No DRM circumvention. Subscription services are used for **metadata only**. No v
 | **Node.js** | 20+ (22 in CI) | Web console and Discord Activity only |
 
 > [!TIP]
-> Using Docker? You only need Docker with Compose for the bot itself.
+> Using Docker? Pull and run the prebuilt multi-arch image (`linux/amd64` & `linux/arm64`) with `docker compose pull && docker compose up -d`. See [`docs/deployment.md`](docs/deployment.md) for tags, cookies mount, and source builds.
 
 ### 1. Create your Discord app
 
@@ -509,11 +509,11 @@ Set a strong, stable `SZECKBOT_SESSION_SECRET`. Without it, a temporary secret i
 </details>
 
 <details>
-<summary><b>YouTube fails with JavaScript signature errors</b></summary>
+<summary><b>YouTube fails with JavaScript signature errors or bot-check / 403</b></summary>
 
 <br />
 
-Install **Deno 2.3.0+** on `PATH` and keep `yt-dlp[default]` updated. With the Lavalink profile, check that `yt-cipher` is running and `YT_CIPHER_PASSWORD` matches.
+Install **Deno 2.3.0+** on `PATH` and leave `SZECKBOT_YTDLP_AUTOUPDATE=true` enabled so the managed binary stays fresh. For datacenter/VPS bot checks, see [`docs/youtube.md`](docs/youtube.md) for hot-reloaded cookies (`SZECKBOT_COOKIES_FILE`, `chmod 600`, throwaway account recommended), PO tokens (`SZECKBOT_POT_PROVIDER_URL` / `SZECKBOT_YOUTUBE_PO_TOKEN`), SSRF-validated proxy rotation (`SZECKBOT_PROXY_URL`), and SoundCloud fallback (`SZECKBOT_YT_FALLBACK=true`).
 
 </details>
 
@@ -535,6 +535,11 @@ Still stuck? See [SUPPORT.md](SUPPORT.md) or [open an issue](https://github.com/
 | Guide | What's inside |
 | :--- | :--- |
 | [Architecture](docs/ARCHITECTURE.md) | System design, concurrency and audio pipeline |
+| [Deployment (Docker/GHCR)](docs/deployment.md) | Prebuilt multi-arch images, tags, healthchecks, compose profiles |
+| [YouTube Resilience](docs/youtube.md) | Cookies, PO tokens, proxies, fallbacks, yt-dlp auto-update & ban-risk warnings |
+| [Player Persistence](docs/persistence.md) | State snapshots, auto-rejoin guards, backoff & resume |
+| [Internationalization](docs/i18n.md) | 8 JSON locales, `/language`, validator & review workflow |
+| [Native Playlists](docs/playlists.md) | Caps, commands, JSON/TXT import/export & WS sync |
 | [Conventions](docs/CONVENTIONS.md) | Engineering, security and locking rules |
 | [Runbook](docs/RUNBOOK.md) | Operations, Lavalink, secret rotation, backups |
 | [Activity Setup](docs/ACTIVITY_SETUP.md) | OAuth2 and Activity URL mappings |

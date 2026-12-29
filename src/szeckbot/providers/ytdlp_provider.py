@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 from collections import OrderedDict
@@ -31,7 +32,9 @@ from szeckbot.providers.models import (
 )
 from szeckbot.providers.resilience import BreakerRegistry, CircuitOpenError
 from szeckbot.security.ssrf import (
+    SSRFError,
     sanitize_input_text,
+    validate_http_url,
     validate_http_url_async,
     validate_thumbnail_url,
 )
@@ -406,6 +409,10 @@ class YtDlpProvider:
         breakers: BreakerRegistry | None = None,
         cookies_file: str = "",
         cookies_from_browser: str = "",
+        pot_provider_url: str = "",
+        youtube_po_token: str = "",
+        proxy_urls: tuple[str, ...] = (),
+        yt_fallback: bool = True,
         default_search_source: str = "youtube",
         youtube_disabled: bool = False,
     ) -> None:
@@ -416,6 +423,15 @@ class YtDlpProvider:
         self._breakers = breakers or BreakerRegistry()
         self._cookies_file = cookies_file.strip()
         self._cookies_from_browser = cookies_from_browser.strip().lower()
+        self._pot_provider_url = pot_provider_url.strip().rstrip("/")
+        self._youtube_po_token = youtube_po_token.strip()
+        self._raw_proxy_urls = tuple(p.strip() for p in proxy_urls if p.strip())
+        self._validated_proxies: list[str] = []
+        self._proxies_validated = False
+        self._proxy_cursor = 0
+        self._yt_fallback = bool(yt_fallback)
+        self._cookie_last_sig: tuple[int, int] | None = None
+        self._cookie_warned_sig: tuple[int, int] | None = None
         self._youtube_disabled = bool(youtube_disabled)
         self._default_search_source = (
             "soundcloud"
@@ -436,12 +452,85 @@ class YtDlpProvider:
     def default_search_source(self) -> str:
         return self._default_search_source
 
+    @property
+    def yt_fallback_enabled(self) -> bool:
+        return self._yt_fallback
+
+    def _get_validated_proxies(self) -> list[str]:
+        """Validate configured proxy URLs through ssrf.py before use (cached per provider)."""
+        if self._proxies_validated:
+            return list(self._validated_proxies)
+        self._proxies_validated = True
+        accepted: list[str] = []
+        for raw_proxy in self._raw_proxy_urls:
+            try:
+                safe_proxy = validate_http_url(raw_proxy)
+                accepted.append(safe_proxy)
+            except SSRFError as exc:
+                logger.warning("Rejected SZECKBOT_PROXY_URL entry via SSRF guard: %s", exc)
+        self._validated_proxies = accepted
+        return list(accepted)
+
+    def _next_proxy_order(self) -> list[str | None]:
+        """Return proxies rotated round-robin for retry-next-on-failure, or [None] if unconfigured."""
+        proxies = self._get_validated_proxies()
+        if not proxies:
+            return [None]
+        start = self._proxy_cursor % len(proxies)
+        self._proxy_cursor = (self._proxy_cursor + 1) % len(proxies)
+        return [proxies[(start + i) % len(proxies)] for i in range(len(proxies))]
+
+    def _check_and_resolve_cookie_file(self) -> str | None:
+        """Hot-reload cookie jar metadata on file change and warn if mode is looser than 0600."""
+        if not self._cookies_file:
+            return None
+        path = Path(self._cookies_file).expanduser()
+        if not path.is_file():
+            return None
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        sig = (int(st.st_mtime_ns), int(st.st_size))
+        if sig != self._cookie_last_sig:
+            if self._cookie_last_sig is not None:
+                logger.info("Detected cookies file change; hot-reloading %s.", path.name)
+            self._cookie_last_sig = sig
+        if os.name == "posix" and sig != self._cookie_warned_sig:
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o077:
+                self._cookie_warned_sig = sig
+                logger.warning(
+                    "Cookies file %s has permissions %o (looser than 0600). "
+                    "Restrict with `chmod 600` to protect session cookies.",
+                    path.name,
+                    mode,
+                )
+        return str(path)
+
+    def _build_extractor_args(self, youtube_client: str | None) -> dict[str, dict[str, list[str]]]:
+        """Build merged yt-dlp extractor_args for client selection and PO tokens."""
+        args: dict[str, dict[str, list[str]]] = {}
+        yt_args: dict[str, list[str]] = {}
+        if youtube_client:
+            yt_args["player_client"] = [youtube_client]
+        if self._youtube_po_token:
+            tok = self._youtube_po_token
+            formatted = tok if "+" in tok else f"web+{tok}"
+            yt_args["po_token"] = [formatted]
+        if yt_args:
+            args["youtube"] = yt_args
+        if self._pot_provider_url:
+            args["youtubepot-bgutilhttp"] = {"base_url": [self._pot_provider_url]}
+        return args
+
     def _base_options(
         self,
         *,
         flat: bool = False,
         playlist_end: int | None = None,
         youtube_client: str | None = None,
+        proxy_url: str | None = None,
     ) -> dict[str, Any]:
         opts: dict[str, Any] = {
             "format": (
@@ -465,10 +554,14 @@ class YtDlpProvider:
         }
         if playlist_end is not None:
             opts["playlistend"] = playlist_end
-        if youtube_client:
-            opts["extractor_args"] = {"youtube": {"player_client": [youtube_client]}}
-        if self._cookies_file and Path(self._cookies_file).expanduser().is_file():
-            opts["cookiefile"] = str(Path(self._cookies_file).expanduser())
+        if proxy_url:
+            opts["proxy"] = proxy_url
+        extractor_args = self._build_extractor_args(youtube_client)
+        if extractor_args:
+            opts["extractor_args"] = extractor_args
+        cookie_path = self._check_and_resolve_cookie_file()
+        if cookie_path is not None:
+            opts["cookiefile"] = cookie_path
         elif self._cookies_from_browser:
             opts["cookiesfrombrowser"] = (self._cookies_from_browser,)
         return opts
@@ -771,39 +864,56 @@ class YtDlpProvider:
 
         async def _execute() -> TrackMetadata:
             client_ladder: tuple[str | None, ...] = (
-                (None, "android_vr", "web_safari") if track.provider == "youtube" else (None,)
+                (None, "android_vr", "web_safari", "tv_embedded", "ios")
+                if track.provider == "youtube" and self._yt_fallback
+                else (None,)
             )
+            proxy_order = self._next_proxy_order()
 
             last_exc: Exception | None = None
             info: dict[str, Any] | None = None
-            for yt_client in client_ladder:
-                opts = self._base_options(flat=False, playlist_end=None, youtube_client=yt_client)
-                try:
-                    info = await self._run_extract(
-                        validated_url, opts, provider_key=track.provider or "ytdlp"
+            for proxy_url in proxy_order:
+                for yt_client in client_ladder:
+                    opts = self._base_options(
+                        flat=False,
+                        playlist_end=None,
+                        youtube_client=yt_client,
+                        proxy_url=proxy_url,
                     )
-                    break
-                except (
-                    CircuitOpenError,
-                    ProviderRateLimitError,
-                    AgeRestrictedError,
-                    BotCheckError,
-                ):
-                    raise
-                except Exception as exc:
-                    last_exc = exc
-                    classified = _classify_ytdlp_error(exc)
-                    if isinstance(
-                        classified,
-                        (
-                            CircuitOpenError,
-                            ProviderRateLimitError,
-                            AgeRestrictedError,
-                            BotCheckError,
-                        ),
+                    try:
+                        info = await self._run_extract(
+                            validated_url, opts, provider_key=track.provider or "ytdlp"
+                        )
+                        break
+                    except (
+                        CircuitOpenError,
+                        ProviderRateLimitError,
+                        AgeRestrictedError,
                     ):
-                        raise classified from exc
-                    continue
+                        raise
+                    except BotCheckError as exc:
+                        last_exc = exc
+                        # Try alternate client/proxy when yt_fallback is enabled before escalating.
+                        if not self._yt_fallback:
+                            raise
+                        continue
+                    except Exception as exc:
+                        last_exc = exc
+                        classified = _classify_ytdlp_error(exc)
+                        if isinstance(
+                            classified,
+                            (
+                                CircuitOpenError,
+                                ProviderRateLimitError,
+                                AgeRestrictedError,
+                            ),
+                        ):
+                            raise classified from exc
+                        if isinstance(classified, BotCheckError) and not self._yt_fallback:
+                            raise classified from exc
+                        continue
+                if info is not None:
+                    break
 
             if info is None:
                 if last_exc is not None:

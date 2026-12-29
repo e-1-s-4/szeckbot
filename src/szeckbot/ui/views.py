@@ -1653,7 +1653,7 @@ class HelpView(discord.ui.View):
             "Playlists, Discovery, Radio & Games",
             "`/playlist create|delete|rename|visibility|vote|export` — Personal & shared playlists\n"
             "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists (`play` supports `first`/`last`)\n"
-            "`/playlist share|join|save-queue|import` — Collaborative share codes & imports\n"
+            "`/playlist share|join|save-queue|addqueue|import` — Collaborative share codes & imports\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
             "`/history [scope] [page]` — Paginated history with persistent `#ID` replay (`/play #45` or `/play 45 16 15`)\n"
             "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio\n"
@@ -1686,6 +1686,7 @@ class HelpView(discord.ui.View):
             "Configure queue policies & transitions\n"
             "`/settings inactivity_timeout|vote_skip_ratio|fair_queue|stay_24_7|sponsorblock|announce_tracks|loudnorm|max_track_duration` — "
             "Fine-tune automation, loudness normalization & track limits\n"
+            "`/language` — Switch server default or personal language (8 locales)\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
             "`/setup idlefallback|controls|tts|botprofile` — Idle fallback, custom Now-Playing buttons, optional TTS & per-server bot profile\n"

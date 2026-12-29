@@ -181,7 +181,7 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Manage playlist items and queue them respecting guild queue & duration limits.",
     ),
     CommandRegistryEntry(
-        command="/playlist vote / export / save-queue / import / share / join",
+        command="/playlist vote / export / save-queue / addqueue / import / share / join",
         category="Playlists & Library",
         permission="Everyone",
         description="Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
@@ -280,7 +280,7 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         command="/settings view / dj_role / request-channel / language",
         category="Settings & Diagnostics",
         permission="Manage Server",
-        description="Inspect settings, assign DJ role or request channel, and configure server or personal language (en/es/pt-BR/fr/de).",
+        description="Inspect settings, assign DJ role or request channel, and configure server or personal language (en/de/es/fr/pt-BR/tr/ja/ru). Also available as top-level /language.",
     ),
     CommandRegistryEntry(
         command="/settings sources / blocklist / command_channels / audit_channel / soundboard",

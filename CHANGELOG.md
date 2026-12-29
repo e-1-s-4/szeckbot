@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-29 (PRE-RELEASE)
+
+### Added
+- **YouTube resilience (`docs/youtube.md`):**
+  - `SZECKBOT_COOKIES_FILE` (alias over legacy `SZECKBOT_YTDLP_COOKIES_FILE`) with mtime/size hot-reload, POSIX `0600` permission warning, and zero content logging.
+  - PO-token support via `SZECKBOT_POT_PROVIDER_URL` (`bgutil-ytdlp-pot-provider` sidecar) and/or static `SZECKBOT_YOUTUBE_PO_TOKEN` wired through `yt-dlp` `extractor_args`, redacted from logs, plus optional commented `bgutil-pot` service in `docker-compose.yml`.
+  - `SZECKBOT_PROXY_URL` comma-separated proxy pool with round-robin rotation, retry-next-on-failure, and `ssrf.py` validation on every URL before use.
+  - Alternate `yt-dlp` client ladder (`android_vr`, `web_safari`, `tv_embedded`, `ios`) and SoundCloud fallback (`SZECKBOT_YT_FALLBACK`, default `true`) announced in the Now-Playing embed while respecting server source policy.
+  - Managed `yt-dlp` binary auto-updater (`SZECKBOT_YTDLP_AUTOUPDATE`, `SZECKBOT_YTDLP_UPDATE_INTERVAL_HOURS`) downloading releases under `<data_dir>/bin/yt-dlp` with `SHA2-256SUMS` verification, `.prev` rollback copy, atomic swap, idle-only updates, and `szeckbot --check` reporting.
+- **Player/queue persistence & auto-rejoin (`docs/persistence.md`):**
+  - Extended `guild_sessions` with `stay_24_7`, `was_kicked`, and `destroyed` columns plus idempotent column migrations.
+  - Added `src/szeckbot/audio/persistence.py` (`should_rejoin_session`, `compute_reconnect_backoff`, `has_voice_permissions`, `count_human_listeners`, `serialize_filter_profile`, `DebouncedSessionPersister`).
+  - Wired debounced mutation writes, 30s periodic snapshots, graceful shutdown flush, explicit disconnect/idle-leave cleanup, involuntary kick flagging, `SZECKBOT_RESTORE_PLAYERS` gating, exponential reconnect backoff, FFmpeg `-ss` resume, and skip-and-notify on dead tracks.
+- **Prebuilt multi-arch Docker image (`docs/deployment.md`):**
+  - Added `.github/workflows/docker-publish.yml` building `linux/amd64,linux/arm64` images for `ghcr.io/e-1-s-4/szeckbot` with GHA cache, semver/SHA tags, SLSA provenance, and SBOM.
+  - Upgraded `Dockerfile` to multi-stage (Node 22 Next.js standalone build + Deno 2.3.6 + Python 3.12 non-root UID `10001`), seeded `yt-dlp` path, and `/api/health` + heartbeat fallback `HEALTHCHECK`.
+  - Updated `docker-compose.yml` to pull `ghcr.io/e-1-s-4/szeckbot:${SZECKBOT_IMAGE_TAG:-latest}` by default with `build` fallback profile, optional read-only cookie mount, and commented `bgutil-pot` sidecar.
+- **Internationalization (`docs/i18n.md`):**
+  - Extracted bot strings from `src/szeckbot/i18n/__init__.py` to `src/szeckbot/locales/{en,de,es,fr,pt-BR,tr,ja,ru}.json` (218 keys, `en` verified baseline `_meta.reviewed: true`, 7 machine-translated locales `_meta.reviewed: false` logged at startup, per-key fallback to English).
+  - Added top-level `/language` slash command (alongside `/settings language`), updated `guild_settings.locale` CHECK constraint and Web API locale allowlist to all 8 locales, and added `tr`, `ja`, `ru` to `lib/i18n.ts` for Web Console & Activity.
+  - Added `scripts/validate_i18n.py` (placeholders, markdown `**` and `` ` `` counts, command/env tokens, review status) and wired it into CI and `scripts/check_sync.py`.
+- **Native saved playlists (`docs/playlists.md`):**
+  - Configurable `SZECKBOT_MAX_PLAYLISTS_PER_USER` (default `10`) and `SZECKBOT_MAX_TRACKS_PER_PLAYLIST` (default `100`).
+  - Added `/playlist addqueue`, lossless JSON / plain-text URL list export (`format` option on `/playlist export`, `GET /api/guilds/{guild_id}/playlists/{name}/export?format=json|txt`, Export JSON/TXT buttons in `PlaylistEditorModal.tsx`), file-attachment & API import (`POST /api/guilds/{guild_id}/playlists/import`) validated through `ssrf.py`, source policy, and moderation filter, and real-time `playlist_updated` WebSocket broadcasts.
+
+### Hardening
+- Extended `.gitignore` and `.dockerignore` to exclude `cookies.txt`, `*cookies*.txt`, `*.cookies`, `*.pot`, and `secrets/`.
+- Redacted `SZECKBOT_YOUTUBE_PO_TOKEN` alongside bot/session/worker secrets in logging.
+- Preserved `davey>=0.1.7,<0.2` and `typescript@5.9.3` pins, SSRF protections, source policy enforcement, SecretBox encryption, and owner RBAC.
+
+### Verification Status
+- **Offline-verified:** i18n JSON validator (`scripts/validate_i18n.py`), command registry sync, Python syntax checks on new/modified modules, TypeScript `tsc`, ESLint, `npm test`, and Next.js production build (see final verification output for container-specific results).
+- **Not yet verified live (live test pending):** Real Discord voice playback & auto-rejoin, live YouTube cookies/PO-token/proxy/fallback requests, `yt-dlp` GitHub Releases binary download/swap, multi-arch `docker buildx` push to GHCR, native-speaker review of the 7 non-English locales, and live Discord attachment upload/WS playlist sync.
+
 ## [2.6.0] - 2026-12-26
 
 ### Added

@@ -15,7 +15,10 @@ test("resolveUiLocale normalizes supported locale variants", () => {
   assert.equal(resolveUiLocale("es-MX"), "es");
   assert.equal(resolveUiLocale("fr-CA"), "fr");
   assert.equal(resolveUiLocale("de-DE"), "de");
-  assert.equal(resolveUiLocale("ja-JP", "en"), "en");
+  assert.equal(resolveUiLocale("tr-TR"), "tr");
+  assert.equal(resolveUiLocale("ja-JP"), "ja");
+  assert.equal(resolveUiLocale("ru-RU"), "ru");
+  assert.equal(resolveUiLocale("ko-KR", "en"), "en");
   assert.equal(resolveUiLocale("", "fr"), "fr");
 });
 

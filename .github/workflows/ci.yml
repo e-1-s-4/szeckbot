@@ -55,6 +55,7 @@ jobs:
       - name: Command registry & parity checks
         run: |
           python scripts/generate_command_registry.py --check
+          python scripts/validate_i18n.py
           python scripts/check_sync.py
 
       - name: Local FFmpeg audio verification harness

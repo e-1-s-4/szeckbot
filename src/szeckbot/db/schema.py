@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     blocked_words_json TEXT NOT NULL DEFAULT '[]',
     audit_channel_id INTEGER,
     soundboard_enabled INTEGER NOT NULL DEFAULT 0 CHECK (soundboard_enabled IN (0, 1)),
-    locale TEXT NOT NULL DEFAULT 'en' CHECK (locale IN ('en', 'es', 'pt-BR', 'fr', 'de')),
+    locale TEXT NOT NULL DEFAULT 'en' CHECK (locale IN ('en', 'de', 'es', 'fr', 'pt-BR', 'tr', 'ja', 'ru')),
     player_style TEXT NOT NULL DEFAULT 'modern' CHECK (player_style IN ('modern', 'classic')),
     idle_fallback_type TEXT NOT NULL DEFAULT 'none' CHECK (idle_fallback_type IN ('none', 'playlist', 'radio')),
     idle_fallback_value TEXT NOT NULL DEFAULT '',
@@ -185,6 +185,9 @@ CREATE TABLE IF NOT EXISTS guild_sessions (
     autoplay INTEGER NOT NULL DEFAULT 0 CHECK (autoplay IN (0, 1)),
     position_seconds REAL NOT NULL DEFAULT 0.0 CHECK (position_seconds >= 0.0),
     filter_json TEXT NOT NULL DEFAULT '{}',
+    stay_24_7 INTEGER NOT NULL DEFAULT 0 CHECK (stay_24_7 IN (0, 1)),
+    was_kicked INTEGER NOT NULL DEFAULT 0 CHECK (was_kicked IN (0, 1)),
+    destroyed INTEGER NOT NULL DEFAULT 0 CHECK (destroyed IN (0, 1)),
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (guild_id, bot_index)
 );

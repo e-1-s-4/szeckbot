@@ -1092,6 +1092,65 @@ class SetupCog(
         )
 
 
+class LanguageCog(commands.Cog):
+    """Top-level /language command for quick server or personal locale switching."""
+
+    def __init__(self, bot: Szeckbot) -> None:
+        self.bot = bot
+
+    @app_commands.command(
+        name="language",
+        description="Set the server default language or your personal language",
+    )
+    @app_commands.choices(
+        locale=[app_commands.Choice(name=LOCALE_NAMES[k], value=k) for k in SUPPORTED_LOCALES],
+        scope=[
+            app_commands.Choice(name="Personal Preference", value="user"),
+            app_commands.Choice(name="Server Default (Manage Server)", value="guild"),
+        ],
+    )
+    async def language_cmd(
+        self,
+        interaction: discord.Interaction,
+        locale: app_commands.Choice[str],
+        scope: app_commands.Choice[str] | None = None,
+    ) -> None:
+        target_scope = scope.value if scope else "user"
+        if target_scope == "user" or interaction.guild is None:
+            await self.bot.user_prefs_repo.update_preferences(
+                interaction.user.id, locale=locale.value
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    translate("settings_updated", locale=locale.value),
+                    translate("user_language_updated", locale=locale.value, language=locale.name),
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if not isinstance(interaction.user, discord.Member) or not (
+            interaction.user.guild_permissions.manage_guild
+            or interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("missing_permission_title", locale=locale.value),
+                    translate("manage_guild_required", locale=locale.value),
+                ),
+                ephemeral=True,
+            )
+            return
+        await self.bot.settings_repo.update_settings(interaction.guild.id, locale=locale.value)
+        await interaction.response.send_message(
+            embed=success_embed(
+                translate("settings_updated", locale=locale.value),
+                translate("language_updated", locale=locale.value, language=locale.name),
+            )
+        )
+
+
 async def setup(bot: Szeckbot) -> None:
     await bot.add_cog(SettingsCog(bot))
     await bot.add_cog(SetupCog(bot))
+    await bot.add_cog(LanguageCog(bot))

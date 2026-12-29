@@ -154,7 +154,7 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Manage playlist items and queue them respecting guild queue & duration limits.",
   },
   {
-    command: "/playlist vote / export / save-queue / import / share / join",
+    command: "/playlist vote / export / save-queue / addqueue / import / share / join",
     category: "Playlists & Library",
     permission: "Everyone",
     description: "Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
@@ -253,7 +253,7 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     command: "/settings view / dj_role / request-channel / language",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Inspect settings, assign DJ role or request channel, and configure server or personal language (en/es/pt-BR/fr/de).",
+    description: "Inspect settings, assign DJ role or request channel, and configure server or personal language (en/de/es/fr/pt-BR/tr/ja/ru). Also available as top-level /language.",
   },
   {
     command: "/settings sources / blocklist / command_channels / audit_channel / soundboard",

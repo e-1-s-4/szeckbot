@@ -628,7 +628,65 @@ class PlaylistCog(
             )
 
     @app_commands.command(
-        name="import", description="Import tracks from a supported playlist URL into a new playlist"
+        name="addqueue",
+        description="Append the current track and queue to an existing playlist you own",
+    )
+    @app_commands.autocomplete(name=_playlist_name_autocomplete)
+    async def addqueue_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        if interaction.guild is None:
+            return
+        pl = await self.bot.playlist_repo.get_accessible_playlist(
+            interaction.guild.id, interaction.user.id, name
+        )
+        if pl is None or pl.owner_id != interaction.user.id:
+            await interaction.response.send_message(
+                embed=error_embed("Not Found", f"Owned playlist **{name}** not found."),
+                ephemeral=True,
+            )
+            return
+        player = self.bot.players.for_interaction(interaction)
+        async with player.lock:
+            tracks: list[QueuedTrack] = []
+            if player.current is not None:
+                tracks.append(player.current)
+            tracks.extend(player.queue.items)
+        if not tracks:
+            await interaction.response.send_message(
+                embed=error_embed("Empty Queue", "Nothing is playing or queued to append."),
+                ephemeral=True,
+            )
+            return
+        try:
+            added = await self.bot.playlist_repo.add_items(
+                pl.id,
+                interaction.user.id,
+                [
+                    TrackInput(
+                        title=t.metadata.title,
+                        url=t.metadata.webpage_url,
+                        artist=t.metadata.artist,
+                        duration=t.metadata.duration,
+                        thumbnail_url=t.metadata.thumbnail_url,
+                        provider=t.metadata.provider,
+                    )
+                    for t in tracks
+                ],
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    "Queue Appended",
+                    f"Added **{added}** queued track(s) to **{pl.name}**.",
+                )
+            )
+        except ValueError as exc:
+            await interaction.response.send_message(
+                embed=error_embed("Save Failed", str(exc)),
+                ephemeral=True,
+            )
+
+    @app_commands.command(
+        name="import",
+        description="Import tracks from a playlist URL or uploaded JSON/TXT file",
     )
     @app_commands.choices(
         visibility=[
@@ -640,10 +698,20 @@ class PlaylistCog(
         self,
         interaction: discord.Interaction,
         name: str,
-        url: str,
+        url: str | None = None,
+        file: discord.Attachment | None = None,
         visibility: app_commands.Choice[str] | None = None,
     ) -> None:
         if interaction.guild is None:
+            return
+        if not url and file is None:
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Missing Source",
+                    "Provide either a supported playlist `url` or upload a JSON/TXT `file`.",
+                ),
+                ephemeral=True,
+            )
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not is_text_channel_allowed(interaction.channel_id, settings):
@@ -659,42 +727,78 @@ class PlaylistCog(
                 ephemeral=True,
             )
             return
-        try:
-            check_blocked_content(url, settings)
-        except ValueError as exc:
-            await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
-                ephemeral=True,
-            )
-            return
+        if url:
+            try:
+                check_blocked_content(url, settings)
+            except ValueError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Moderation Filter", str(exc)),
+                    ephemeral=True,
+                )
+                return
         await interaction.response.defer()
         try:
-            resolved = await self.bot.media_resolver.resolve_query(
-                url,
-                max_playlist_items=100,
-                guild_id=interaction.guild.id,
-                enabled_sources_csv=settings.enabled_sources,
-                disabled_sources_csv=settings.disabled_sources,
-            )
-            tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
             inputs: list[TrackInput] = []
             blocked_skipped = 0
-            for t in tracks:
-                try:
-                    check_blocked_content(f"{t.title} {t.artist} {t.webpage_url}", settings)
-                except ValueError:
-                    blocked_skipped += 1
-                    continue
-                inputs.append(
-                    TrackInput(
-                        title=t.title,
-                        url=t.webpage_url,
-                        artist=t.artist,
-                        duration=t.duration,
-                        thumbnail_url=t.thumbnail_url,
-                        provider=t.provider,
+            if file is not None:
+                from szeckbot.playlists_io import parse_playlist_import_payload
+                from szeckbot.security.ssrf import validate_http_url_async
+
+                raw_bytes = await file.read()
+                if len(raw_bytes) > 2 * 1024 * 1024:
+                    raise ValueError("Playlist file exceeds the 2 MiB limit.")
+                max_items = getattr(self.bot.playlist_repo, "max_items_per_playlist", 100)
+                _, parsed_items = parse_playlist_import_payload(raw_bytes, max_items=max_items)
+                registry = getattr(self.bot, "provider_registry", None)
+                for row in parsed_items:
+                    safe_url = await validate_http_url_async(str(row["url"]))
+                    if registry is not None and not registry.is_source_allowed(
+                        str(row["provider"]),
+                        enabled_sources_csv=settings.enabled_sources,
+                        disabled_sources_csv=settings.disabled_sources,
+                    ):
+                        blocked_skipped += 1
+                        continue
+                    try:
+                        check_blocked_content(f"{row['title']} {row['artist']} {safe_url}", settings)
+                    except ValueError:
+                        blocked_skipped += 1
+                        continue
+                    inputs.append(
+                        TrackInput(
+                            title=str(row["title"]),
+                            url=safe_url,
+                            artist=str(row["artist"]),
+                            duration=row["duration"],
+                            thumbnail_url=None,
+                            provider=str(row["provider"]),
+                        )
                     )
+            else:
+                resolved = await self.bot.media_resolver.resolve_query(
+                    url or "",
+                    max_playlist_items=getattr(self.bot.playlist_repo, "max_items_per_playlist", 100),
+                    guild_id=interaction.guild.id,
+                    enabled_sources_csv=settings.enabled_sources,
+                    disabled_sources_csv=settings.disabled_sources,
                 )
+                tracks = resolved.tracks if isinstance(resolved, PlaylistResolution) else [resolved]
+                for t in tracks:
+                    try:
+                        check_blocked_content(f"{t.title} {t.artist} {t.webpage_url}", settings)
+                    except ValueError:
+                        blocked_skipped += 1
+                        continue
+                    inputs.append(
+                        TrackInput(
+                            title=t.title,
+                            url=t.webpage_url,
+                            artist=t.artist,
+                            duration=t.duration,
+                            thumbnail_url=t.thumbnail_url,
+                            provider=t.provider,
+                        )
+                    )
             if not inputs:
                 await interaction.followup.send(
                     embed=error_embed(
@@ -764,9 +868,22 @@ class PlaylistCog(
             )
         )
 
-    @app_commands.command(name="export", description="Export an accessible playlist as a JSON file")
+    @app_commands.command(
+        name="export", description="Export an accessible playlist as JSON or plain-text URL list"
+    )
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
-    async def export_cmd(self, interaction: discord.Interaction, name: str) -> None:
+    @app_commands.choices(
+        format=[
+            app_commands.Choice(name="JSON (lossless)", value="json"),
+            app_commands.Choice(name="Plain-text URLs (.txt)", value="text"),
+        ]
+    )
+    async def export_cmd(
+        self,
+        interaction: discord.Interaction,
+        name: str,
+        format: app_commands.Choice[str] | None = None,
+    ) -> None:
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -786,14 +903,23 @@ class PlaylistCog(
             )
             return
         safe_slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in pl.name).strip("_")
+        chosen_fmt = format.value if format else "json"
+        if chosen_fmt == "text":
+            from szeckbot.playlists_io import format_playlist_export_text
+
+            payload_bytes = format_playlist_export_text(data.get("items", [])).encode("utf-8")
+            ext = "txt"
+        else:
+            payload_bytes = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+            ext = "json"
         file = discord.File(
-            io.BytesIO(json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")),
-            filename=f"szeckbot-playlist-{safe_slug or pl.id}.json",
+            io.BytesIO(payload_bytes),
+            filename=f"szeckbot-playlist-{safe_slug or pl.id}.{ext}",
         )
         await interaction.response.send_message(
             embed=success_embed(
                 "Playlist Exported",
-                f"Exported **{pl.name}** (`{data['item_count']}` tracks).",
+                f"Exported **{pl.name}** (`{data['item_count']}` tracks, `{ext}`).",
             ),
             file=file,
             ephemeral=True,

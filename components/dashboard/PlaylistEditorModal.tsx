@@ -8,6 +8,7 @@ import {
   ArrowUp,
   Check,
   Copy,
+  Download,
   Globe,
   Lock,
   Play,
@@ -235,6 +236,44 @@ export function PlaylistEditorModal({
       .catch(() => undefined);
   };
 
+  const handleExport = (fmt: "json" | "txt") => {
+    if (!activeName || items.length === 0) {
+      return;
+    }
+    const slug = activeName.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "playlist";
+    const content =
+      fmt === "txt"
+        ? items.map((it) => it.url).filter(Boolean).join("\n") + "\n"
+        : JSON.stringify(
+            {
+              name: activeName,
+              visibility: playlist?.visibility ?? "private",
+              item_count: items.length,
+              items: items.map((it) => ({
+                position: it.position,
+                title: it.title,
+                artist: it.artist,
+                url: it.url,
+                duration: it.duration,
+                provider: it.provider,
+              })),
+            },
+            null,
+            2,
+          );
+    const blob = new Blob([content], {
+      type: fmt === "txt" ? "text/plain;charset=utf-8" : "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `szeckbot-playlist-${slug}.${fmt}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <AnimatePresence>
       {open && (
@@ -423,14 +462,34 @@ export function PlaylistEditorModal({
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-9 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
-              >
-                Close
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-9 rounded-md border border-white/10 bg-[#0D111A] px-3 text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={items.length === 0}
+                  onClick={() => handleExport("json")}
+                  className="inline-flex h-9 items-center gap-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  JSON
+                </button>
+                <button
+                  type="button"
+                  disabled={items.length === 0}
+                  onClick={() => handleExport("txt")}
+                  className="inline-flex h-9 items-center gap-1 rounded-md border border-white/10 bg-[#0D111A] px-2.5 text-xs text-slate-200 hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  TXT
+                </button>
+              </div>
               {onPlay && activeName && (
                 <button
                   type="button"

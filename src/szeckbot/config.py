@@ -103,6 +103,15 @@ class BotConfig:
     alert_webhook_url: str = ""
     ytdlp_cookies_file: str = ""
     ytdlp_cookies_from_browser: str = ""
+    pot_provider_url: str = ""
+    youtube_po_token: str = ""
+    proxy_urls: tuple[str, ...] = ()
+    yt_fallback: bool = True
+    ytdlp_autoupdate: bool = True
+    ytdlp_update_interval_hours: int = 24
+    restore_players: bool = True
+    max_playlists_per_user: int = 10
+    max_tracks_per_playlist: int = 100
     default_search_source: str = "youtube"
     disk_cache_dir: Path | None = None
     disk_cache_max_mb: int = 256
@@ -214,9 +223,37 @@ class BotConfig:
         if not lavalink_search_prefix.endswith(":"):
             lavalink_search_prefix += ":"
         alert_webhook_url = os.getenv("SZECKBOT_ALERT_WEBHOOK_URL", "").strip()
-        ytdlp_cookies_file = os.getenv("SZECKBOT_YTDLP_COOKIES_FILE", "").strip()
+        ytdlp_cookies_file = (
+            os.getenv("SZECKBOT_COOKIES_FILE", "").strip()
+            or os.getenv("SZECKBOT_YTDLP_COOKIES_FILE", "").strip()
+        )
         ytdlp_cookies_from_browser = (
             os.getenv("SZECKBOT_YTDLP_COOKIES_FROM_BROWSER", "").strip().lower()
+        )
+        pot_provider_url = os.getenv("SZECKBOT_POT_PROVIDER_URL", "").strip().rstrip("/")
+        youtube_po_token = os.getenv("SZECKBOT_YOUTUBE_PO_TOKEN", "").strip()
+        raw_proxies = os.getenv("SZECKBOT_PROXY_URL", "").strip()
+        proxy_urls = tuple(p.strip() for p in raw_proxies.split(",") if p.strip())
+        yt_fallback = _parse_bool(os.getenv("SZECKBOT_YT_FALLBACK"), True)
+        ytdlp_autoupdate = _parse_bool(os.getenv("SZECKBOT_YTDLP_AUTOUPDATE"), True)
+        ytdlp_update_interval_hours = _parse_clamped_int(
+            os.getenv("SZECKBOT_YTDLP_UPDATE_INTERVAL_HOURS"),
+            24,
+            minimum=1,
+            maximum=168,
+        )
+        restore_players = _parse_bool(os.getenv("SZECKBOT_RESTORE_PLAYERS"), True)
+        max_playlists_per_user = _parse_clamped_int(
+            os.getenv("SZECKBOT_MAX_PLAYLISTS_PER_USER"),
+            10,
+            minimum=1,
+            maximum=200,
+        )
+        max_tracks_per_playlist = _parse_clamped_int(
+            os.getenv("SZECKBOT_MAX_TRACKS_PER_PLAYLIST"),
+            100,
+            minimum=1,
+            maximum=1000,
         )
         default_search_raw = os.getenv("SZECKBOT_DEFAULT_SEARCH_SOURCE", "youtube").strip().lower()
         default_search_source = (
@@ -286,6 +323,15 @@ class BotConfig:
             alert_webhook_url=alert_webhook_url,
             ytdlp_cookies_file=ytdlp_cookies_file,
             ytdlp_cookies_from_browser=ytdlp_cookies_from_browser,
+            pot_provider_url=pot_provider_url,
+            youtube_po_token=youtube_po_token,
+            proxy_urls=proxy_urls,
+            yt_fallback=yt_fallback,
+            ytdlp_autoupdate=ytdlp_autoupdate,
+            ytdlp_update_interval_hours=ytdlp_update_interval_hours,
+            restore_players=restore_players,
+            max_playlists_per_user=max_playlists_per_user,
+            max_tracks_per_playlist=max_tracks_per_playlist,
             default_search_source=default_search_source,
             disk_cache_dir=disk_cache_dir,
             disk_cache_max_mb=disk_cache_max_mb,

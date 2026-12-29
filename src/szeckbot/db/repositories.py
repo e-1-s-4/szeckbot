@@ -27,8 +27,8 @@ from szeckbot.db.models import (
 )
 from szeckbot.security.secretbox import decrypt_secret, derive_encryption_key, encrypt_secret
 
-MAX_PLAYLISTS_PER_USER = 50
-MAX_ITEMS_PER_PLAYLIST = 500
+MAX_PLAYLISTS_PER_USER = 10
+MAX_ITEMS_PER_PLAYLIST = 100
 MAX_FAVORITES_PER_USER = 500
 MAX_FILTER_PRESETS_PER_USER = 25
 MAX_SNAPSHOTS_PER_GUILD = 25
@@ -260,8 +260,16 @@ class SettingsRepository:
 class PlaylistRepository:
     """Persistent personal and guild-shared playlists."""
 
-    def __init__(self, db: DatabaseManager) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager,
+        *,
+        max_playlists_per_user: int = MAX_PLAYLISTS_PER_USER,
+        max_items_per_playlist: int = MAX_ITEMS_PER_PLAYLIST,
+    ) -> None:
         self._db = db
+        self.max_playlists_per_user = max(1, int(max_playlists_per_user))
+        self.max_items_per_playlist = max(1, int(max_items_per_playlist))
 
     async def create_playlist(
         self,
@@ -283,8 +291,10 @@ class PlaylistRepository:
                 (guild_id, owner_id),
             )
             cnt_row = await count_cur.fetchone()
-            if cnt_row and int(cnt_row["cnt"]) >= MAX_PLAYLISTS_PER_USER:
-                raise ValueError(f"Maximum playlists limit ({MAX_PLAYLISTS_PER_USER}) reached.")
+            if cnt_row and int(cnt_row["cnt"]) >= self.max_playlists_per_user:
+                raise ValueError(
+                    f"Maximum playlists limit ({self.max_playlists_per_user}) reached."
+                )
 
             existing_cur = await self._db.conn.execute(
                 """
@@ -486,9 +496,11 @@ class PlaylistRepository:
             )
             row = await cur.fetchone()
             current_count = int(row["cnt"]) if row else 0
-            available = MAX_ITEMS_PER_PLAYLIST - current_count
+            available = self.max_items_per_playlist - current_count
             if available <= 0:
-                raise ValueError(f"Playlist has reached the {MAX_ITEMS_PER_PLAYLIST}-track limit.")
+                raise ValueError(
+                    f"Playlist has reached the {self.max_items_per_playlist}-track limit."
+                )
 
             to_add = tracks[:available]
             try:
@@ -646,6 +658,14 @@ class PlaylistRepository:
             ],
         }
 
+    async def export_playlist_text(self, playlist_id: int) -> str | None:
+        """Return a plain-text newline-separated URL list for a playlist."""
+        pl = await self.get_playlist_by_id(playlist_id)
+        if pl is None:
+            return None
+        items = await self.get_items(playlist_id)
+        return "\n".join(item.url for item in items if item.url) + ("\n" if items else "")
+
     async def generate_share_code(self, guild_id: int, owner_id: int, name: str) -> str:
         """Create or return a short collaborative share code for a playlist."""
         clean_name = _clip(name, MAX_PLAYLIST_NAME_LEN)
@@ -692,8 +712,10 @@ class PlaylistRepository:
                 (target_guild_id, new_owner_id),
             )
             cnt_row = await cnt_cur.fetchone()
-            if cnt_row and int(cnt_row["cnt"]) >= MAX_PLAYLISTS_PER_USER:
-                raise ValueError(f"Maximum playlists limit ({MAX_PLAYLISTS_PER_USER}) reached.")
+            if cnt_row and int(cnt_row["cnt"]) >= self.max_playlists_per_user:
+                raise ValueError(
+                    f"Maximum playlists limit ({self.max_playlists_per_user}) reached."
+                )
 
             candidate_name = base_name
             suffix = 1
@@ -2113,6 +2135,9 @@ class SessionRepository:
         autoplay: bool,
         position_seconds: float = 0.0,
         filter_json: str = "{}",
+        stay_24_7: bool = False,
+        was_kicked: bool = False,
+        destroyed: bool = False,
     ) -> None:
         safe_pos = max(0.0, float(position_seconds or 0.0))
         safe_filter = filter_json if isinstance(filter_json, str) and filter_json.strip() else "{}"
@@ -2122,9 +2147,10 @@ class SessionRepository:
                 INSERT INTO guild_sessions (
                     guild_id, bot_index, voice_channel_id, text_channel_id,
                     current_json, queue_json, loop_mode, volume, autoplay,
-                    position_seconds, filter_json, updated_at
+                    position_seconds, filter_json, stay_24_7, was_kicked, destroyed,
+                    updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(guild_id, bot_index) DO UPDATE SET
                     voice_channel_id = excluded.voice_channel_id,
                     text_channel_id = excluded.text_channel_id,
@@ -2135,6 +2161,9 @@ class SessionRepository:
                     autoplay = excluded.autoplay,
                     position_seconds = excluded.position_seconds,
                     filter_json = excluded.filter_json,
+                    stay_24_7 = excluded.stay_24_7,
+                    was_kicked = excluded.was_kicked,
+                    destroyed = excluded.destroyed,
                     updated_at = CURRENT_TIMESTAMP
                 """,
                 (
@@ -2149,7 +2178,30 @@ class SessionRepository:
                     1 if autoplay else 0,
                     safe_pos,
                     safe_filter,
+                    1 if stay_24_7 else 0,
+                    1 if was_kicked else 0,
+                    1 if destroyed else 0,
                 ),
+            )
+            await self._db.conn.commit()
+
+    async def mark_session_terminated(
+        self,
+        guild_id: int,
+        *,
+        bot_index: int = 0,
+        was_kicked: bool = False,
+        destroyed: bool = False,
+    ) -> None:
+        """Flag an existing session snapshot so auto-rejoin skips it on restart."""
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                UPDATE guild_sessions
+                SET was_kicked = ?, destroyed = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE guild_id = ? AND bot_index = ?
+                """,
+                (1 if was_kicked else 0, 1 if destroyed else 0, guild_id, bot_index),
             )
             await self._db.conn.commit()
 
@@ -2159,6 +2211,7 @@ class SessionRepository:
             rows = await cur.fetchall()
             out: list[GuildSessionRecord] = []
             for r in rows:
+                keys = set(r.keys())
                 raw_pos = r["position_seconds"]
                 raw_filter = r["filter_json"]
                 out.append(
@@ -2183,6 +2236,9 @@ class SessionRepository:
                         updated_at=str(r["updated_at"]),
                         position_seconds=max(0.0, float(raw_pos or 0.0)),
                         filter_json=str(raw_filter or "{}"),
+                        stay_24_7=bool(r["stay_24_7"]) if "stay_24_7" in keys else False,
+                        was_kicked=bool(r["was_kicked"]) if "was_kicked" in keys else False,
+                        destroyed=bool(r["destroyed"]) if "destroyed" in keys else False,
                     )
                 )
             return out

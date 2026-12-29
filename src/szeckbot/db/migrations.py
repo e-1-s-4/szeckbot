@@ -50,6 +50,21 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "needs_relink",
         "INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1))",
     ),
+    (
+        "guild_sessions",
+        "stay_24_7",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (stay_24_7 IN (0, 1))",
+    ),
+    (
+        "guild_sessions",
+        "was_kicked",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (was_kicked IN (0, 1))",
+    ),
+    (
+        "guild_sessions",
+        "destroyed",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (destroyed IN (0, 1))",
+    ),
 )
 
 
