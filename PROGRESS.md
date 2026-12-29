@@ -15,7 +15,7 @@
 - **P1 — `check-config` Online Token & Intents Check:** Added `check_discord_token_online()` and `--offline` flag in `src/szeckbot/diagnostics.py` and `src/szeckbot/__main__.py`. Surfaces intents-check failures as a non-required `warn` diagnostic instead of silently passing.
 - **P1 — Relative `/activity` Link & Pipe Cleanup:** Avoids emitting relative `/activity` links when `SZECKBOT_PUBLIC_URL` is unset; explicitly closes FFmpeg `stdout`/`stderr`/`stdin` pipes in `ManagedFFmpegAudio`.
 - **P1 — Production `MOCK_MODE` Guard:** `lib/mock-bot-api.ts` blocks `MOCK_MODE=true` when `NODE_ENV=production` unless `SZECKBOT_ALLOW_MOCK_IN_PROD=true` (covered by unit test).
-- **CI/CD & Research:** `.github/workflows/docker-publish.yml` now runs Python + web gates before pushing images. `.github/workflows/ci.yml` uses `--offline` and smoke-tests the built Docker image + embedded Next.js console. Added `docs/COMPARISON.md` and `tests/test_mission_fixes.py`. Rewrote `README.md` (96 lines, all 27 presets & community docs linked); kept root `AUDIT.md` and `WORKLOG.md` intact.
+- **CI/CD & Research:** `.github/workflows/docker-publish.yml` now runs Python + web gates before pushing images. `.github/workflows/ci.yml` uses `--offline` and smoke-tests the built Docker image + embedded Next.js console. Added `docs/COMPARISON.md` and `tests/test_mission_fixes.py`. Reverted `README.md` to baseline (`51cd62b9`, 376 lines); kept root `AUDIT.md` and `WORKLOG.md` intact.
 
 ## Verification Status
 
