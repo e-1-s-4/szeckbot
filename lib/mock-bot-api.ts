@@ -17,7 +17,15 @@ import type {
 
 export function isMockModeEnabled(): boolean {
   const raw = (process.env.MOCK_MODE || process.env.SZECKBOT_MOCK_MODE || "").trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  const requested = raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  if (!requested) {
+    return false;
+  }
+  if (process.env.NODE_ENV === "production") {
+    const override = (process.env.SZECKBOT_ALLOW_MOCK_IN_PROD || "").trim().toLowerCase();
+    return override === "1" || override === "true" || override === "yes";
+  }
+  return true;
 }
 
 const DEMO_GUILD: GuildSummary = {

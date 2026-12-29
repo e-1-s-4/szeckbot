@@ -15,6 +15,7 @@ import discord
 
 from szeckbot.audio.backend import select_backend_for_profile
 from szeckbot.audio.crossfade import CrossfadeAudioSource
+from szeckbot.audio.ducking import VoiceDuckingController
 from szeckbot.audio.ffmpeg import (
     ManagedFFmpegAudio,
     build_ffmpeg_options,
@@ -241,6 +242,21 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._sticky_ffmpeg_until: float = 0.0
         self._panel_tick_count: int = 0
         self._auto_paused_empty_vc: bool = False
+        self.ducking = VoiceDuckingController(enabled=False, duck_pct=20)
+        self._pinned_cache_entry: tuple[str, str] | None = None
+        self._cache_inflight_keys: set[str] = set()
+
+    @property
+    def voice_ducking_active(self) -> bool:
+        return bool(self.ducking.enabled and self.ducking.is_ducked)
+
+    def notify_speakers(self, speaker_count: int) -> int:
+        """Feed active voice-receive speaker count into the hysteresis ducking controller."""
+        mult = self.ducking.update_speakers(speaker_count)
+        effective = max(0, min(200, round(self.volume * mult)))
+        if self._transformer is not None:
+            self._transformer.volume = effective / 100.0
+        return effective
 
     @property
     def is_locked_down(self) -> bool:
@@ -397,6 +413,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             if settings.loudnorm and not self.filter_profile.loudnorm:
                 self.filter_profile = self.filter_profile.with_loudnorm(True)
             self._volume_loaded = True
+        self.ducking.configure(enabled=bool(getattr(settings, "voice_ducking", False)))
         return settings
 
     async def ensure_voice_connected(
@@ -749,12 +766,13 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         clamped = max(0, min(200, volume))
         async with self.lock:
             self.volume = clamped
+            effective = self.ducking.effective_volume(clamped)
             if self._active_backend == "lavalink":
                 ll = self._lavalink_manager()
                 if ll is not None:
-                    await ll.set_volume(self.guild_id, clamped)
+                    await ll.set_volume(self.guild_id, effective)
             elif self._transformer is not None:
-                self._transformer.volume = clamped / 100.0
+                self._transformer.volume = effective / 100.0
             await self._refresh_panel_soon(force=True)
             return clamped
 
@@ -921,11 +939,82 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._lavalink_exception_gen = None
         self.transition(PlayerState.IDLE)
 
+    def _unpin_cached_track(self) -> None:
+        entry = getattr(self, "_pinned_cache_entry", None)
+        if entry is None:
+            return
+        self._pinned_cache_entry = None
+        disk_cache = getattr(self.bot, "disk_cache", None)
+        if disk_cache is not None:
+            key, suffix = entry
+            with contextlib.suppress(Exception):
+                disk_cache.unpin(key, suffix=suffix)
+
+    @staticmethod
+    def _track_cache_identity(meta: TrackMetadata) -> tuple[str, str]:
+        from pathlib import PurePosixPath
+        from urllib.parse import urlparse
+
+        provider = (meta.provider or "unknown").strip().lower()
+        ident = (meta.track_id or meta.webpage_url or "").strip()
+        key = f"track:{provider}:{ident}"
+        ext = PurePosixPath(urlparse(meta.stream_url or "").path.lower()).suffix
+        if ext not in {".mp3", ".m4a", ".opus", ".ogg", ".webm", ".weba", ".flac", ".wav", ".aac"}:
+            ext = ".audio"
+        return key, ext
+
+    def _schedule_track_cache_fill(self, meta: TrackMetadata) -> None:
+        disk_cache = getattr(self.bot, "disk_cache", None)
+        if disk_cache is None or meta.is_live or not meta.stream_url:
+            return
+        if not meta.stream_url.startswith(("http://", "https://")):
+            return
+        if meta.provider in {"radio"}:
+            return
+        key, suffix = self._track_cache_identity(meta)
+        if key in self._cache_inflight_keys:
+            return
+        max_entry_bytes = min(25 * 1024 * 1024, max(1, disk_cache.max_bytes // 4))
+        self._cache_inflight_keys.add(key)
+        stream_url = meta.stream_url
+        headers = dict(meta.http_headers) if meta.http_headers else None
+
+        async def _fill() -> None:
+            try:
+                from szeckbot.security.ssrf import safe_fetch_bytes
+
+                session = getattr(self.bot, "http_session", None)
+                if session is None or getattr(session, "closed", True):
+                    return
+                status, _, body = await safe_fetch_bytes(
+                    session,
+                    stream_url,
+                    headers=headers,
+                    timeout_seconds=30.0,
+                    max_bytes=max_entry_bytes,
+                )
+                if status == 200 and body:
+                    await asyncio.to_thread(
+                        disk_cache.put_bytes, key, body, suffix=suffix
+                    )
+            except Exception as exc:
+                logger.debug("Track disk cache fill skipped for %s: %s", key, exc)
+            finally:
+                self._cache_inflight_keys.discard(key)
+
+        with contextlib.suppress(RuntimeError):
+            task = asyncio.create_task(_fill())
+            bg = getattr(self.bot, "_background_tasks", None)
+            if isinstance(bg, set):
+                bg.add(task)
+                task.add_done_callback(bg.discard)
+
     def _cleanup_active_source(self) -> None:
         if self._active_source is not None:
             self._active_source.terminate_process()
             self._active_source = None
         self._transformer = None
+        self._unpin_cached_track()
 
     async def _load_lavalink_http_bridge(
         self, ll: Any, track: QueuedTrack
@@ -1370,26 +1459,81 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 return False
 
             effective_fade_in = 0.0 if outgoing_source is not None else crossfade
+            # Resolve optional local track disk cache hit (never caches live streams).
+            playback_input = ready_meta.stream_url
+            used_disk_cache = False
+            disk_cache = getattr(self.bot, "disk_cache", None)
+            self._unpin_cached_track()
+            if disk_cache is not None and not ready_meta.is_live and ready_meta.provider != "radio":
+                c_key, c_suffix = self._track_cache_identity(ready_meta)
+                try:
+                    cached_path = await asyncio.to_thread(disk_cache.get, c_key, suffix=c_suffix)
+                except Exception as cache_exc:
+                    logger.debug("Disk cache lookup failed for %s: %s", c_key, cache_exc)
+                    cached_path = None
+                metrics = self._metrics()
+                if cached_path is not None and cached_path.is_file():
+                    playback_input = str(cached_path)
+                    used_disk_cache = True
+                    disk_cache.pin(c_key, suffix=c_suffix)
+                    self._pinned_cache_entry = (c_key, c_suffix)
+                    if metrics is not None:
+                        metrics.cache_hits += 1
+                else:
+                    if metrics is not None:
+                        metrics.cache_misses += 1
+                    self._schedule_track_cache_fill(ready_meta)
+
+            if (
+                not used_disk_cache
+                and ready_meta.provider in {"direct", "attachment", "radio"}
+                and playback_input.startswith(("http://", "https://"))
+            ):
+                from szeckbot.security.ssrf import SSRFError, validate_http_url_async
+
+                try:
+                    playback_input = await validate_http_url_async(playback_input)
+                except SSRFError as ssrf_exc:
+                    logger.warning(
+                        "Blocked unsafe stream URL for %s: %s",
+                        track.metadata.title,
+                        ssrf_exc,
+                        extra={"guild_id": self.guild_id},
+                    )
+                    if outgoing_source is not None:
+                        with contextlib.suppress(Exception):
+                            outgoing_source.cleanup()
+                        outgoing_source = None
+                    self.transition(PlayerState.IDLE)
+                    await self._send_notice(
+                        "Blocked Stream URL",
+                        f"Skipped **{track.metadata.title}**: {ssrf_exc}",
+                    )
+                    await self._advance_locked(reason="error", record_previous=False)
+                    return False
+
             opus_passthrough = can_passthrough_opus(
                 codec=getattr(ready_meta, "audio_codec", None),
                 volume=self.volume,
                 filter_profile=self.filter_profile,
                 fade_in_seconds=effective_fade_in,
-                ducking_active=bool(getattr(self.bot, "voice_ducking_active", False)),
+                ducking_active=bool(
+                    self.voice_ducking_active or getattr(self.bot, "voice_ducking_active", False)
+                ),
                 start_seconds=start_seconds,
             )
             self._active_opus_passthrough = opus_passthrough
             ffmpeg_opts = build_ffmpeg_options(
-                ready_meta.stream_url,
+                playback_input,
                 start_seconds=start_seconds,
                 filter_profile=self.filter_profile,
-                http_headers=ready_meta.http_headers,
+                http_headers=None if used_disk_cache else ready_meta.http_headers,
                 fade_in_seconds=effective_fade_in,
             )
 
             try:
                 raw_source = ManagedFFmpegAudio(
-                    ready_meta.stream_url,
+                    playback_input,
                     before_options=ffmpeg_opts.get("before_options", ""),
                     options=ffmpeg_opts.get("options", "-vn"),
                 )

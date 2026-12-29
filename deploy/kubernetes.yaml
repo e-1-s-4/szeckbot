@@ -59,7 +59,13 @@ spec:
               value: "0.0.0.0"
             - name: SZECKBOT_API_PORT
               value: "8765"
+            - name: SZECKBOT_WEB_HOST
+              value: "0.0.0.0"
+            - name: SZECKBOT_WEB_PORT
+              value: "3000"
           ports:
+            - name: web
+              containerPort: 3000
             - name: http
               containerPort: 8765
           livenessProbe:
@@ -100,6 +106,9 @@ spec:
   selector:
     app: szeckbot
   ports:
+    - name: web
+      port: 3000
+      targetPort: web
     - name: http
       port: 8765
       targetPort: http

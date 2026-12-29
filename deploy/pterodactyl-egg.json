@@ -60,13 +60,33 @@
       "field_type": "text"
     },
     {
+      "name": "API Host",
+      "description": "Bind address for the embedded REST/WebSocket API (use 0.0.0.0 inside Pterodactyl containers).",
+      "env_variable": "SZECKBOT_API_HOST",
+      "default_value": "0.0.0.0",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string",
+      "field_type": "text"
+    },
+    {
       "name": "API Port",
-      "description": "Embedded REST/WebSocket API port.",
+      "description": "Embedded REST/WebSocket API port (also proxies / and /activity from the internal Web Console).",
       "env_variable": "SZECKBOT_API_PORT",
       "default_value": "8765",
       "user_viewable": true,
       "user_editable": true,
       "rules": "required|integer|between:1,65535",
+      "field_type": "text"
+    },
+    {
+      "name": "Web Console Host",
+      "description": "Internal bind address for the Next.js Web Console (keep 127.0.0.1 for single-port Pterodactyl).",
+      "env_variable": "SZECKBOT_WEB_HOST",
+      "default_value": "127.0.0.1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string",
       "field_type": "text"
     },
     {

@@ -85,6 +85,10 @@ class BotConfig:
     api_enabled: bool = True
     api_host: str = "127.0.0.1"
     api_port: int = 8765
+    web_enabled: bool = True
+    web_dist: Path | None = None
+    web_host: str = "127.0.0.1"
+    web_port: int = 3000
     discord_client_id: str = ""
     discord_client_secret: str = ""
     session_secret: str = ""
@@ -179,6 +183,13 @@ class BotConfig:
         api_host = os.getenv("SZECKBOT_API_HOST", "127.0.0.1").strip() or "127.0.0.1"
         api_port = _parse_clamped_int(
             os.getenv("SZECKBOT_API_PORT"), 8765, minimum=0, maximum=65535
+        )
+        web_enabled = _parse_bool(os.getenv("SZECKBOT_WEB_ENABLED"), True)
+        raw_web_dist = os.getenv("SZECKBOT_WEB_DIST", "").strip()
+        web_dist = Path(raw_web_dist).expanduser() if raw_web_dist else None
+        web_host = os.getenv("SZECKBOT_WEB_HOST", "127.0.0.1").strip() or "127.0.0.1"
+        web_port = _parse_clamped_int(
+            os.getenv("SZECKBOT_WEB_PORT"), 3000, minimum=1, maximum=65535
         )
         discord_client_id = os.getenv("DISCORD_CLIENT_ID", "").strip()
         discord_client_secret = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
@@ -305,6 +316,10 @@ class BotConfig:
             api_enabled=api_enabled,
             api_host=api_host,
             api_port=api_port,
+            web_enabled=web_enabled,
+            web_dist=web_dist,
+            web_host=web_host,
+            web_port=web_port,
             discord_client_id=discord_client_id,
             discord_client_secret=discord_client_secret,
             session_secret=session_secret,

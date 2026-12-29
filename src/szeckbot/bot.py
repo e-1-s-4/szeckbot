@@ -66,10 +66,15 @@ from szeckbot.providers.ytdlp_updater import YtDlpUpdater
 from szeckbot.quiz import QuizManager
 from szeckbot.security import UserCooldownLimiter, redact_secrets
 from szeckbot.security.pending_links import PendingLinkStore
-from szeckbot.security.ssrf import validate_http_url_async
+from szeckbot.security.ssrf import make_safe_http_session, validate_http_url_async
 from szeckbot.ui.assets import ensure_ui_application_emojis
 from szeckbot.ui.embeds import build_now_playing_embed, error_embed
-from szeckbot.ui.player_card import NowPlayingCardView, supports_components_v2
+from szeckbot.ui.player_card import (
+    NowPlayingCardView,
+    get_cached_accent_color,
+    populate_accent_color,
+    supports_components_v2,
+)
 from szeckbot.ui.views import NowPlayingView
 from szeckbot.web.server import WebServerManager
 
@@ -222,9 +227,18 @@ class Szeckbot(commands.AutoShardedBot):
         self.voice_status = VoiceStatusController()
 
     @property
+    def voice_ducking_active(self) -> bool:
+        if not hasattr(self, "players"):
+            return False
+        players = getattr(self.players, "_players", None)
+        if not isinstance(players, dict):
+            return False
+        return any(bool(getattr(p, "voice_ducking_active", False)) for p in players.values())
+
+    @property
     def http_session(self) -> aiohttp.ClientSession:
         if self._http_session is None or self._http_session.closed:
-            self._http_session = aiohttp.ClientSession(
+            self._http_session = make_safe_http_session(
                 headers={"User-Agent": self.config.user_agent}
             )
         return self._http_session
@@ -1170,6 +1184,28 @@ class Szeckbot(commands.AutoShardedBot):
                     elif vc_settings.voice_channel_status:
                         await self.voice_status.clear(vc_channel)
 
+        # Populate dominant album-art accent color asynchronously when uncached.
+        if hasattr(self, "players") and bot_index == 0:
+            with contextlib.suppress(Exception):
+                art_player = (
+                    self.players.get_existing(guild_id, bot_index=0)
+                    if hasattr(self.players, "get_existing")
+                    else None
+                )
+                art_url = (
+                    art_player.current.metadata.thumbnail_url
+                    if art_player is not None and art_player.current is not None
+                    else None
+                )
+                if (
+                    art_url
+                    and art_url.startswith(("http://", "https://"))
+                    and not art_player.current.metadata.is_live  # type: ignore[union-attr]
+                    and get_cached_accent_color(art_url) == 0x6366F1
+                    and hasattr(self, "_http_session")
+                ):
+                    self._schedule_accent_fetch(guild_id, art_url)
+
         # Only the primary bot instance owns the guild's single pinned Now-Playing embed.
         if bot_index != 0:
             return
@@ -1191,6 +1227,19 @@ class Szeckbot(commands.AutoShardedBot):
                 await self._edit_now_playing_embed_once(guild_id)
                 if guild_id not in edit_dirty:
                     break
+
+    def _schedule_accent_fetch(self, guild_id: int, thumbnail_url: str) -> None:
+        async def _run() -> None:
+            color = await populate_accent_color(self.http_session, thumbnail_url)
+            if color is not None:
+                await self._edit_now_playing_embed_once(guild_id)
+
+        try:
+            task = asyncio.create_task(_run())
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+        except RuntimeError:
+            pass
 
     async def _edit_now_playing_embed_once(self, guild_id: int) -> None:
         settings = await self.settings_repo.get_settings(guild_id)

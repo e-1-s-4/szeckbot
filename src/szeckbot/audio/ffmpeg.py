@@ -688,6 +688,16 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
                 with contextlib.suppress(RuntimeError):
                     reader.join(timeout=0.3)
 
+    def _close_process_pipes(self) -> None:
+        proc: Any = getattr(self, "_process", None)
+        if proc is None:
+            return
+        for attr in ("stdout", "stderr", "stdin"):
+            stream = getattr(proc, attr, None)
+            if stream is not None and not getattr(stream, "closed", True):
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
+
     def terminate_process(self) -> None:
         try:
             self._stop_pcm_signal()
@@ -707,6 +717,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
             self._join_reader_threads()
             self.cleanup()
         finally:
+            self._close_process_pipes()
             if getattr(self, "_slot_held", False):
                 self._slot_held = False
                 _release_ffmpeg_slot()
@@ -717,6 +728,7 @@ class ManagedFFmpegAudio(discord.FFmpegPCMAudio):
             super().cleanup()
             self._join_reader_threads()
         finally:
+            self._close_process_pipes()
             if getattr(self, "_slot_held", False):
                 self._slot_held = False
                 _release_ffmpeg_slot()

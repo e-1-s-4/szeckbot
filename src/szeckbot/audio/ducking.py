@@ -20,11 +20,26 @@ class VoiceDuckingState:
     _release_start_multiplier: float | None = None
 
 
+def supports_dave_voice_receive() -> bool:
+    """Return True only if a DAVE-capable voice receive extension is installed.
+
+    Stock discord.py 2.7.x does not ship DAVE-verified voice receive, so automatic
+    speaker-detection ducking stays dormant until a compatible sink feeds
+    ``GuildPlayer.notify_speakers()``.
+    """
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("discord.ext.voice_recv") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 class VoiceDuckingController:
     """Computes smooth, non-choppy playback gain multipliers during voice activity.
 
-    NOTE: Designed as a clean, testable abstraction decoupled from voice-receive transport so
-    any DAVE-verified receive sink can feed speaker counts via ``update_speakers()``.
+    Wired into ``GuildPlayer`` via ``notify_speakers()`` so any DAVE-verified
+    voice-receive sink can drive real-time volume ducking with hysteresis.
     """
 
     def __init__(

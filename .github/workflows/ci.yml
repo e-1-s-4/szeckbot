@@ -40,8 +40,8 @@ jobs:
           uv pip install --python .venv/bin/python -e ".[dev]"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      - name: Preflight diagnostic check
-        run: szeckbot --check
+      - name: Preflight diagnostic check (offline)
+        run: szeckbot --check --offline
 
       - name: Lint (ruff check)
         run: ruff check .
@@ -66,9 +66,8 @@ jobs:
 
       - name: Dependency vulnerability scan (pip-audit)
         # CVE-2026-137940 affects Pillow's ImageMath DIV_I/MOD_I on mode-I images (no fix published
-        # on PyPI yet; pip-audit sees Pillow 13.0.0 with empty Fix Versions). Szeckbot only uses
-        # Image/ImageDraw/ImageFont to draw local PNGs and never imports ImageMath or calls Image.open.
-        # Remove this ignore once Pillow >=13.1.0 is available on PyPI.
+        # on PyPI yet; pip-audit sees Pillow 13.0.0 with empty Fix Versions). Szeckbot never imports
+        # ImageMath or executes DIV_I/MOD_I. Remove this ignore once Pillow >=13.1.0 is available.
         run: |
           for attempt in 1 2 3; do
             if pip-audit --ignore-vuln CVE-2026-137940; then
@@ -118,6 +117,12 @@ jobs:
 
       - name: Build Szeckbot Docker image
         run: docker build -t szeckbot:ci .
+
+      - name: Smoke-test Docker runtime (offline preflight & embedded web console)
+        run: |
+          docker run --rm szeckbot:ci check-config --offline
+          docker run --rm --entrypoint node szeckbot:ci -v
+          docker run --rm --entrypoint sh szeckbot:ci -c "test -f /opt/szeckbot/web/server.js && HOSTNAME=127.0.0.1 PORT=3000 node /opt/szeckbot/web/server.js >/tmp/web.log 2>&1 & PID=\$!; for i in \$(seq 1 30); do python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/', timeout=2)\" >/dev/null 2>&1 && break; sleep 0.5; done; python -c \"import urllib.request; assert urllib.request.urlopen('http://127.0.0.1:3000/', timeout=3).status == 200; assert urllib.request.urlopen('http://127.0.0.1:3000/activity', timeout=3).status == 200\"; kill \$PID"
 
       - name: Validate Compose configuration (default profile, no Lavalink secrets)
         run: |

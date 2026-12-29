@@ -540,7 +540,118 @@ def check_sqlite_writable(db_path: Path) -> tuple[bool, str]:
         return False, f"SQLite directory not writable ({db_path.parent}): {exc}"
 
 
-def run_preflight(config: BotConfig, *, require_token: bool = True) -> PreflightReport:
+def check_discord_token_online(
+    token: str,
+    *,
+    message_content_intent: bool = False,
+    timeout_seconds: float = 6.0,
+) -> list[DiagnosticCheck]:
+    """Validate DISCORD_TOKEN and optional Message Content intent against Discord's REST API."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    results: list[DiagnosticCheck] = []
+    if not token or not token.strip():
+        return [
+            DiagnosticCheck(
+                name="discord_token",
+                status="fail",
+                detail="DISCORD_TOKEN is missing; set it in environment or .env",
+            )
+        ]
+
+    headers = {
+        "Authorization": f"Bot {token.strip()}",
+        "User-Agent": "Szeckbot-Preflight (https://github.com/e-1-s-4/szeckbot)",
+    }
+    req = urllib.request.Request("https://discord.com/api/v10/users/@me", headers=headers)  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:  # noqa: S310
+            data = json.loads(resp.read().decode("utf-8"))
+            bot_user = data.get("username", "unknown")
+            results.append(
+                DiagnosticCheck(
+                    name="discord_token",
+                    status="ok",
+                    detail=f"DISCORD_TOKEN verified online as @{bot_user}",
+                )
+            )
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403}:
+            return [
+                DiagnosticCheck(
+                    name="discord_token",
+                    status="fail",
+                    detail=f"DISCORD_TOKEN rejected by Discord API (HTTP {exc.code})",
+                    fix="Verify your bot token in the Discord Developer Portal (Bot -> Reset Token).",
+                )
+            ]
+        return [
+            DiagnosticCheck(
+                name="discord_token",
+                status="warn",
+                detail=f"Could not verify DISCORD_TOKEN online (HTTP {exc.code})",
+                required=False,
+            )
+        ]
+    except Exception as exc:
+        return [
+            DiagnosticCheck(
+                name="discord_token",
+                status="warn",
+                detail=f"Online token check skipped ({exc})",
+                required=False,
+            )
+        ]
+
+    app_req = urllib.request.Request(  # noqa: S310
+        "https://discord.com/api/v10/oauth2/applications/@me", headers=headers
+    )
+    try:
+        with urllib.request.urlopen(app_req, timeout=timeout_seconds) as resp:  # noqa: S310
+            app_data = json.loads(resp.read().decode("utf-8"))
+            flags = int(app_data.get("flags") or 0)
+            has_msg_content = bool(flags & ((1 << 18) | (1 << 19)))
+            if message_content_intent and not has_msg_content:
+                results.append(
+                    DiagnosticCheck(
+                        name="discord_intents",
+                        status="fail",
+                        detail=(
+                            "SZECKBOT_MESSAGE_CONTENT_INTENT=true, but Message Content Intent "
+                            "is not enabled on this Discord application."
+                        ),
+                        fix=(
+                            "Enable 'Message Content Intent' in the Developer Portal or set "
+                            "SZECKBOT_MESSAGE_CONTENT_INTENT=false."
+                        ),
+                    )
+                )
+            else:
+                results.append(
+                    DiagnosticCheck(
+                        name="discord_intents",
+                        status="ok",
+                        detail=(
+                            "Message Content Intent enabled"
+                            if has_msg_content
+                            else "Standard intents OK (Message Content Intent not required)"
+                        ),
+                        required=False,
+                    )
+                )
+    except Exception:
+        pass
+    return results
+
+
+def run_preflight(
+    config: BotConfig,
+    *,
+    require_token: bool = True,
+    online: bool = False,
+) -> PreflightReport:
     """Run all startup preflight checks and return a structured report."""
     checks: list[DiagnosticCheck] = []
 
@@ -565,13 +676,20 @@ def run_preflight(config: BotConfig, *, require_token: bool = True) -> Preflight
             )
         )
 
-    if require_token:
+    if online and config.discord_token:
+        checks.extend(
+            check_discord_token_online(
+                config.discord_token,
+                message_content_intent=bool(getattr(config, "message_content_intent", False)),
+            )
+        )
+    elif require_token:
         if config.discord_token:
             checks.append(
                 DiagnosticCheck(
                     name="discord_token",
                     status="ok",
-                    detail="DISCORD_TOKEN configured",
+                    detail="DISCORD_TOKEN configured (use check-config without --offline to verify live)",
                 )
             )
         else:

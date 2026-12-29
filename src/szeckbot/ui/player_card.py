@@ -217,6 +217,48 @@ def get_cached_accent_color(url: str | None, *, is_live: bool = False) -> int:
     return DEFAULT_ACCENT_COLOR
 
 
+_ACCENT_INFLIGHT: set[str] = set()
+
+
+async def populate_accent_color(
+    session: Any,
+    url: str | None,
+    *,
+    max_bytes: int = 1_500_000,
+    timeout_seconds: float = 4.0,
+) -> int | None:
+    """Fetch album art via SSRF-safe HTTP, extract dominant accent RGB, and cache it."""
+    if not url or not url.startswith(("http://", "https://")):
+        return None
+    if url in _ACCENT_CACHE or url in _ACCENT_INFLIGHT or session is None:
+        return _ACCENT_CACHE.get(url)
+    _ACCENT_INFLIGHT.add(url)
+    try:
+        from szeckbot.security.ssrf import safe_fetch_bytes
+
+        status, headers, body = await safe_fetch_bytes(
+            session,
+            url,
+            timeout_seconds=timeout_seconds,
+            max_bytes=max_bytes,
+        )
+        if status != 200 or not body:
+            return None
+        ct = str(headers.get("Content-Type") or "").lower()
+        if ct and not ct.startswith("image/"):
+            return None
+        import asyncio
+
+        color = await asyncio.to_thread(dominant_accent_from_image_bytes, body)
+        if color is not None:
+            cache_accent_color(url, color)
+        return color
+    except Exception:
+        return None
+    finally:
+        _ACCENT_INFLIGHT.discard(url)
+
+
 def format_inline_lyrics_snippet(
     result: LyricsResult | None,
     position_seconds: float,
@@ -1461,12 +1503,18 @@ if supports_components_v2():
             public_url = str(
                 getattr(getattr(self.bot, "config", None), "public_url", "") or ""
             ).rstrip("/")
-            target = f"{public_url}/activity" if public_url else "/activity"
+            if public_url.startswith(("http://", "https://")):
+                desc = (
+                    "Launch the **Szeckbot Activity** inside your voice channel, "
+                    f"or open [the companion]({public_url}/activity)."
+                )
+            else:
+                desc = (
+                    "Launch the **Szeckbot Activity** directly inside your Discord voice channel. "
+                    "Set `SZECKBOT_PUBLIC_URL` to enable an external companion link."
+                )
             await interaction.response.send_message(
-                embed=info_embed(
-                    "Open in Discord",
-                    f"Launch the **Szeckbot Activity** inside your voice channel, or open [the companion]({target}).",
-                ),
+                embed=info_embed("Open in Discord", desc),
                 ephemeral=True,
             )
 

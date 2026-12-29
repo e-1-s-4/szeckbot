@@ -59,6 +59,7 @@ class DiskAudioCache:
         self._ttl_seconds = float(ttl_seconds)
         self._lock = threading.Lock()
         self._play_counts: dict[str, int] = {}
+        self._checksums: dict[str, str] = {}
         self._pinned_names: set[str] = set()
         self._meta_loaded = False
 
@@ -82,6 +83,13 @@ class DiskAudioCache:
                     self._play_counts = {
                         str(k): max(0, int(v)) for k, v in counts.items() if isinstance(v, int)
                     }
+                checksums = data.get("checksums", {})
+                if isinstance(checksums, dict):
+                    self._checksums = {
+                        str(k): str(v)
+                        for k, v in checksums.items()
+                        if isinstance(v, str) and len(v) == 64
+                    }
 
     def _save_meta_unlocked(self) -> None:
         import json
@@ -89,10 +97,21 @@ class DiskAudioCache:
         try:
             self._root.mkdir(parents=True, exist_ok=True)
             tmp = self._root / ".cache_meta.json.tmp"
-            tmp.write_text(json.dumps({"counts": self._play_counts}), encoding="utf-8")
+            tmp.write_text(
+                json.dumps({"counts": self._play_counts, "checksums": self._checksums}),
+                encoding="utf-8",
+            )
             os.replace(tmp, self._meta_path())
         except OSError:
             pass
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def pin(self, key: str, *, suffix: str = ".audio") -> None:
         """Protect an active or queued track from eviction until unpinned."""
@@ -210,8 +229,21 @@ class DiskAudioCache:
             if path.name not in self._pinned_names and (now - st.st_mtime) > self._ttl_seconds:
                 path.unlink(missing_ok=True)
                 self._play_counts.pop(path.name, None)
+                self._checksums.pop(path.name, None)
                 self._save_meta_unlocked()
                 return None
+            expected_sha = self._checksums.get(path.name)
+            if expected_sha:
+                try:
+                    actual_sha = self._sha256_file(path)
+                except OSError:
+                    return None
+                if actual_sha != expected_sha:
+                    path.unlink(missing_ok=True)
+                    self._play_counts.pop(path.name, None)
+                    self._checksums.pop(path.name, None)
+                    self._save_meta_unlocked()
+                    return None
             with contextlib.suppress(OSError):
                 os.utime(path, (now, now))
             self._play_counts[path.name] = self._play_counts.get(path.name, 0) + 1
@@ -224,7 +256,9 @@ class DiskAudioCache:
         if len(payload) > self._max_bytes:
             return None
         dest = self._entry_path(key, suffix)
+        payload_sha = hashlib.sha256(payload).hexdigest()
         with self._lock:
+            self._load_meta_unlocked()
             self._root.mkdir(parents=True, exist_ok=True)
             self._prune_unlocked(reserve_bytes=len(payload))
             fd, tmp_name = tempfile.mkstemp(prefix=".szeck_", suffix=".part", dir=self._root)
@@ -235,6 +269,8 @@ class DiskAudioCache:
                     handle.flush()
                     os.fsync(handle.fileno())
                 os.replace(tmp_path, dest)
+                self._checksums[dest.name] = payload_sha
+                self._save_meta_unlocked()
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise
@@ -248,6 +284,7 @@ class DiskAudioCache:
             return None
         dest = self._entry_path(key, suffix)
         with self._lock:
+            self._load_meta_unlocked()
             self._root.mkdir(parents=True, exist_ok=True)
             self._prune_unlocked(reserve_bytes=size)
             fd, tmp_name = tempfile.mkstemp(prefix=".szeck_", suffix=".part", dir=self._root)
@@ -255,7 +292,10 @@ class DiskAudioCache:
             tmp_path = Path(tmp_name)
             try:
                 shutil.copyfile(source_path, tmp_path)
+                file_sha = self._sha256_file(tmp_path)
                 os.replace(tmp_path, dest)
+                self._checksums[dest.name] = file_sha
+                self._save_meta_unlocked()
             except Exception:
                 tmp_path.unlink(missing_ok=True)
                 raise

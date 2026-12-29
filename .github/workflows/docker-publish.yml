@@ -16,7 +16,44 @@ env:
   IMAGE_NAME: e-1-s-4/szeckbot
 
 jobs:
+  verify-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system dependencies (FFmpeg & libopus)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg libopus0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Install & verify Python suite
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          .venv/bin/szeckbot --check --offline
+          .venv/bin/ruff check .
+          .venv/bin/mypy src/szeckbot
+          .venv/bin/python scripts/check_sync.py
+          .venv/bin/python scripts/validate_i18n.py
+          .venv/bin/pytest -q
+
+  verify-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install & verify Next.js suite
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run lint
+          npm test
+          NODE_ENV=production npm run build
+
   build-and-push:
+    needs: [verify-python, verify-web]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

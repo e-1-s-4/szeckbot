@@ -2,21 +2,36 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { handleMockBotRequest, isMockModeEnabled } from "./mock-bot-api.ts";
 
-test("isMockModeEnabled defaults to false and respects MOCK_MODE=true", () => {
+test("isMockModeEnabled defaults to false, respects MOCK_MODE=true, and blocks production", () => {
   const prev = process.env.MOCK_MODE;
   const prevSzeck = process.env.SZECKBOT_MOCK_MODE;
+  const prevEnv = process.env.NODE_ENV;
+  const prevAllow = process.env.SZECKBOT_ALLOW_MOCK_IN_PROD;
+  const envRecord = process.env as Record<string, string | undefined>;
   try {
     delete process.env.MOCK_MODE;
     delete process.env.SZECKBOT_MOCK_MODE;
+    delete process.env.SZECKBOT_ALLOW_MOCK_IN_PROD;
+    envRecord.NODE_ENV = "test";
     assert.equal(isMockModeEnabled(), false);
 
     process.env.MOCK_MODE = "true";
+    assert.equal(isMockModeEnabled(), true);
+
+    envRecord.NODE_ENV = "production";
+    assert.equal(isMockModeEnabled(), false);
+
+    process.env.SZECKBOT_ALLOW_MOCK_IN_PROD = "true";
     assert.equal(isMockModeEnabled(), true);
   } finally {
     if (prev === undefined) delete process.env.MOCK_MODE;
     else process.env.MOCK_MODE = prev;
     if (prevSzeck === undefined) delete process.env.SZECKBOT_MOCK_MODE;
     else process.env.SZECKBOT_MOCK_MODE = prevSzeck;
+    if (prevEnv === undefined) delete envRecord.NODE_ENV;
+    else envRecord.NODE_ENV = prevEnv;
+    if (prevAllow === undefined) delete process.env.SZECKBOT_ALLOW_MOCK_IN_PROD;
+    else process.env.SZECKBOT_ALLOW_MOCK_IN_PROD = prevAllow;
   }
 });
 

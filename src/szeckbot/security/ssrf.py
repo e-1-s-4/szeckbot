@@ -277,6 +277,24 @@ class SafeIPResolver(aiohttp.abc.AbstractResolver):
         return None
 
 
+def make_safe_http_session(
+    *,
+    headers: dict[str, str] | None = None,
+    allowed_hosts: set[str] | None = None,
+    timeout_seconds: float = 20.0,
+) -> aiohttp.ClientSession:
+    """Create an aiohttp.ClientSession whose DNS resolver rejects private/reserved IPs pre-connect."""
+    connector = aiohttp.TCPConnector(
+        resolver=SafeIPResolver(allowed_hosts=allowed_hosts),
+        ttl_dns_cache=60,
+    )
+    return aiohttp.ClientSession(
+        connector=connector,
+        headers=headers,
+        timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+    )
+
+
 async def safe_fetch_bytes(
     session: aiohttp.ClientSession,
     url: str,

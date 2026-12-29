@@ -30,13 +30,18 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SZECKBOT_LOG_DIR=/data/logs \
     SZECKBOT_HEALTH_FILE=/tmp/szeckbot.health \
     SZECKBOT_YTDLP_SEED_BIN=/opt/szeckbot/yt-dlp \
-    SZECKBOT_WEB_DIST=/opt/szeckbot/web
+    SZECKBOT_WEB_DIST=/opt/szeckbot/web \
+    SZECKBOT_WEB_HOST=0.0.0.0 \
+    SZECKBOT_WEB_PORT=3000 \
+    SZECKBOT_API_HOST=0.0.0.0 \
+    SZECKBOT_API_PORT=8765
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libopus0 ca-certificates \
+    && apt-get install -y --no-install-recommends ffmpeg libopus0 libstdc++6 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=deno_bin /deno /usr/local/bin/deno
+COPY --from=web_builder /usr/local/bin/node /usr/local/bin/node
 
 RUN groupadd --gid 10001 szeckbot \
     && useradd --uid 10001 --gid szeckbot --create-home --shell /usr/sbin/nologin szeckbot \
@@ -61,7 +66,7 @@ USER szeckbot
 
 VOLUME ["/data"]
 
-EXPOSE 8765
+EXPOSE 3000 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
     CMD python -c "import os, sys, time, urllib.request; port = os.getenv('SZECKBOT_API_PORT', '8765'); api_on = os.getenv('SZECKBOT_API_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on'); p = os.getenv('SZECKBOT_HEALTH_FILE', '/tmp/szeckbot.health'); file_ok = os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60; ok = file_ok or (api_on and urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=3).status == 200); sys.exit(0 if ok else 1)"

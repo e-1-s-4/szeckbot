@@ -117,7 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Run startup preflight diagnostics (FFmpeg, libopus, davey, Deno, SQLite) and exit.",
+        help="Run startup preflight diagnostics (FFmpeg, libopus, davey, Deno, SQLite, Discord token) and exit.",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Skip online Discord API token and privileged-intents verification during --check / check-config.",
     )
     parser.add_argument(
         "--backup",
@@ -169,7 +174,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[FAIL] Database restore failed: {exc}", file=sys.stderr)
             return 1
 
-    report = run_preflight(config, require_token=not check_only)
+    report = run_preflight(
+        config,
+        require_token=not check_only,
+        online=check_only and not args.offline,
+    )
     print(report.format_summary())
 
     if check_only:

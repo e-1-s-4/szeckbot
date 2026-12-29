@@ -9,12 +9,15 @@
   <Project>https://github.com/e-1-s-4/szeckbot</Project>
   <Overview>Self-hosted Discord music bot with DAVE E2EE voice, 27 DSP presets, 10-band EQ, synced lyrics, persistent queues, Multi-Bot Orchestra, Web Console, and Discord Activity. MIT licensed with zero paywalls.</Overview>
   <Category>MediaApp:Music Tools:</Category>
-  <WebUI>http://[IP]:[PORT:8765]/api/health</WebUI>
+  <WebUI>http://[IP]:[PORT:3000]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/e-1-s-4/szeckbot/main/deploy/unraid-template.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/e-1-s-4/szeckbot/main/docs/assets/szeckbot-vinyl-emblem.jpg</Icon>
   <ExtraParams>--init --security-opt no-new-privileges:true</ExtraParams>
   <Config Name="Data Path" Target="/data" Default="/mnt/user/appdata/szeckbot" Mode="rw" Description="Persistent SQLite database, logs, and managed yt-dlp binary" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/szeckbot</Config>
+  <Config Name="Web Console Port" Target="3000" Default="3000" Mode="tcp" Description="Companion Web Console and Discord Activity port" Type="Port" Display="always" Required="false" Mask="false">3000</Config>
   <Config Name="API Port" Target="8765" Default="8765" Mode="tcp" Description="Embedded REST/WebSocket API port" Type="Port" Display="always" Required="false" Mask="false">8765</Config>
+  <Config Name="SZECKBOT_API_HOST" Target="SZECKBOT_API_HOST" Default="0.0.0.0" Mode="" Description="Bind address for the embedded API inside the container" Type="Variable" Display="advanced" Required="false" Mask="false">0.0.0.0</Config>
+  <Config Name="SZECKBOT_WEB_HOST" Target="SZECKBOT_WEB_HOST" Default="0.0.0.0" Mode="" Description="Bind address for the embedded Next.js Web Console" Type="Variable" Display="advanced" Required="false" Mask="false">0.0.0.0</Config>
   <Config Name="DISCORD_TOKEN" Target="DISCORD_TOKEN" Default="" Mode="" Description="Discord Bot Token from Developer Portal" Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="SZECKBOT_SESSION_SECRET" Target="SZECKBOT_SESSION_SECRET" Default="" Mode="" Description="Random secret for persistent sessions and encrypted account links" Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="SZECKBOT_AUDIO_BACKEND" Target="SZECKBOT_AUDIO_BACKEND" Default="ffmpeg" Mode="" Description="ffmpeg (default), lavalink, or auto" Type="Variable" Display="advanced" Required="false" Mask="false">ffmpeg</Config>
