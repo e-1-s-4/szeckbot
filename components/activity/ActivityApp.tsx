@@ -54,6 +54,10 @@ import {
   writeStoredLyricOffset,
 } from "@/lib/bot-api";
 import { ActivityBootstrapResult, bootstrapDiscordActivity } from "@/lib/discord-activity";
+import {
+  activityPresenceKey,
+  buildActivityPresencePayload,
+} from "@/lib/discord-activity-presence";
 import { isGlobalShortcutBlocked } from "@/lib/a11y";
 import {
   LOCALE_LABELS,
@@ -128,6 +132,8 @@ export function ActivityApp() {
   const isSeekingRef = useRef(false);
   const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
   const lastNonZeroVolumeRef = useRef(80);
+  const lastPresenceKeyRef = useRef<string>("");
+  const lastPresenceSentAtRef = useRef<number>(0);
 
   // Synced browser <audio> listen-along (ONLY for browserPlayable open tracks)
   const [listenAlongEnabled, setListenAlongEnabled] = useState(false);
@@ -456,6 +462,52 @@ export function ActivityApp() {
     }, 250);
     return () => window.clearInterval(id);
   }, [playbackState, trackDuration]);
+
+  // Sync Discord Embedded Activity Rich Presence (deduplicated & throttled)
+  useEffect(() => {
+    const presence = boot?.presence;
+    if (!presence || boot?.mode !== "discord") {
+      return;
+    }
+    const nowMs = Date.now();
+    const anchor = syncAnchorRef.current;
+    const livePos =
+      playerState?.state === "playing" && anchor.atMs > 0
+        ? anchor.pos + ((nowMs - anchor.atMs) / 1000) * anchor.speed
+        : undefined;
+    const payload = buildActivityPresencePayload(playerState, {
+      guildId: selectedGuildId,
+      nowMs,
+      positionOverrideSeconds: livePos,
+    });
+    const key = activityPresenceKey(payload);
+    if (key === lastPresenceKeyRef.current) {
+      return;
+    }
+    const elapsed = Date.now() - lastPresenceSentAtRef.current;
+    const delayMs = lastPresenceSentAtRef.current === 0 || elapsed >= 3000 ? 0 : 3000 - elapsed;
+    const timer = window.setTimeout(() => {
+      lastPresenceKeyRef.current = key;
+      lastPresenceSentAtRef.current = Date.now();
+      presence.setPresence(payload).catch(() => {
+        // Ignore RPC errors when client restricts or skips Rich Presence
+      });
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [boot, playerState, selectedGuildId]);
+
+  // Clear Embedded Activity Rich Presence on unmount
+  useEffect(() => {
+    const presence = boot?.presence;
+    if (!presence || boot?.mode !== "discord") {
+      return;
+    }
+    return () => {
+      presence.clearPresence().catch(() => {
+        // ignore teardown RPC errors
+      });
+    };
+  }, [boot]);
 
   // Quiz countdown ticker when Trivia tab is open and round is active
   useEffect(() => {

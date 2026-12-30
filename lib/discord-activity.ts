@@ -1,4 +1,10 @@
 import { AuthMePayload, apiRequest } from "@/lib/bot-api";
+import type { ActivityPresencePayload } from "@/lib/discord-activity-presence";
+
+export interface ActivityPresenceController {
+  setPresence: (payload: ActivityPresencePayload) => Promise<void>;
+  clearPresence: () => Promise<void>;
+}
 
 export interface ActivityBootstrapResult {
   mode: "discord" | "web" | "unconfigured";
@@ -11,6 +17,7 @@ export interface ActivityBootstrapResult {
   userId: string | null;
   username: string | null;
   avatarUrl: string | null;
+  presence?: ActivityPresenceController;
   error?: string;
 }
 
@@ -61,12 +68,26 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
       const discordSdk = new DiscordSDK(clientId);
       await discordSdk.ready();
 
-      const { code } = await discordSdk.commands.authorize({
-        client_id: clientId,
-        response_type: "code",
-        state: "",
-        scope: ["identify", "guilds"],
-      });
+      let rpcPresenceGranted = true;
+      let code: string;
+      try {
+        const authRes = await discordSdk.commands.authorize({
+          client_id: clientId,
+          response_type: "code",
+          state: "",
+          scope: ["identify", "guilds", "rpc.activities.write"],
+        });
+        code = authRes.code;
+      } catch {
+        rpcPresenceGranted = false;
+        const authRes = await discordSdk.commands.authorize({
+          client_id: clientId,
+          response_type: "code",
+          state: "",
+          scope: ["identify", "guilds"],
+        });
+        code = authRes.code;
+      }
 
       const exchanged = await apiRequest<{
         authenticated: boolean;
@@ -85,6 +106,17 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
         { apiBase },
       );
 
+      const presence: ActivityPresenceController | undefined = rpcPresenceGranted
+        ? {
+            setPresence: async (payload: ActivityPresencePayload) => {
+              await discordSdk.commands.setActivity({ activity: payload });
+            },
+            clearPresence: async () => {
+              await discordSdk.commands.setActivity({ activity: null });
+            },
+          }
+        : undefined;
+
       return {
         mode: "discord",
         apiBase,
@@ -96,6 +128,7 @@ export async function bootstrapDiscordActivity(): Promise<ActivityBootstrapResul
         userId: exchanged.user.id ?? null,
         username: exchanged.user.username,
         avatarUrl: exchanged.user.avatarUrl,
+        presence,
       };
     } catch (err) {
       return {

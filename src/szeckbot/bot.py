@@ -50,6 +50,7 @@ from szeckbot.db import (
 from szeckbot.diagnostics import OperationalMetrics, ensure_opus_loaded
 from szeckbot.executors import ExecutorPool
 from szeckbot.orchestra import BotOrchestrator
+from szeckbot.presence import PRESENCE_ROTATION_SECONDS, BotPresenceController
 from szeckbot.providers import (
     DirectStreamProvider,
     LrclibClient,
@@ -238,6 +239,7 @@ class Szeckbot(commands.AutoShardedBot):
         self._panel_edit_dirty: set[int] = set()
         self._panel_is_cv2: dict[int, bool] = {}
         self.voice_status = VoiceStatusController()
+        self.presence = BotPresenceController()
 
     @property
     def voice_ducking_active(self) -> bool:
@@ -612,6 +614,7 @@ class Szeckbot(commands.AutoShardedBot):
         with contextlib.suppress(Exception):
             self.ytdlp_updater.ensure_seeded()
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
+        self.track_task(self._presence_loop(), name="szeckbot:presence")
         self.track_task(self._weekly_recap_loop(), name="szeckbot:weekly_recap")
         if self.config.ytdlp_autoupdate:
             self.track_task(self._ytdlp_autoupdate_loop(), name="szeckbot:ytdlp_autoupdate")
@@ -730,12 +733,7 @@ class Szeckbot(commands.AutoShardedBot):
         ):
             self._lavalink_started = True
             self.track_task(self.lavalink.start(self.user.id), name="szeckbot:lavalink_start")
-        await self.change_presence(
-            activity=discord.Activity(
-                type=discord.ActivityType.listening,
-                name="Szeckbot | /play",
-            )
-        )
+        await self.presence.update(self, force=True)
         if not self._emojis_bootstrapped and getattr(self.config, "auto_sync_emojis", True):
             self._emojis_bootstrapped = True
             self.track_task(
@@ -1273,6 +1271,10 @@ class Szeckbot(commands.AutoShardedBot):
                     elif vc_settings.voice_channel_status:
                         await self.voice_status.clear(vc_channel)
 
+        if hasattr(self, "presence"):
+            with contextlib.suppress(Exception):
+                await self.presence.update(self)
+
         # Populate dominant album-art accent color asynchronously when uncached.
         if hasattr(self, "players") and bot_index == 0:
             with contextlib.suppress(Exception):
@@ -1384,6 +1386,16 @@ class Szeckbot(commands.AutoShardedBot):
                     with contextlib.suppress(Exception):
                         self.players.prune_idle(max_idle_seconds=3600.0)
                 await asyncio.sleep(15.0)
+        except asyncio.CancelledError:
+            return
+
+    async def _presence_loop(self) -> None:
+        try:
+            await asyncio.sleep(PRESENCE_ROTATION_SECONDS)
+            while not self.is_closed():
+                with contextlib.suppress(Exception):
+                    await self.presence.update(self, advance=True)
+                await asyncio.sleep(PRESENCE_ROTATION_SECONDS)
         except asyncio.CancelledError:
             return
 
