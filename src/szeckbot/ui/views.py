@@ -1725,7 +1725,7 @@ class HelpView(discord.ui.View):
             "`/language` — Switch server default or personal language (8 locales)\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
-            "`/setup idlefallback|controls|tts|botprofile` — Idle fallback, custom Now-Playing buttons, optional TTS & per-server bot profile\n"
+            "`/setup idlefallback|controls|tts|botprofile|weeklyrecap` — Idle fallback, custom Now-Playing buttons, optional TTS, per-server bot profile & weekly recap\n"
             "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy optout|export|delete` / `/stats bot|server|me` — Privacy controls, playtime & server stats\n"

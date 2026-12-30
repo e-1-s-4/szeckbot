@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "ListenBrainz Now Playing and listens are **paused** for your account. Your link remains saved.",
     "listenbrainz_unlinked_title": "ListenBrainz Unlinked",
     "listenbrainz_unlinked_body": "Your ListenBrainz account was unlinked and its stored token was deleted.",
-    "listenbrainz_not_linked_body": "No ListenBrainz account is linked."
+    "listenbrainz_not_linked_body": "No ListenBrainz account is linked.",
+    "weekly_recap_title": "Weekly Server Recap — {guild}",
+    "weekly_recap_description": "Here is what played on this server last week ({start} – {end} UTC).",
+    "weekly_recap_stats_title": "Week at a Glance",
+    "weekly_recap_stats": "**Plays:** {plays}\n**Listen Time:** {duration}\n**Top Source:** `{provider}`",
+    "weekly_recap_top_tracks": "Top Tracks",
+    "weekly_recap_top_artists": "Top Artists",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "No track data recorded.",
+    "weekly_recap_footer": "Based on server play history (UTC) · Manage with `/setup weeklyrecap`",
+    "setup_weekly_recap_updated_title": "Weekly Recap Updated",
+    "setup_weekly_recap_enabled_body": "Weekly server recaps will post in {channel} around Mondays 09:00 UTC. Quiet weeks are skipped; manage with `/setup weeklyrecap`.",
+    "setup_weekly_recap_disabled_body": "Weekly server recaps are **disabled** for this server.",
+    "setup_weekly_recap_channel_missing_title": "Invalid Recap Channel",
+    "setup_weekly_recap_channel_missing_body": "I need **Send Messages** and **Embed Links** permissions in {channel} to post weekly recaps."
   }
 }

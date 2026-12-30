@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     idle_fallback_value TEXT NOT NULL DEFAULT '',
     np_controls TEXT NOT NULL DEFAULT '',
     tts_enabled INTEGER NOT NULL DEFAULT 0 CHECK (tts_enabled IN (0, 1)),
+    weekly_recap_channel_id INTEGER,
+    weekly_recap_last_week TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 

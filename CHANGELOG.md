@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+- **Podcast RSS/Atom playback (`docs/podcasts.md`):** `/podcast episodes|play|latest|progress|reset` with SSRF-safe RSS 2.0/RSS 1.0/Atom parsing, per-user SQLite resume positions (`podcast_progress`), privacy export/delete integration, source/moderation/queue/DJ enforcement, and browser listen-along eligibility.
+- **ListenBrainz scrobbling (`docs/listenbrainz.md`):** `/listenbrainz link|unlink|status|scrobbling` with private-modal user token linking, encrypted SecretBox storage and relink detection, listener-aware Now Playing/listens reusing scrobble eligibility, privacy export/delete support, and strict `api.listenbrainz.org` SSRF checks.
+- **Opt-in weekly server recaps (`docs/weekly-recap.md`):** `/setup weeklyrecap` and dashboard **Weekly Recap Channel ID** setting, Monday 09:00 UTC delivery with a 48-hour catch-up window, idempotent per-guild/week tracking, quiet-week skipping, localized embeds, and audit logging.
+
+### Fixed
+- Fixed the five reproduced mission bugs (sleep-timer self-cancel, queue undo corrupting later modifications, vote precedence/fair-queue reordering, blank/insecure `/api/now-playing`, and loopback auth bypass) and hardened lockdown parity, view follow-ups/permissions, yt-dlp error classification, locale CHECK migrations, corrupt snapshot/settings recovery, privacy playlist/session deletion, playlist SSRF validation, and proxy client-IP token forwarding.
+
 ## [2.7.0] - 2026-12-29 (PRE-RELEASE)
 
 ### Added

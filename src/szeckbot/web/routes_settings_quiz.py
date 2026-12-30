@@ -177,6 +177,11 @@ class SettingsQuizRoutesMixin:
                     "idleFallbackValue": getattr(settings, "idle_fallback_value", ""),
                     "npControls": getattr(settings, "np_controls", ""),
                     "ttsEnabled": bool(getattr(settings, "tts_enabled", False)),
+                    "weeklyRecapChannelId": (
+                        str(settings.weekly_recap_channel_id)
+                        if settings.weekly_recap_channel_id
+                        else None
+                    ),
                 },
             }
         )
@@ -283,6 +288,24 @@ class SettingsQuizRoutesMixin:
                         {"error": "Audit channel does not exist in this server."}, status=400
                     )
                 updates["audit_channel_id"] = audit_cid
+        if "weeklyRecapChannelId" in body:
+            raw_recap = str(body["weeklyRecapChannelId"] or "").strip()
+            if not raw_recap:
+                updates["weekly_recap_channel_id"] = None
+            elif not raw_recap.isdigit():
+                return web.json_response(
+                    {"error": "weeklyRecapChannelId must be a valid numeric channel ID."},
+                    status=400,
+                )
+            else:
+                recap_cid = int(raw_recap)
+                recap_channel = guild.get_channel(recap_cid)
+                if recap_channel is None or not hasattr(recap_channel, "send"):
+                    return web.json_response(
+                        {"error": "Weekly recap channel does not exist in this server."},
+                        status=400,
+                    )
+                updates["weekly_recap_channel_id"] = recap_cid
         if "soundboardEnabled" in body:
             updates["soundboard_enabled"] = bool(body["soundboardEnabled"])
         if "locale" in body:

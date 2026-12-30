@@ -32,6 +32,16 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "INTEGER NOT NULL DEFAULT 0 CHECK (tts_enabled IN (0, 1))",
     ),
     (
+        "guild_settings",
+        "weekly_recap_channel_id",
+        "INTEGER",
+    ),
+    (
+        "guild_settings",
+        "weekly_recap_last_week",
+        "TEXT NOT NULL DEFAULT ''",
+    ),
+    (
         "skip_signals",
         "signal_type",
         "TEXT NOT NULL DEFAULT 'skip' CHECK (signal_type IN ('skip', 'dislike'))",

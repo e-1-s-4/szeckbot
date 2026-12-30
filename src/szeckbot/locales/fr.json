@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "Now Playing et écoutes ListenBrainz sont **en pause** pour ton compte. Ta liaison reste enregistrée.",
     "listenbrainz_unlinked_title": "ListenBrainz délié",
     "listenbrainz_unlinked_body": "Ton compte ListenBrainz a été délié et son jeton stocké a été supprimé.",
-    "listenbrainz_not_linked_body": "Aucun compte ListenBrainz n’est lié."
+    "listenbrainz_not_linked_body": "Aucun compte ListenBrainz n’est lié.",
+    "weekly_recap_title": "Récapitulatif hebdomadaire du serveur — {guild}",
+    "weekly_recap_description": "Voici ce qui a été joué sur ce serveur la semaine dernière ({start} – {end} UTC).",
+    "weekly_recap_stats_title": "La semaine en un coup d’œil",
+    "weekly_recap_stats": "**Lectures :** {plays}\n**Temps d’écoute :** {duration}\n**Source principale :** `{provider}`",
+    "weekly_recap_top_tracks": "Titres phares",
+    "weekly_recap_top_artists": "Artistes phares",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "Aucune donnée de titre enregistrée.",
+    "weekly_recap_footer": "Basé sur l’historique du serveur (UTC) · Gérer avec `/setup weeklyrecap`",
+    "setup_weekly_recap_updated_title": "Récapitulatif hebdomadaire mis à jour",
+    "setup_weekly_recap_enabled_body": "Les récapitulatifs hebdomadaires du serveur seront publiés dans {channel} le lundi vers 09:00 UTC. Les semaines sans activité sont ignorées ; gérer avec `/setup weeklyrecap`.",
+    "setup_weekly_recap_disabled_body": "Les récapitulatifs hebdomadaires du serveur sont **désactivés** pour ce serveur.",
+    "setup_weekly_recap_channel_missing_title": "Canal de récapitulatif invalide",
+    "setup_weekly_recap_channel_missing_body": "J’ai besoin des permissions **Envoyer des messages** et **Intégrer des liens** dans {channel} pour publier les récapitulatifs hebdomadaires."
   }
 }

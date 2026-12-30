@@ -321,10 +321,10 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
     ),
     CommandRegistryEntry(
-        command="/setup idlefallback / controls / tts / botprofile",
+        command="/setup idlefallback / controls / tts / botprofile / weeklyrecap",
         category="Settings & Diagnostics",
         permission="Manage Server",
-        description="Configure idle fallback, custom Now-Playing buttons, optional TTS, and per-server bot nickname/avatar/banner/bio.",
+        description="Configure idle fallback, custom Now-Playing buttons, optional TTS, per-server bot nickname/avatar/banner/bio, and opt-in weekly server recaps.",
     ),
     CommandRegistryEntry(
         command="/notforme [skip] [undo]",

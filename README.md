@@ -271,7 +271,7 @@ Run `/help` inside Discord for the interactive catalog.
 <details>
 <summary><b>⚙️ Administration & Diagnostics</b></summary>
 
-- `/language` · `/settings` · `/setup` (`idlefallback` `controls` `tts` `botprofile`)
+- `/language` · `/settings` · `/setup` (`idlefallback` `controls` `tts` `botprofile` `weeklyrecap`) — `weeklyrecap` opts a server into Monday 09:00 UTC recaps in a chosen channel
 - `/instances` · `/lavalink` (`status` `nodes` `drain` `migrate` `reconnect` `clearcooldown`)
 - `/stats` (`bot` `server` `me`) · `/about` · `/ping` · `/diagnostics`
 
@@ -364,6 +364,7 @@ Ready-to-import deployment assets live under [`deploy/`](deploy/):
 | [`docs/FILTER_MATRIX.md`](docs/FILTER_MATRIX.md) | 27 DSP presets & Lavalink mappings |
 | [`docs/podcasts.md`](docs/podcasts.md) | Podcast RSS/Atom feeds, resume positions, limits |
 | [`docs/listenbrainz.md`](docs/listenbrainz.md) | ListenBrainz token linking, listener-aware scrobbling |
+| [`docs/weekly-recap.md`](docs/weekly-recap.md) | Opt-in weekly server recap schedule & privacy |
 | [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) | Full parity & verification matrix |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
 

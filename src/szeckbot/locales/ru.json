@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "Now Playing и записи ListenBrainz **приостановлены** для вашего аккаунта. Привязка сохранена.",
     "listenbrainz_unlinked_title": "ListenBrainz отвязан",
     "listenbrainz_unlinked_body": "Аккаунт ListenBrainz отвязан, сохранённый токен удалён.",
-    "listenbrainz_not_linked_body": "Аккаунт ListenBrainz не привязан."
+    "listenbrainz_not_linked_body": "Аккаунт ListenBrainz не привязан.",
+    "weekly_recap_title": "Еженедельный обзор сервера — {guild}",
+    "weekly_recap_description": "Что играло на этом сервере на прошлой неделе ({start} – {end} UTC).",
+    "weekly_recap_stats_title": "Неделя кратко",
+    "weekly_recap_stats": "**Прослушиваний:** {plays}\n**Время прослушивания:** {duration}\n**Основной источник:** `{provider}`",
+    "weekly_recap_top_tracks": "Топ треков",
+    "weekly_recap_top_artists": "Топ исполнителей",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "Данных о треках не записано.",
+    "weekly_recap_footer": "На основе истории сервера (UTC) · Управляйте через `/setup weeklyrecap`",
+    "setup_weekly_recap_updated_title": "Еженедельный обзор обновлён",
+    "setup_weekly_recap_enabled_body": "Еженедельные обзоры сервера будут публиковаться в {channel} по понедельникам около 09:00 UTC. Тихие недели пропускаются; управляйте через `/setup weeklyrecap`.",
+    "setup_weekly_recap_disabled_body": "Еженедельные обзоры сервера **отключены** для этого сервера.",
+    "setup_weekly_recap_channel_missing_title": "Недопустимый канал обзора",
+    "setup_weekly_recap_channel_missing_body": "Для публикации еженедельных обзоров мне нужны разрешения **Отправлять сообщения** и **Встраивать ссылки** в {channel}."
   }
 }

@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "ListenBrainz の Now Playing とリスニング記録はアカウントで **一時停止** されました。リンクは保存されています。",
     "listenbrainz_unlinked_title": "ListenBrainz のリンクを解除しました",
     "listenbrainz_unlinked_body": "ListenBrainz アカウントのリンクを解除し、保存されたトークンを削除しました。",
-    "listenbrainz_not_linked_body": "ListenBrainz アカウントはリンクされていません。"
+    "listenbrainz_not_linked_body": "ListenBrainz アカウントはリンクされていません。",
+    "weekly_recap_title": "サーバー週間まとめ — {guild}",
+    "weekly_recap_description": "先週このサーバーで再生された内容です（{start} – {end} UTC）。",
+    "weekly_recap_stats_title": "週間ハイライト",
+    "weekly_recap_stats": "**再生回数:** {plays}\n**再生時間:** {duration}\n**トップソース:** `{provider}`",
+    "weekly_recap_top_tracks": "トップ曲",
+    "weekly_recap_top_artists": "トップアーティスト",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "記録された曲データはありません。",
+    "weekly_recap_footer": "サーバーの再生履歴（UTC）に基づく · `/setup weeklyrecap` で管理",
+    "setup_weekly_recap_updated_title": "週間まとめを更新しました",
+    "setup_weekly_recap_enabled_body": "サーバーの週間まとめは毎週月曜 09:00 UTC 頃に {channel} へ投稿されます。再生のない週はスキップされます。`/setup weeklyrecap` で管理できます。",
+    "setup_weekly_recap_disabled_body": "このサーバーの週間まとめは **無効** です。",
+    "setup_weekly_recap_channel_missing_title": "無効なまとめチャンネル",
+    "setup_weekly_recap_channel_missing_body": "週間まとめを投稿するには {channel} で **メッセージ送信** と **埋め込みリンク** の権限が必要です。"
   }
 }

@@ -173,6 +173,22 @@ export function GuildSettingsPanel({
                   className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
                 />
               </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">Weekly Recap Channel ID</span>
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  placeholder="Optional channel ID (Mondays 09:00 UTC)"
+                  value={guildSettings.weeklyRecapChannelId ?? ""}
+                  onChange={(e) =>
+                    setGuildSettings({
+                      ...guildSettings,
+                      weeklyRecapChannelId: e.target.value,
+                    })
+                  }
+                  className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
+                />
+              </label>
               <label className="space-y-1 sm:col-span-2">
                 <span className="text-slate-400">Allowed Text Channel IDs</span>
                 <input

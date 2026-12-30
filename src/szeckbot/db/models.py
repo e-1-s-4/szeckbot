@@ -44,6 +44,7 @@ class GuildSettings:
     idle_fallback_value: str = ""
     np_controls: str = ""
     tts_enabled: bool = False
+    weekly_recap_channel_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

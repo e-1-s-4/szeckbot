@@ -77,6 +77,7 @@ _SETTINGS_COLUMNS = frozenset(
         "idle_fallback_value",
         "np_controls",
         "tts_enabled",
+        "weekly_recap_channel_id",
     }
 )
 
@@ -380,6 +381,7 @@ class SettingsRepository:
                 idle_fallback_value=_as_str("idle_fallback_value", defaults.idle_fallback_value),
                 np_controls=_as_str("np_controls", defaults.np_controls),
                 tts_enabled=_as_bool("tts_enabled", defaults.tts_enabled),
+                weekly_recap_channel_id=_as_optional_int("weekly_recap_channel_id"),
             )
             return self._cache_put(guild_id, settings)
 
@@ -419,6 +421,33 @@ class SettingsRepository:
             now_playing_channel_id=channel_id,
             now_playing_message_id=message_id,
         )
+
+    async def list_weekly_recap_guilds(self) -> list[tuple[int, int, str]]:
+        """Return (guild_id, channel_id, last_sent_week_key) for opted-in weekly recaps."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT guild_id, weekly_recap_channel_id, weekly_recap_last_week "
+                "FROM guild_settings WHERE weekly_recap_channel_id IS NOT NULL"
+            )
+            rows = await cur.fetchall()
+        return [
+            (
+                int(row["guild_id"]),
+                int(row["weekly_recap_channel_id"]),
+                str(row["weekly_recap_last_week"] or ""),
+            )
+            for row in rows
+            if row["weekly_recap_channel_id"] is not None
+        ]
+
+    async def mark_weekly_recap_sent(self, guild_id: int, week_key: str) -> None:
+        """Record the ISO-week start already delivered/skipped for a guild."""
+        async with self._db.lock:
+            await self._db.conn.execute(
+                "UPDATE guild_settings SET weekly_recap_last_week = ? WHERE guild_id = ?",
+                (str(week_key)[:16], int(guild_id)),
+            )
+            await self._db.conn.commit()
 
     async def list_request_channel_guilds(self) -> list[int]:
         """Return guild IDs with a dedicated request channel configured."""
@@ -1415,6 +1444,8 @@ class HistoryRepository:
         guild_id: int | None = None,
         user_id: int | None = None,
         days: int | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
         top_n: int = 5,
     ) -> tuple[AnalyticsSummary, str]:
         """Return Wrapped stats + top provider label filtered optionally by guild, user, and window."""
@@ -1430,6 +1461,14 @@ class HistoryRepository:
             cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
             clauses.append("played_at >= ?")
             params.append(cutoff)
+        if since is not None:
+            since_utc = since.astimezone(UTC) if since.tzinfo else since.replace(tzinfo=UTC)
+            clauses.append("played_at >= ?")
+            params.append(since_utc.strftime("%Y-%m-%d %H:%M:%S"))
+        if until is not None:
+            until_utc = until.astimezone(UTC) if until.tzinfo else until.replace(tzinfo=UTC)
+            clauses.append("played_at < ?")
+            params.append(until_utc.strftime("%Y-%m-%d %H:%M:%S"))
         where = " AND ".join(clauses) if clauses else "1=1"
         summary = await self._get_stats(where, tuple(params), top_n=top_n)
 

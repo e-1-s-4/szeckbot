@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "ListenBrainz Now Playing ve dinlemeler hesabın için **duraklatıldı**. Bağlantın kayıtlı kalır.",
     "listenbrainz_unlinked_title": "ListenBrainz Bağlantısı Kaldırıldı",
     "listenbrainz_unlinked_body": "ListenBrainz hesabının bağlantısı kaldırıldı ve saklanan belirteç silindi.",
-    "listenbrainz_not_linked_body": "Bağlı ListenBrainz hesabı yok."
+    "listenbrainz_not_linked_body": "Bağlı ListenBrainz hesabı yok.",
+    "weekly_recap_title": "Haftalık Sunucu Özeti — {guild}",
+    "weekly_recap_description": "Geçen hafta bu sunucuda çalanlar ({start} – {end} UTC).",
+    "weekly_recap_stats_title": "Haftaya Bakış",
+    "weekly_recap_stats": "**Çalınma:** {plays}\n**Dinleme Süresi:** {duration}\n**Ana Kaynak:** `{provider}`",
+    "weekly_recap_top_tracks": "En Çok Çalan Parçalar",
+    "weekly_recap_top_artists": "En Çok Çalan Sanatçılar",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "Parça verisi kaydedilmedi.",
+    "weekly_recap_footer": "Sunucu çalma geçmişine dayanır (UTC) · `/setup weeklyrecap` ile yönet",
+    "setup_weekly_recap_updated_title": "Haftalık Özet Güncellendi",
+    "setup_weekly_recap_enabled_body": "Haftalık sunucu özetleri pazartesileri 09:00 UTC civarında {channel} kanalına gönderilir. Sessiz haftalar atlanır; `/setup weeklyrecap` ile yönet.",
+    "setup_weekly_recap_disabled_body": "Haftalık sunucu özetleri bu sunucu için **devre dışı**.",
+    "setup_weekly_recap_channel_missing_title": "Geçersiz Özet Kanalı",
+    "setup_weekly_recap_channel_missing_body": "Haftalık özetleri göndermek için {channel} kanalında **Mesaj Gönder** ve **Bağlantı Göm** izinlerine ihtiyacım var."
   }
 }

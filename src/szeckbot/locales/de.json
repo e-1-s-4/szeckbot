@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "ListenBrainz Now Playing und Hörverlauf sind für dein Konto **pausiert**. Deine Verknüpfung bleibt gespeichert.",
     "listenbrainz_unlinked_title": "ListenBrainz entknüpft",
     "listenbrainz_unlinked_body": "Dein ListenBrainz-Konto wurde entknüpft und der gespeicherte Token gelöscht.",
-    "listenbrainz_not_linked_body": "Kein ListenBrainz-Konto ist verknüpft."
+    "listenbrainz_not_linked_body": "Kein ListenBrainz-Konto ist verknüpft.",
+    "weekly_recap_title": "Wöchentliche Server-Zusammenfassung — {guild}",
+    "weekly_recap_description": "Das wurde letzte Woche auf diesem Server gespielt ({start} – {end} UTC).",
+    "weekly_recap_stats_title": "Die Woche im Überblick",
+    "weekly_recap_stats": "**Wiedergaben:** {plays}\n**Hörzeit:** {duration}\n**Top-Quelle:** `{provider}`",
+    "weekly_recap_top_tracks": "Top-Titel",
+    "weekly_recap_top_artists": "Top-Künstler",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "Keine Titeldaten aufgezeichnet.",
+    "weekly_recap_footer": "Basierend auf dem Server-Hörverlauf (UTC) · Verwalten mit `/setup weeklyrecap`",
+    "setup_weekly_recap_updated_title": "Wochenzusammenfassung aktualisiert",
+    "setup_weekly_recap_enabled_body": "Wöchentliche Server-Zusammenfassungen werden in {channel} montags gegen 09:00 UTC gepostet. Ruhige Wochen werden übersprungen; verwalten mit `/setup weeklyrecap`.",
+    "setup_weekly_recap_disabled_body": "Wöchentliche Server-Zusammenfassungen sind für diesen Server **deaktiviert**.",
+    "setup_weekly_recap_channel_missing_title": "Ungültiger Zusammenfassungs-Kanal",
+    "setup_weekly_recap_channel_missing_body": "Ich benötige **Nachrichten senden**- und **Links einbetten**-Berechtigungen in {channel}, um Wochenzusammenfassungen zu posten."
   }
 }

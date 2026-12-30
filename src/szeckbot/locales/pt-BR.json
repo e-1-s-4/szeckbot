@@ -254,6 +254,20 @@
     "listenbrainz_scrobbling_off": "Now Playing e scrobbles do ListenBrainz estão **pausados** para sua conta. Seu vínculo continua salvo.",
     "listenbrainz_unlinked_title": "ListenBrainz desvinculado",
     "listenbrainz_unlinked_body": "Sua conta do ListenBrainz foi desvinculada e o token armazenado foi excluído.",
-    "listenbrainz_not_linked_body": "Nenhuma conta do ListenBrainz está vinculada."
+    "listenbrainz_not_linked_body": "Nenhuma conta do ListenBrainz está vinculada.",
+    "weekly_recap_title": "Resumo semanal do servidor — {guild}",
+    "weekly_recap_description": "Veja o que tocou neste servidor na semana passada ({start} – {end} UTC).",
+    "weekly_recap_stats_title": "A semana em resumo",
+    "weekly_recap_stats": "**Reproduções:** {plays}\n**Tempo ouvido:** {duration}\n**Fonte principal:** `{provider}`",
+    "weekly_recap_top_tracks": "Principais faixas",
+    "weekly_recap_top_artists": "Principais artistas",
+    "weekly_recap_entry": "{rank}. **{label}** — {count}×",
+    "weekly_recap_no_tracks": "Nenhum dado de faixa registrado.",
+    "weekly_recap_footer": "Baseado no histórico do servidor (UTC) · Gerencie com `/setup weeklyrecap`",
+    "setup_weekly_recap_updated_title": "Resumo semanal atualizado",
+    "setup_weekly_recap_enabled_body": "Os resumos semanais do servidor serão postados em {channel} nas segundas-feiras por volta das 09:00 UTC. Semanas sem atividade são ignoradas; gerencie com `/setup weeklyrecap`.",
+    "setup_weekly_recap_disabled_body": "Os resumos semanais do servidor estão **desativados** para este servidor.",
+    "setup_weekly_recap_channel_missing_title": "Canal de resumo inválido",
+    "setup_weekly_recap_channel_missing_body": "Preciso das permissões **Enviar mensagens** e **Inserir links** em {channel} para postar resumos semanais."
   }
 }

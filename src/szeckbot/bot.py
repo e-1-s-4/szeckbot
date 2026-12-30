@@ -612,6 +612,7 @@ class Szeckbot(commands.AutoShardedBot):
         with contextlib.suppress(Exception):
             self.ytdlp_updater.ensure_seeded()
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
+        self.track_task(self._weekly_recap_loop(), name="szeckbot:weekly_recap")
         if self.config.ytdlp_autoupdate:
             self.track_task(self._ytdlp_autoupdate_loop(), name="szeckbot:ytdlp_autoupdate")
 
@@ -1383,6 +1384,18 @@ class Szeckbot(commands.AutoShardedBot):
                     with contextlib.suppress(Exception):
                         self.players.prune_idle(max_idle_seconds=3600.0)
                 await asyncio.sleep(15.0)
+        except asyncio.CancelledError:
+            return
+
+    async def _weekly_recap_loop(self) -> None:
+        from szeckbot.weekly_recap import WEEKLY_RECAP_INTERVAL_SECONDS, send_due_weekly_recaps
+
+        try:
+            await asyncio.sleep(45.0)
+            while not self.is_closed():
+                with contextlib.suppress(Exception):
+                    await send_due_weekly_recaps(self)
+                await asyncio.sleep(WEEKLY_RECAP_INTERVAL_SECONDS)
         except asyncio.CancelledError:
             return
 
