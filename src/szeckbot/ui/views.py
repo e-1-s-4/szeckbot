@@ -432,6 +432,10 @@ class NowPlayingView(discord.ui.View):
             return
         await interaction.response.defer()
         await player.stop(disconnect=False)
+        await interaction.followup.send(
+            embed=info_embed("Stopped", "Playback stopped and the queue was cleared."),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Loop: Off",
@@ -619,7 +623,21 @@ class NowPlayingView(discord.ui.View):
             return
         await interaction.response.defer()
         target = max(0.0, player.playback_position() + delta)
-        await player.seek(target)
+        try:
+            landed = await player.seek(target)
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("Seek Failed", str(exc)),
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            embed=success_embed(
+                "Seeked",
+                f"Jumped to **{format_duration(landed)}**.",
+            ),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Queue",
@@ -1340,6 +1358,17 @@ class SearchSelectView(discord.ui.View):
             )
             self.stop()
             return
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.edit_original_response(
+                embed=error_embed(
+                    "Queue Locked Down",
+                    f"Queueing is temporarily restricted to DJs and managers for {mins} more minute(s).",
+                ),
+                view=None,
+            )
+            self.stop()
+            return
 
         queued: list[QueuedTrack] = []
         skipped_reason: list[str] = []
@@ -1395,6 +1424,7 @@ class SearchSelectView(discord.ui.View):
             return
 
         started_now, positions = await player.enqueue_and_play(queued, vc)
+        await self.bot.refresh_now_playing_panel(self.guild_id, bot_index=player.bot_index)
         titles = "\n".join(f"• **{t.metadata.title}**" for t in queued)
         summary = (
             f"Started **{queued[0].metadata.title}**"

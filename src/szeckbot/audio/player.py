@@ -2837,6 +2837,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             self.vote_skips.clear()
             self.sleep_deadline = None
             self.sleep_after_current = False
+            self._pending_filter_reapply = False
             vc_channel_id = int(getattr(getattr(vc, "channel", None), "id", 0) or 0)
             self.session_started_at = None
             self.session_tracks_played = 0

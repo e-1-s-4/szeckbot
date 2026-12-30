@@ -56,6 +56,7 @@ from szeckbot.web.auth import (
     OAUTH_STATE_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     SessionManager,
+    UserGuildClaim,
     WebSession,
     authorize_guild_member_async,
     build_discord_authorize_url,
@@ -838,6 +839,19 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                     ),
                     content_type="application/json",
                 )
+            if candidate_gid not in oauth_guild_ids:
+                perms = getattr(member, "guild_permissions", None)
+                perms_value = int(getattr(perms, "value", 0) or 0)
+                guilds = [
+                    *guilds,
+                    UserGuildClaim(
+                        guild_id=candidate_gid,
+                        name=str(getattr(g, "name", f"Server {candidate_gid}")),
+                        icon=None,
+                        permissions=perms_value,
+                        owner=(getattr(g, "owner_id", None) == uid),
+                    ),
+                ]
             bound_gid = candidate_gid
 
         sess, signed = self.sessions.create_session(
@@ -1509,11 +1523,21 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             check_blocked_content(query, settings)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-
         try:
             vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            return web.json_response(
+                {
+                    "error": (
+                        "Queueing is temporarily restricted to DJs and managers "
+                        f"for {mins} more minute(s)."
+                    )
+                },
+                status=403,
+            )
 
         try:
             resolved = await self.bot.media_resolver.resolve_query(
@@ -2494,6 +2518,17 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            return web.json_response(
+                {
+                    "error": (
+                        "Queueing is temporarily restricted to DJs and managers "
+                        f"for {mins} more minute(s)."
+                    )
+                },
+                status=403,
+            )
 
         from szeckbot.providers.models import TrackMetadata
 
@@ -2707,7 +2742,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 provider=m.provider,
             )
         else:
-            raw_url = str(body.get("url") or "").strip()
+            raw_url = str(body.get("url") or "").strip()[:500]
             raw_title = str(body.get("title") or "").strip()[:160]
             if not raw_url or not raw_title:
                 return web.json_response({"error": "Both url and title are required."}, status=400)
@@ -2716,11 +2751,15 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             parsed = urlsplit(raw_url)
             if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
                 return web.json_response({"error": "Track URL must be http or https."}, status=400)
+            try:
+                safe_url = await validate_http_url_async(raw_url)
+            except SSRFError as exc:
+                return web.json_response({"error": f"Track URL rejected: {exc}"}, status=400)
             raw_dur = body.get("duration")
             duration_val = _safe_int(raw_dur, "duration") if raw_dur is not None else None
             track_in = TrackInput(
                 title=raw_title,
-                url=raw_url[:500],
+                url=safe_url,
                 artist=str(body.get("artist") or "Unknown").strip()[:120],
                 duration=duration_val if duration_val and duration_val > 0 else None,
                 thumbnail_url=None,
@@ -3098,6 +3137,17 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            return web.json_response(
+                {
+                    "error": (
+                        "Queueing is temporarily restricted to DJs and managers "
+                        f"for {mins} more minute(s)."
+                    )
+                },
+                status=403,
+            )
 
         from szeckbot.providers.models import TrackMetadata
 
@@ -3221,6 +3271,17 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             vc_channel, player = self._select_player_for_vc(guild, member, body, gid, bidx)
         except (ValueError, OrchestraBusyError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            return web.json_response(
+                {
+                    "error": (
+                        "Queueing is temporarily restricted to DJs and managers "
+                        f"for {mins} more minute(s)."
+                    )
+                },
+                status=403,
+            )
 
         plan = await plan_smart_dj(
             prompt,

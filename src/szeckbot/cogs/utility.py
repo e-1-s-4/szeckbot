@@ -90,6 +90,16 @@ class StartOnboardingView(discord.ui.View):
             )
             return
         player = self.bot.players.for_voice(interaction.guild.id, vc_channel.id)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(

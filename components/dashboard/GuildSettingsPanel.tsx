@@ -152,6 +152,9 @@ export function GuildSettingsPanel({
                   <option value="pt-BR">Português (pt-BR)</option>
                   <option value="fr">Français (fr)</option>
                   <option value="de">Deutsch (de)</option>
+                  <option value="tr">Türkçe (tr)</option>
+                  <option value="ja">日本語 (ja)</option>
+                  <option value="ru">Русский (ru)</option>
                 </select>
               </label>
               <label className="space-y-1">

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 
 from szeckbot.web.auth import SessionManager, is_origin_allowed
+from szeckbot.web.route_helpers import _client_ip
 from szeckbot.web.routes import ApiRouter
 from szeckbot.web.ws import WebSocketHub
 
@@ -23,7 +25,9 @@ if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
 
 logger = logging.getLogger(__name__)
-_WEB_UPSTREAM_KEY = web.AppKey("web_upstream", dict[str, int | None])
+
+
+_WEB_UPSTREAM_KEY = web.AppKey("web_upstream", dict[str, int | str | None])
 
 _PROXY_SKIP_REQ_HEADERS = frozenset(
     {
@@ -86,6 +90,7 @@ def create_web_app(
     sessions: SessionManager | None = None,
     ws_hub: WebSocketHub | None = None,
     web_upstream_port: int | None = None,
+    proxy_token: str | None = None,
 ) -> tuple[web.Application, SessionManager, WebSocketHub]:
     sess_mgr = sessions or SessionManager(bot.config.session_secret)
     hub = ws_hub or WebSocketHub(bot=bot, sessions=sess_mgr)
@@ -132,7 +137,7 @@ def create_web_app(
     router.register(app)
     app.router.add_get("/ws", hub.handle_ws)
 
-    app[_WEB_UPSTREAM_KEY] = {"port": web_upstream_port}
+    app[_WEB_UPSTREAM_KEY] = {"port": web_upstream_port, "proxy_token": proxy_token}
 
     async def _proxy_to_next(request: web.Request) -> web.StreamResponse:
         upstream_port = request.app[_WEB_UPSTREAM_KEY].get("port")
@@ -152,6 +157,10 @@ def create_web_app(
             k: v for k, v in request.headers.items() if k.lower() not in _PROXY_SKIP_REQ_HEADERS
         }
         fwd_headers["X-Forwarded-Host"] = request.headers.get("Host", "")
+        fwd_headers["X-Forwarded-For"] = _client_ip(request)
+        token = request.app[_WEB_UPSTREAM_KEY].get("proxy_token")
+        if isinstance(token, str) and token:
+            fwd_headers["X-Szeckbot-Proxy-Token"] = token
         body = await request.read() if request.can_read_body else None
         timeout = aiohttp.ClientTimeout(total=30.0)
         try:
@@ -192,7 +201,8 @@ class WebServerManager:
 
     def __init__(self, bot: Szeckbot) -> None:
         self.bot = bot
-        self.app, self.sessions, self.ws_hub = create_web_app(bot)
+        self._proxy_token = secrets.token_urlsafe(24)
+        self.app, self.sessions, self.ws_hub = create_web_app(bot, proxy_token=self._proxy_token)
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
         self._web_proc: subprocess.Popen[bytes] | None = None
@@ -227,6 +237,7 @@ class WebServerManager:
         env["HOSTNAME"] = web_host
         env["PORT"] = str(web_port)
         env["SZECKBOT_API_INTERNAL_URL"] = f"http://127.0.0.1:{api_port}"
+        env["SZECKBOT_INTERNAL_PROXY_TOKEN"] = self._proxy_token
         env.setdefault("MOCK_MODE", "false")
         env.setdefault("SZECKBOT_MOCK_MODE", "false")
         try:

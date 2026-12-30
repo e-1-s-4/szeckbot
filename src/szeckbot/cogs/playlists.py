@@ -1184,6 +1184,18 @@ class FavoritesCog(
                 ephemeral=True,
             )
             return
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            loc = resolve_locale(prefs.locale, settings.locale)
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
 
         registry = getattr(self.bot, "provider_registry", None)
         user_queued = player.queue.count_for_requester(interaction.user.id)
@@ -1453,6 +1465,18 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             )
             return
         player = self.view.bot.players.for_voice(self.view.guild_id, vc.id)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            prefs = await self.view.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            loc = resolve_locale(prefs.locale, settings.locale)
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(

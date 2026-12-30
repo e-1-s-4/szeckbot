@@ -42,17 +42,13 @@ class LastFmMixin:
 
     def _eligible_listener_ids(self) -> list[int]:
         """Return human, undeafened members currently listening in the bot's voice channel."""
-        guild = self.bot.get_guild(self.guild_id) if hasattr(self.bot, "get_guild") else None
-        if guild is None:
-            return []
-        vc = getattr(guild, "voice_client", None)
-        if vc is None and hasattr(self.bot, "players"):
-            channel_id = getattr(self, "voice_channel_id", None)
-            if channel_id and hasattr(guild, "get_channel"):
-                channel = guild.get_channel(channel_id)
-                return self._filter_listening_members(getattr(channel, "members", ()))
-            return []
-        channel = getattr(vc, "channel", None)
+        vc = getattr(self, "get_voice_client", lambda: None)()
+        if vc is None:
+            guild = self.bot.get_guild(self.guild_id) if hasattr(self.bot, "get_guild") else None
+            if guild is None:
+                return []
+            vc = getattr(guild, "voice_client", None)
+        channel = getattr(vc, "channel", None) if vc is not None else None
         if channel is None:
             return []
         return self._filter_listening_members(getattr(channel, "members", ()))

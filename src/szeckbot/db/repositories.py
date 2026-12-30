@@ -147,66 +147,134 @@ class SettingsRepository:
                 await self._db.conn.commit()
                 return self._cache_put(guild_id, GuildSettings(guild_id=guild_id))
 
+            keys = set(row.keys())
+            defaults = GuildSettings(guild_id=guild_id)
+
+            def _raw(key: str) -> Any:
+                return row[key] if key in keys else None
+
+            def _as_int(
+                key: str, default: int, *, lo: int | None = None, hi: int | None = None
+            ) -> int:
+                raw_val = _raw(key)
+                try:
+                    parsed = int(raw_val)
+                except (TypeError, ValueError):
+                    parsed = default
+                if lo is not None:
+                    parsed = max(lo, parsed)
+                if hi is not None:
+                    parsed = min(hi, parsed)
+                return parsed
+
+            def _as_optional_int(key: str) -> int | None:
+                raw_val = _raw(key)
+                if raw_val is None:
+                    return None
+                try:
+                    return int(raw_val)
+                except (TypeError, ValueError):
+                    return None
+
+            def _as_float(
+                key: str, default: float, *, lo: float | None = None, hi: float | None = None
+            ) -> float:
+                raw_val = _raw(key)
+                try:
+                    parsed = float(raw_val)
+                except (TypeError, ValueError):
+                    parsed = default
+                if parsed != parsed or parsed in {float("inf"), float("-inf")}:
+                    parsed = default
+                if lo is not None:
+                    parsed = max(lo, parsed)
+                if hi is not None:
+                    parsed = min(hi, parsed)
+                return parsed
+
+            def _as_bool(key: str, default: bool) -> bool:
+                raw_val = _raw(key)
+                if raw_val is None:
+                    return default
+                if isinstance(raw_val, str):
+                    low = raw_val.strip().lower()
+                    if low in {"1", "true", "yes", "on"}:
+                        return True
+                    if low in {"0", "false", "no", "off", ""}:
+                        return False
+                    return default
+                try:
+                    return bool(int(raw_val))
+                except (TypeError, ValueError):
+                    return default
+
+            def _as_str(key: str, default: str) -> str:
+                raw_val = _raw(key)
+                return default if raw_val is None else str(raw_val)
+
+            locale = _as_str("locale", defaults.locale)
+            if locale not in {"en", "de", "es", "fr", "pt-BR", "tr", "ja", "ru"}:
+                locale = "en"
+            player_style = _as_str("player_style", defaults.player_style)
+            if player_style not in {"modern", "classic"}:
+                player_style = "modern"
+            autoplay_mode = _as_str("autoplay_mode", defaults.autoplay_mode)
+            if autoplay_mode not in {"balanced", "discovery", "artist", "chill"}:
+                autoplay_mode = "balanced"
+            idle_fallback_type = _as_str("idle_fallback_type", defaults.idle_fallback_type)
+            if idle_fallback_type not in {"none", "playlist", "radio"}:
+                idle_fallback_type = "none"
+
             settings = GuildSettings(
-                guild_id=int(row["guild_id"]),
-                dj_role_id=int(row["dj_role_id"]) if row["dj_role_id"] is not None else None,
-                request_channel_id=(
-                    int(row["request_channel_id"])
-                    if row["request_channel_id"] is not None
-                    else None
+                guild_id=guild_id,
+                dj_role_id=_as_optional_int("dj_role_id"),
+                request_channel_id=_as_optional_int("request_channel_id"),
+                now_playing_channel_id=_as_optional_int("now_playing_channel_id"),
+                now_playing_message_id=_as_optional_int("now_playing_message_id"),
+                default_volume=_as_int("default_volume", defaults.default_volume, lo=0, hi=200),
+                max_queue_size=_as_int("max_queue_size", defaults.max_queue_size, lo=1),
+                max_track_duration=_as_int("max_track_duration", defaults.max_track_duration, lo=0),
+                inactivity_timeout=_as_int("inactivity_timeout", defaults.inactivity_timeout, lo=0),
+                autoplay_default=_as_bool("autoplay_default", defaults.autoplay_default),
+                vote_skip_ratio=_as_float(
+                    "vote_skip_ratio", defaults.vote_skip_ratio, lo=0.1, hi=1.0
                 ),
-                now_playing_channel_id=(
-                    int(row["now_playing_channel_id"])
-                    if row["now_playing_channel_id"] is not None
-                    else None
+                fair_queue=_as_bool("fair_queue", defaults.fair_queue),
+                stay_24_7=_as_bool("stay_24_7", defaults.stay_24_7),
+                announce_tracks=_as_bool("announce_tracks", defaults.announce_tracks),
+                loudnorm=_as_bool("loudnorm", defaults.loudnorm),
+                sponsorblock=_as_bool("sponsorblock", defaults.sponsorblock),
+                sponsorblock_categories=_as_str(
+                    "sponsorblock_categories", defaults.sponsorblock_categories
                 ),
-                now_playing_message_id=(
-                    int(row["now_playing_message_id"])
-                    if row["now_playing_message_id"] is not None
-                    else None
+                autoplay_mode=autoplay_mode,
+                crossfade_seconds=_as_float(
+                    "crossfade_seconds", defaults.crossfade_seconds, lo=0.0, hi=10.0
                 ),
-                default_volume=int(row["default_volume"]),
-                max_queue_size=int(row["max_queue_size"]),
-                max_track_duration=int(row["max_track_duration"]),
-                inactivity_timeout=int(row["inactivity_timeout"]),
-                autoplay_default=bool(row["autoplay_default"]),
-                vote_skip_ratio=float(row["vote_skip_ratio"]),
-                fair_queue=bool(row["fair_queue"]),
-                stay_24_7=bool(row["stay_24_7"]),
-                announce_tracks=bool(row["announce_tracks"]),
-                loudnorm=bool(row["loudnorm"]),
-                sponsorblock=bool(row["sponsorblock"]),
-                sponsorblock_categories=str(row["sponsorblock_categories"]),
-                autoplay_mode=str(row["autoplay_mode"]),
-                crossfade_seconds=float(row["crossfade_seconds"]),
-                dj_only_queue=bool(row["dj_only_queue"]),
-                max_user_queue_items=int(row["max_user_queue_items"]),
-                enabled_sources=str(row["enabled_sources"]),
-                disabled_sources=str(row["disabled_sources"]),
-                allowed_text_channel_ids=str(row["allowed_text_channel_ids"]),
-                blocked_words_json=str(row["blocked_words_json"]),
-                audit_channel_id=(
-                    int(row["audit_channel_id"]) if row["audit_channel_id"] is not None else None
+                dj_only_queue=_as_bool("dj_only_queue", defaults.dj_only_queue),
+                max_user_queue_items=_as_int(
+                    "max_user_queue_items", defaults.max_user_queue_items, lo=0
                 ),
-                soundboard_enabled=bool(row["soundboard_enabled"]),
-                locale=str(row["locale"]),
-                player_style=(
-                    str(row["player_style"])
-                    if row["player_style"] in {"modern", "classic"}
-                    else "modern"
+                enabled_sources=_as_str("enabled_sources", defaults.enabled_sources),
+                disabled_sources=_as_str("disabled_sources", defaults.disabled_sources),
+                allowed_text_channel_ids=_as_str(
+                    "allowed_text_channel_ids", defaults.allowed_text_channel_ids
                 ),
-                voice_channel_status=bool(row["voice_channel_status"]),
-                voice_ducking=bool(row["voice_ducking"]),
-                duck_volume_pct=int(row["duck_volume_pct"]),
-                message_pruning=bool(row["message_pruning"]),
-                idle_fallback_type=(
-                    str(row["idle_fallback_type"])
-                    if row["idle_fallback_type"] in {"none", "playlist", "radio"}
-                    else "none"
+                blocked_words_json=_as_str("blocked_words_json", defaults.blocked_words_json),
+                audit_channel_id=_as_optional_int("audit_channel_id"),
+                soundboard_enabled=_as_bool("soundboard_enabled", defaults.soundboard_enabled),
+                locale=locale,
+                player_style=player_style,
+                voice_channel_status=_as_bool(
+                    "voice_channel_status", defaults.voice_channel_status
                 ),
-                idle_fallback_value=str(row["idle_fallback_value"] or ""),
-                np_controls=str(row["np_controls"] or ""),
-                tts_enabled=bool(row["tts_enabled"]),
+                voice_ducking=_as_bool("voice_ducking", defaults.voice_ducking),
+                duck_volume_pct=_as_int("duck_volume_pct", defaults.duck_volume_pct, lo=0, hi=100),
+                message_pruning=_as_bool("message_pruning", defaults.message_pruning),
+                idle_fallback_type=idle_fallback_type,
+                idle_fallback_value=_as_str("idle_fallback_value", defaults.idle_fallback_value),
+                np_controls=_as_str("np_controls", defaults.np_controls),
+                tts_enabled=_as_bool("tts_enabled", defaults.tts_enabled),
             )
             return self._cache_put(guild_id, settings)
 
@@ -1932,13 +2000,31 @@ class UserPreferencesRepository:
             if row is None:
                 return UserPreferences(user_id=user_id)
             keys = row.keys()
+
+            def _safe_float(key: str, default: float) -> float:
+                try:
+                    val = float(row[key])
+                except (KeyError, IndexError, TypeError, ValueError):
+                    return default
+                return val if val == val and abs(val) != float("inf") else default
+
+            try:
+                uid = int(row["user_id"])
+            except (KeyError, IndexError, TypeError, ValueError):
+                uid = user_id
             return UserPreferences(
-                user_id=int(row["user_id"]),
-                preferred_lyrics_offset=float(row["preferred_lyrics_offset"]),
-                preferred_source=str(row["preferred_source"]),
-                compact_mode=bool(row["compact_mode"]),
-                analytics_opt_out=bool(row["analytics_opt_out"]),
-                locale=str(row["locale"]),
+                user_id=uid,
+                preferred_lyrics_offset=max(
+                    -30.0, min(30.0, _safe_float("preferred_lyrics_offset", 0.0))
+                ),
+                preferred_source=str(row["preferred_source"])
+                if "preferred_source" in keys and row["preferred_source"] is not None
+                else "youtube",
+                compact_mode=bool(row["compact_mode"]) if "compact_mode" in keys else False,
+                analytics_opt_out=bool(row["analytics_opt_out"])
+                if "analytics_opt_out" in keys
+                else False,
+                locale=str(row["locale"]) if "locale" in keys and row["locale"] else "",
                 scrobble_enabled=bool(row["scrobble_enabled"])
                 if "scrobble_enabled" in keys
                 else True,
@@ -2024,6 +2110,14 @@ class UserPreferencesRepository:
                 (user_id,),
             )
             pls = [dict(r) for r in await pl_cur.fetchall()]
+            pl_items_cur = await self._db.conn.execute(
+                "SELECT pi.playlist_id, pi.position, pi.title, pi.artist, pi.url, "
+                "pi.duration, pi.provider, pi.created_at "
+                "FROM playlist_items pi JOIN playlists p ON p.id = pi.playlist_id "
+                "WHERE p.owner_id = ?",
+                (user_id,),
+            )
+            playlist_items = [dict(r) for r in await pl_items_cur.fetchall()]
 
             votes_cur = await self._db.conn.execute(
                 "SELECT playlist_id, vote, created_at FROM playlist_votes WHERE user_id = ?",
@@ -2076,6 +2170,7 @@ class UserPreferencesRepository:
             },
             "favorites": favs,
             "playlists": pls,
+            "playlist_items": playlist_items,
             "playlist_votes": playlist_votes,
             "quiz_scores": quiz_scores,
             "recent_history": hist,
@@ -2096,6 +2191,20 @@ class UserPreferencesRepository:
         """Permanently purge a user's personal history, favorites, presets, quiz scores, and prefs."""
         async with self._db.lock:
             counts: dict[str, int] = {}
+            cur = await self._db.conn.execute(
+                "SELECT COUNT(*) FROM playlist_items WHERE playlist_id IN "
+                "(SELECT id FROM playlists WHERE owner_id = ?)",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+            counts["playlist_items"] = int(row[0]) if row is not None else 0
+            owned_cur = await self._db.conn.execute(
+                "DELETE FROM playlists WHERE owner_id = ?", (user_id,)
+            )
+            counts["playlists"] = owned_cur.rowcount
+            await self._db.conn.execute(
+                "UPDATE playlist_items SET added_by = 0 WHERE added_by = ?", (user_id,)
+            )
             for tbl, col in (
                 ("play_history", "user_id"),
                 ("favorites", "user_id"),
@@ -2105,6 +2214,7 @@ class UserPreferencesRepository:
                 ("user_preferences", "user_id"),
                 ("lastfm_accounts", "user_id"),
                 ("spotify_accounts", "user_id"),
+                ("web_sessions", "user_id"),
             ):
                 cur = await self._db.conn.execute(
                     f"DELETE FROM {tbl} WHERE {col} = ?",  # noqa: S608

@@ -628,6 +628,7 @@ class GuildQueue:
                 "thumbnail_url": t.metadata.thumbnail_url,
                 "requester_id": t.requester_id,
                 "requester_name": t.requester_name,
+                "play_next": bool(t.play_next),
             }
             for t in rows
         ]

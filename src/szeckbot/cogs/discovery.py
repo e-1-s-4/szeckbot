@@ -314,6 +314,16 @@ class DiscoveryCog(commands.Cog):
             )
             return
         player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(
@@ -425,6 +435,17 @@ class DiscoveryCog(commands.Cog):
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed("DJ-Only Queue", "Only DJs can run Smart DJ right now."),
+                ephemeral=True,
+            )
+            return
+        dj_player = self.bot.players.for_voice(interaction.guild.id, vc.id)
+        if getattr(dj_player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(dj_player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
                 ephemeral=True,
             )
             return
@@ -678,6 +699,21 @@ class DiscoverRadioCog(
                 ephemeral=True,
             )
             return
+        player = self.bot.players.for_interaction(interaction)
+        if (
+            getattr(player, "is_locked_down", False)
+            and isinstance(interaction.user, discord.Member)
+            and not is_dj_or_admin(interaction.user, settings)
+        ):
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
+                ephemeral=True,
+            )
+            return
         await interaction.response.defer()
         seeds = await self.bot.history_repo.get_discovery_seeds(
             guild_id=interaction.guild.id, user_id=interaction.user.id, limit=3
@@ -687,7 +723,6 @@ class DiscoverRadioCog(
                 guild_id=interaction.guild.id, user_id=None, limit=3
             )
 
-        player = self.bot.players.for_interaction(interaction)
         if not seeds and player.current is None:
             await interaction.followup.send(
                 embed=info_embed(
@@ -798,6 +833,18 @@ class DiscoverRadioCog(
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed("DJ-Only Queue", "Only DJs can queue radio tracks right now."),
+                ephemeral=True,
+            )
+            return
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
+            loc = resolve_locale(prefs.locale, settings.locale)
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("queue_lockdown_title", locale=loc),
+                    translate("queue_lockdown_active", locale=loc, minutes=mins),
+                ),
                 ephemeral=True,
             )
             return

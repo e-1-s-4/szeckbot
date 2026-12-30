@@ -775,35 +775,64 @@ class Szeckbot(commands.AutoShardedBot):
 
                 raw_items: list[dict[str, Any]] = []
                 if sess.current_json:
-                    cur_obj = json.loads(sess.current_json)
+                    try:
+                        cur_obj = json.loads(sess.current_json)
+                    except (TypeError, ValueError):
+                        logger.warning(
+                            "Ignoring corrupt current track snapshot for guild %s",
+                            sess.guild_id,
+                        )
+                        cur_obj = None
                     if isinstance(cur_obj, dict):
                         raw_items.append(cur_obj)
-                q_obj = json.loads(sess.queue_json)
+                try:
+                    q_obj = json.loads(sess.queue_json)
+                except (TypeError, ValueError):
+                    logger.warning("Ignoring corrupt queue snapshot for guild %s", sess.guild_id)
+                    q_obj = []
                 if isinstance(q_obj, list):
                     raw_items.extend(item for item in q_obj if isinstance(item, dict))
 
                 restored_tracks: list[QueuedTrack] = []
                 for row in raw_items:
                     url = str(row.get("url") or "").strip()
-                    title = str(row.get("title") or "").strip()
+                    title = str(row.get("title") or "").strip()[:200]
                     if not url or not title:
                         continue
+                    raw_duration = row.get("duration")
+                    try:
+                        duration_val = (
+                            int(raw_duration)
+                            if raw_duration is not None
+                            and not isinstance(raw_duration, bool)
+                            and int(raw_duration) > 0
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        duration_val = None
+                    try:
+                        requester_id = int(row.get("requester_id") or 0)
+                    except (TypeError, ValueError):
+                        requester_id = 0
                     meta = TrackMetadata(
                         track_id=str(row.get("track_id") or url),
                         title=title,
-                        artist=str(row.get("artist") or "Unknown"),
+                        artist=str(row.get("artist") or "Unknown")[:120],
                         webpage_url=url,
-                        provider=str(row.get("provider") or "youtube"),
-                        duration=int(row["duration"]) if row.get("duration") else None,
+                        provider=str(row.get("provider") or "youtube")[:40],
+                        duration=duration_val,
                         thumbnail_url=row.get("thumbnail_url"),
                         needs_stream_refresh=True,
                     )
                     restored_tracks.append(
                         QueuedTrack(
                             metadata=meta,
-                            requester_id=int(row.get("requester_id") or 0),
-                            requester_name=str(row.get("requester_name") or "Restored Session"),
+                            requester_id=requester_id,
+                            requester_name=str(row.get("requester_name") or "Restored Session")[
+                                :80
+                            ],
                             request_channel_id=sess.text_channel_id or 0,
+                            play_next=bool(row.get("play_next", False)),
                         )
                     )
 
@@ -819,6 +848,8 @@ class Szeckbot(commands.AutoShardedBot):
                         from szeckbot.audio.filters import (
                             FILTER_PRESETS,
                             FilterProfile,
+                            clamp_extended_values,
+                            clamp_filter_values,
                             normalize_eq_bands,
                         )
 
@@ -829,21 +860,45 @@ class Szeckbot(commands.AutoShardedBot):
                                 base_fp = FILTER_PRESETS[fkey]
                             else:
                                 base_fp = FilterProfile(
-                                    key=fkey, label=str(fdata.get("label") or fkey)
+                                    key=fkey[:32], label=str(fdata.get("label") or fkey)[:64]
                                 )
+
+                            def _finite_str(value: Any, fallback: float) -> float:
+                                try:
+                                    parsed = float(value)
+                                except (TypeError, ValueError):
+                                    return fallback
+                                return (
+                                    parsed
+                                    if parsed == parsed and abs(parsed) != float("inf")
+                                    else fallback
+                                )
+
+                            speed, pitch, bass, treble = clamp_filter_values(
+                                speed=_finite_str(fdata.get("speed"), base_fp.speed),
+                                pitch=_finite_str(fdata.get("pitch"), base_fp.pitch),
+                                bass=_finite_str(fdata.get("bass"), base_fp.bass),
+                                treble=_finite_str(fdata.get("treble"), base_fp.treble),
+                            )
+                            stereo_width, reverb = clamp_extended_values(
+                                stereo_width=_finite_str(
+                                    fdata.get("stereo_width"), base_fp.stereo_width
+                                ),
+                                reverb=_finite_str(fdata.get("reverb"), base_fp.reverb),
+                            )
                             player.filter_profile = FilterProfile(
                                 key=base_fp.key,
                                 label=base_fp.label,
-                                speed=float(fdata.get("speed", base_fp.speed)),
-                                pitch=float(fdata.get("pitch", base_fp.pitch)),
-                                bass=float(fdata.get("bass", base_fp.bass)),
-                                treble=float(fdata.get("treble", base_fp.treble)),
+                                speed=speed,
+                                pitch=pitch,
+                                bass=bass,
+                                treble=treble,
                                 loudnorm=bool(fdata.get("loudnorm", base_fp.loudnorm)),
                                 compressor=bool(fdata.get("compressor", base_fp.compressor)),
-                                stereo_width=float(fdata.get("stereo_width", base_fp.stereo_width)),
+                                stereo_width=stereo_width,
                                 mono=bool(fdata.get("mono", base_fp.mono)),
                                 vocal_boost=bool(fdata.get("vocal_boost", base_fp.vocal_boost)),
-                                reverb=float(fdata.get("reverb", base_fp.reverb)),
+                                reverb=reverb,
                                 echo=bool(fdata.get("echo", base_fp.echo)),
                                 eq_bands=normalize_eq_bands(
                                     fdata.get("eq_bands") or base_fp.eq_bands
