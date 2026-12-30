@@ -360,5 +360,94 @@ class TestSecurityAndReliabilityContracts(unittest.TestCase):
         self.assertIn("logger.warning(", fn_src)
 
 
+class TestRound6Hardening(unittest.TestCase):
+    def test_ssrf_blocks_obfuscated_ip_literals_and_strips_custom_headers(self) -> None:
+        aiohttp_mod = types.ModuleType("aiohttp")
+        aiohttp_mod.abc = SimpleNamespace(AbstractResolver=object)  # type: ignore[attr-defined]
+        aiohttp_mod.ClientSession = object  # type: ignore[attr-defined]
+        aiohttp_mod.ClientTimeout = _FakeClientTimeout  # type: ignore[attr-defined]
+        mod = _load_isolated_module(
+            "_test_ssrf_round6",
+            "szeckbot/security/ssrf.py",
+            {"aiohttp": aiohttp_mod},
+        )
+        for literal in ("2130706433", "0x7f000001", "0177.0.0.1", "127.0.0.1"):
+            with self.assertRaises(mod.SSRFError):
+                mod._check_literal_ip_or_raise(literal)
+        self.assertTrue(mod._check_literal_ip_or_raise("93.184.216.34"))
+        self.assertFalse(mod._check_literal_ip_or_raise("cdn.example.com"))
+
+        src = (ROOT / "src/szeckbot/security/ssrf.py").read_text(encoding="utf-8")
+        for hdr in ("x-api-key", "x-csrf-token", "x-szeckbot-proxy-token"):
+            self.assertIn(hdr, src)
+
+    def test_guild_dj_guards_filter_and_allowed_origin_includes_web_port(self) -> None:
+        src = (ROOT / "src/szeckbot/web/routes.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        dj_fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "guild_dj"
+        )
+        dj_src = ast.get_source_segment(src, dj_fn) or ""
+        self.assertIn("can_control_track(member, player, settings)", dj_src)
+        self.assertIn('"filterApplied": filter_applied', dj_src)
+
+        origin_fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "_allowed_origin"
+        )
+        origin_src = ast.get_source_segment(src, origin_fn) or ""
+        self.assertIn("web_port", origin_src)
+
+    def test_settings_patch_validation_and_orchestra_broadcast(self) -> None:
+        src = (ROOT / "src/szeckbot/web/routes_settings_quiz.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "settings_patch"
+        )
+        fn_src = ast.get_source_segment(src, fn) or ""
+        self.assertIn("blockedWords must be a JSON array of strings.", fn_src)
+        self.assertIn('hasattr(audit_channel, "send")', fn_src)
+        self.assertIn("status_list", fn_src)
+
+    def test_db_connect_closes_on_init_failure_and_soundboard_cleans_up(self) -> None:
+        db_src = (ROOT / "src/szeckbot/db/database.py").read_text(encoding="utf-8")
+        self.assertIn("await conn.close()", db_src)
+        self.assertIn("self._conn = None", db_src)
+
+        player_src = (ROOT / "src/szeckbot/audio/player.py").read_text(encoding="utf-8")
+        tree = ast.parse(player_src)
+        fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.AsyncFunctionDef) and n.name == "play_soundboard_clip"
+        )
+        fn_src = ast.get_source_segment(player_src, fn) or ""
+        self.assertGreaterEqual(fn_src.count("self._cleanup_active_source()"), 2)
+
+    def test_queue_loop_resets_and_smart_dj_bounded_read(self) -> None:
+        q_src = (ROOT / "src/szeckbot/audio/queue.py").read_text(encoding="utf-8")
+        tree = ast.parse(q_src)
+        fn = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "pop_next"
+        )
+        fn_src = ast.get_source_segment(q_src, fn) or ""
+        self.assertIn("current.upvotes.clear()", fn_src)
+        self.assertIn("current.retry_count = 0", fn_src)
+        self.assertIn("current.recovery_attempts = 0", fn_src)
+        self.assertIn("current.pending_resume_position = 0.0", fn_src)
+
+        dj_src = (ROOT / "src/szeckbot/providers/smart_dj.py").read_text(encoding="utf-8")
+        self.assertIn("max_bytes = 65536", dj_src)
+        self.assertIn("iter_chunked", dj_src)
+        self.assertNotIn("resp.json(", dj_src)
+
+
 if __name__ == "__main__":
     unittest.main()

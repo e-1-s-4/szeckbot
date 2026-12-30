@@ -53,7 +53,12 @@ class DatabaseManager:
         await conn.execute("PRAGMA busy_timeout=5000;")
         await conn.commit()
         self._conn = conn
-        await self.initialize()
+        try:
+            await self.initialize()
+        except Exception:
+            self._conn = None
+            await conn.close()
+            raise
 
     async def close(self) -> None:
         """Close the SQLite connection cleanly after flushing WAL checkpoints."""

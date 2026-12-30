@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from aiohttp import web
 from aiohttp.typedefs import Handler
+from multidict import CIMultiDict
 
 from szeckbot.web.auth import SessionManager, is_origin_allowed
 from szeckbot.web.route_helpers import _client_ip
@@ -153,7 +154,10 @@ def create_web_app(
             request.path.startswith("/api/bot/") or request.path == "/api/status"
         ):
             raise web.HTTPNotFound()
-        target_url = f"http://127.0.0.1:{int(upstream_port)}{request.raw_path}"
+        raw_path = request.raw_path if request.raw_path.startswith("/") else f"/{request.raw_path}"
+        if raw_path.startswith("//"):
+            raw_path = "/" + raw_path.lstrip("/")
+        target_url = f"http://127.0.0.1:{int(upstream_port)}{raw_path}"
         fwd_headers = {
             k: v for k, v in request.headers.items() if k.lower() not in _PROXY_SKIP_REQ_HEADERS
         }
@@ -176,11 +180,11 @@ def create_web_app(
                 ) as upstream,
             ):
                 payload = await upstream.read()
-                resp_headers = {
-                    k: v
+                resp_headers = CIMultiDict(
+                    (k, v)
                     for k, v in upstream.headers.items()
                     if k.lower() not in _PROXY_SKIP_RESP_HEADERS
-                }
+                )
                 return web.Response(status=upstream.status, body=payload, headers=resp_headers)
         except (aiohttp.ClientError, TimeoutError):
             return web.json_response(

@@ -58,6 +58,9 @@ def test_public_ips_allowed() -> None:
         "https://user:pass@example.com/stream.mp3",
         "http://localhost/audio.mp3",
         "http://127.0.0.1:8080/stream.mp3",
+        "http://2130706433/stream.mp3",
+        "http://0x7f000001/stream.mp3",
+        "http://0177.0.0.1/stream.mp3",
         "http://169.254.169.254/latest/meta-data",
         "http://metadata.google.internal/computeMetadata/v1/",
         "-i http://example.com/flag_injection.mp3",
@@ -164,6 +167,9 @@ async def test_safe_fetch_strips_credentials_on_cross_origin_redirect() -> None:
         headers={
             "Authorization": "Bearer secret",
             "Cookie": "sid=abc",
+            "X-API-Key": "api-secret",
+            "X-CSRF-Token": "csrf-secret",
+            "X-Szeckbot-Proxy-Token": "proxy-secret",
             "Accept": "image/png",
         },
         resolver=resolver,
@@ -174,6 +180,9 @@ async def test_safe_fetch_strips_credentials_on_cross_origin_redirect() -> None:
     assert "Authorization" in seen_headers[0]
     assert "Authorization" not in seen_headers[1]
     assert "Cookie" not in seen_headers[1]
+    assert "X-API-Key" not in seen_headers[1]
+    assert "X-CSRF-Token" not in seen_headers[1]
+    assert "X-Szeckbot-Proxy-Token" not in seen_headers[1]
     assert seen_headers[1].get("Accept") == "image/png"
 
 

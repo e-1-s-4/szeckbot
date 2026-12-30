@@ -270,7 +270,11 @@ class SettingsQuizRoutesMixin:
         if "allowedTextChannelIds" in body:
             parsed_chans = parse_allowed_channel_ids(str(body["allowedTextChannelIds"] or ""))
             updates["allowed_text_channel_ids"] = ",".join(str(cid) for cid in sorted(parsed_chans))
-        if "blockedWords" in body and isinstance(body["blockedWords"], list):
+        if "blockedWords" in body:
+            if not isinstance(body["blockedWords"], list):
+                return web.json_response(
+                    {"error": "blockedWords must be a JSON array of strings."}, status=400
+                )
             clean_words = parse_blocked_words(json.dumps(body["blockedWords"]))
             updates["blocked_words_json"] = json.dumps(clean_words)
         if "auditChannelId" in body:
@@ -286,8 +290,10 @@ class SettingsQuizRoutesMixin:
 
                 audit_cid = int(raw_audit)
                 audit_channel = guild.get_channel(audit_cid)
-                if audit_channel is None or not is_accessible_guild_channel(
-                    audit_channel, getattr(guild, "me", None)
+                if (
+                    audit_channel is None
+                    or not hasattr(audit_channel, "send")
+                    or not is_accessible_guild_channel(audit_channel, getattr(guild, "me", None))
                 ):
                     return web.json_response(
                         {"error": "Audit channel does not exist or is inaccessible to Szeckbot."},
@@ -388,7 +394,16 @@ class SettingsQuizRoutesMixin:
                 f"Updated fields: {', '.join(sorted(updates.keys()))}",
                 actor_id=member.id,
             )
-        await self.ws_hub.broadcast_state(gid, bot_index=0)
+        broadcast_indexes = {0}
+        orchestrator = getattr(self.bot, "orchestrator", None)
+        status_list_fn = getattr(orchestrator, "status_list", None) if orchestrator else None
+        if callable(status_list_fn):
+            for st in status_list_fn(guild_id=gid):
+                raw_idx = getattr(st, "bot_index", None)
+                if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and raw_idx >= 0:
+                    broadcast_indexes.add(raw_idx)
+        for idx in sorted(broadcast_indexes):
+            await self.ws_hub.broadcast_state(gid, bot_index=idx)
         return await self.settings_get(request)
 
     async def quiz_get(self, request: web.Request) -> web.Response:

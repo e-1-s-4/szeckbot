@@ -457,7 +457,7 @@ class SessionManager:
         if removed_any and self._db is not None:
             self._track_db_task(self._prune_expired_rows(now))
         while len(self._sessions) >= MAX_ACTIVE_SESSIONS:
-            oldest = next(iter(self._sessions))
+            oldest = min(self._sessions, key=lambda sid: self._sessions[sid].expires_at)
             self._sessions.pop(oldest, None)
             if self._db is not None:
                 self._track_db_task(self._delete_session_row(oldest))

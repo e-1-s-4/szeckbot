@@ -136,11 +136,17 @@ def _host_matches_allowlist(hostname: str, allowed_hosts: set[str]) -> bool:
 
 def _check_literal_ip_or_raise(hostname: str) -> bool:
     """If hostname is an IP literal, validate it and return True; else return False."""
+    host_bare = hostname.split("%", 1)[0]
     try:
-        ipaddress.ip_address(hostname.split("%", 1)[0])
+        ipaddress.ip_address(host_bare)
+        canonical = hostname
     except ValueError:
-        return False
-    if is_disallowed_ip(hostname):
+        try:
+            packed = socket.inet_aton(host_bare)
+        except OSError:
+            return False
+        canonical = socket.inet_ntoa(packed)
+    if is_disallowed_ip(canonical):
         raise SSRFError(f"Blocked private or non-routable IP address: {hostname}")
     return True
 
@@ -337,7 +343,15 @@ async def safe_fetch_bytes(
                     req_headers = {
                         k: v
                         for k, v in req_headers.items()
-                        if k.lower() not in {"authorization", "proxy-authorization", "cookie"}
+                        if k.lower()
+                        not in {
+                            "authorization",
+                            "proxy-authorization",
+                            "cookie",
+                            "x-api-key",
+                            "x-csrf-token",
+                            "x-szeckbot-proxy-token",
+                        }
                     }
                 continue
 

@@ -1546,9 +1546,13 @@ export function ActivityApp() {
         await fetchPlayerState();
       }
       setDjPrompt("");
+      const filterNote =
+        djApplyFilter && res.filterApplied === false
+          ? " (filter unchanged: DJ or track-control permission required)"
+          : "";
       showNotice(
         "ok",
-        `Smart DJ (${res.moodLabel}): queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}.`,
+        `Smart DJ (${res.moodLabel}): queued ${res.queuedCount} track${res.queuedCount === 1 ? "" : "s"}${filterNote}.`,
       );
     } catch (err) {
       showNotice("err", err instanceof Error ? err.message : "Smart DJ failed.");

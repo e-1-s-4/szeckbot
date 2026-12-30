@@ -325,6 +325,10 @@ class WebSocketHub:
             "http://127.0.0.1:3000",
         }
         if config is not None:
+            web_port = getattr(config, "web_port", None)
+            if isinstance(web_port, int) and not isinstance(web_port, bool) and web_port > 0:
+                allowed.add(f"http://localhost:{web_port}")
+                allowed.add(f"http://127.0.0.1:{web_port}")
             public_url = str(getattr(config, "public_url", "") or "").rstrip("/")
             if public_url:
                 allowed.add(public_url)
@@ -470,7 +474,10 @@ class WebSocketHub:
         )
         state["seq"] = seq
         with contextlib.suppress(Exception):
-            await sub.ws.send_json({"type": "state_update", "seq": seq, "data": state})
+            await asyncio.wait_for(
+                sub.ws.send_json({"type": "state_update", "seq": seq, "data": state}),
+                timeout=_WS_SEND_TIMEOUT_SECONDS,
+            )
 
     async def _push_state_to_sub(
         self,

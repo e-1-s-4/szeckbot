@@ -181,11 +181,16 @@ class TestWebSocketOverlaySafety(unittest.TestCase):
         auth_mod.is_origin_allowed = lambda *args, **kwargs: True
         providers_models_mod = types.ModuleType("szeckbot.providers.models")
         providers_models_mod.TrackMetadata = type("TrackMetadata", (), {})
+        audio_persistence_mod = types.ModuleType("szeckbot.audio.persistence")
+        audio_persistence_mod.is_obfuscated_channel = lambda ch: False
+        audio_persistence_mod.safe_display_channel_name = lambda ch: str(getattr(ch, "name", ""))
         stubs = {
             "discord": discord_mod,
             "aiohttp": aiohttp_mod,
             "aiohttp.web": aiohttp_web,
             "szeckbot": types.ModuleType("szeckbot"),
+            "szeckbot.audio": types.ModuleType("szeckbot.audio"),
+            "szeckbot.audio.persistence": audio_persistence_mod,
             "szeckbot.providers": types.ModuleType("szeckbot.providers"),
             "szeckbot.providers.models": providers_models_mod,
             "szeckbot.utils": types.ModuleType("szeckbot.utils"),

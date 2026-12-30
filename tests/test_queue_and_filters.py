@@ -130,6 +130,29 @@ def test_queue_fair_play_dedupe_leavecleanup_shuffle_and_loop() -> None:
     assert q.pop_previous() is not None
 
 
+def test_queue_pop_next_resets_stale_state_on_loop() -> None:
+    q = GuildQueue()
+    track = _track(1, requester=10)
+    track.pending_resume_position = 42.5
+    track.play_next = True
+    track.upvotes.add(99)
+    track.retry_count = 3
+    track.recovery_attempts = 2
+
+    repeated = q.pop_next(track, LoopMode.TRACK)
+    assert repeated is track
+    assert repeated.pending_resume_position == 0.0
+
+    track.pending_resume_position = 18.0
+    nxt = q.pop_next(track, LoopMode.QUEUE)
+    assert nxt is track
+    assert track.play_next is False
+    assert track.upvotes == set()
+    assert track.retry_count == 0
+    assert track.recovery_attempts == 0
+    assert track.pending_resume_position == 0.0
+
+
 def test_ffmpeg_options_and_extended_filtergraph() -> None:
     eq = normalize_eq_bands([20.0, -20.0, 3.5])
     assert len(eq) == 10

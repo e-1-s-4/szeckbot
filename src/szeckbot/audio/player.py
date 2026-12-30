@@ -3004,6 +3004,7 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
                 self._cleanup_active_source()
             else:
                 self._generation += 1
+                self._cleanup_active_source()
             clip_gen = self._generation
 
             done = asyncio.Event()

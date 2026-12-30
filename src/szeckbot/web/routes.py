@@ -133,6 +133,10 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             self.bot.config.public_url.rstrip("/"),
             *(o.rstrip("/") for o in self.bot.config.cors_origins if o.strip()),
         }
+        web_port = getattr(self.bot.config, "web_port", None)
+        if isinstance(web_port, int) and not isinstance(web_port, bool) and 1 <= web_port <= 65535:
+            allowed.add(f"http://localhost:{web_port}")
+            allowed.add(f"http://127.0.0.1:{web_port}")
         return is_origin_allowed(
             clean, allowed, has_client_id=bool(self.bot.config.discord_client_id)
         )
@@ -3419,8 +3423,14 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             )
 
         started_now, positions = await player.enqueue_and_play(chosen, vc_channel)
-        if apply_filter and plan.suggested_filter in FILTER_PRESETS:
+        filter_applied = False
+        if (
+            apply_filter
+            and plan.suggested_filter in FILTER_PRESETS
+            and can_control_track(member, player, settings)
+        ):
             await player.apply_filter(FILTER_PRESETS[plan.suggested_filter])
+            filter_applied = True
 
         await self.ws_hub.broadcast_state(gid, bot_index=player.bot_index)
         return web.json_response(
@@ -3428,6 +3438,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 "ok": True,
                 "moodLabel": plan.mood_label,
                 "suggestedFilter": plan.suggested_filter,
+                "filterApplied": filter_applied,
                 "startedNow": started_now,
                 "queuedCount": len(chosen),
                 "positions": positions,

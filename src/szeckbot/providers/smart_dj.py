@@ -318,7 +318,22 @@ async def plan_smart_dj(
             _verify_response_peer_ip(resp)
             if resp.status >= 400:
                 return fallback
-            raw = await resp.json(content_type=None)
+            max_bytes = 65536
+            raw_cl = resp.headers.get("Content-Length")
+            if raw_cl:
+                try:
+                    if int(raw_cl) > max_bytes:
+                        return fallback
+                except (TypeError, ValueError):
+                    pass
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.content.iter_chunked(8192):
+                total += len(chunk)
+                if total > max_bytes:
+                    return fallback
+                chunks.append(chunk)
+            raw = json.loads(b"".join(chunks).decode("utf-8", errors="replace"))
         choices = raw.get("choices") if isinstance(raw, dict) else None
         if not isinstance(choices, list) or not choices:
             return fallback

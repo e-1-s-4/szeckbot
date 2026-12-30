@@ -55,6 +55,7 @@ export interface SmartDjResponse {
   ok: boolean;
   moodLabel: string;
   suggestedFilter: string;
+  filterApplied?: boolean;
   startedNow: boolean;
   queuedCount: number;
   positions: number[];

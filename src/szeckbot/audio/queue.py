@@ -645,10 +645,15 @@ class GuildQueue:
     def pop_next(self, current: QueuedTrack | None, loop_mode: LoopMode) -> QueuedTrack | None:
         if current is not None:
             if loop_mode == LoopMode.TRACK:
+                current.pending_resume_position = 0.0
                 return current
             self.push_history(current)
             if loop_mode == LoopMode.QUEUE:
                 current.play_next = False
+                current.upvotes.clear()
+                current.retry_count = 0
+                current.recovery_attempts = 0
+                current.pending_resume_position = 0.0
                 self._items.append(current)
 
         if not self._items:
