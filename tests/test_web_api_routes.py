@@ -426,6 +426,7 @@ async def test_api_queue_playlists_favorites_settings_quiz_dj(bot_config: BotCon
         guild = bot.get_guild(4200)
         assert guild is not None
         channel = _FakeChannel(777)
+        channel.send = AsyncMock()  # type: ignore[attr-defined]
         guild.get_channel = lambda cid: channel if cid == 777 else None  # type: ignore[attr-defined]
         player = bot.players.get(4200)
         player.current = _track(1)
@@ -647,6 +648,10 @@ async def test_api_queue_playlists_favorites_settings_quiz_dj(bot_config: BotCon
             "/api/guilds/4200/settings", json={"idleFallbackType": "x"}, headers=admin
         )
         assert bad_fb.status == 400
+        bad_words = await client.patch(
+            "/api/guilds/4200/settings", json={"blockedWords": "not-a-list"}, headers=admin
+        )
+        assert bad_words.status == 400
         no_updates = await client.patch("/api/guilds/4200/settings", json={}, headers=admin)
         assert no_updates.status == 200
 

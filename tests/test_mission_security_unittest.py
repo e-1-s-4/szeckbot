@@ -433,9 +433,7 @@ class TestRound6Hardening(unittest.TestCase):
         q_src = (ROOT / "src/szeckbot/audio/queue.py").read_text(encoding="utf-8")
         tree = ast.parse(q_src)
         fn = next(
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.FunctionDef) and n.name == "pop_next"
+            n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "pop_next"
         )
         fn_src = ast.get_source_segment(q_src, fn) or ""
         self.assertIn("current.upvotes.clear()", fn_src)

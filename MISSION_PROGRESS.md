@@ -66,12 +66,13 @@
   - **State, resource & settings reliability (`A-41`–`A-43`)**: Reset stale loop fields in `GuildQueue.pop_next()` (`audio/queue.py`); closed SQLite connections cleanly if `Database.initialize()` fails in `connect()` (`db/database.py`); cleaned up leftover active FFmpeg sources unconditionally in `play_soundboard_clip()` (`audio/player.py`); rejected non-list `blockedWords`, verified `auditChannelId` supports `send`, and broadcast `settings_patch()` to all active orchestra `bot_index`es for the guild (`web/routes_settings_quiz.py`).
   - **SSRF, LLM bounds & standalone test fix (`A-44`–`A-45`)**: Added `socket.inet_aton()` normalization for decimal/hex/octal IPv4 literals and stripped `x-api-key`, `x-csrf-token`, and `x-szeckbot-proxy-token` on cross-origin redirects (`security/ssrf.py`); capped Smart DJ LLM JSON reads at 64 KiB (`providers/smart_dj.py`); added missing `szeckbot.audio.persistence` stub in `tests/test_principal_audit_unittest.py`.
   - **Tests added**: `test_queue_pop_next_resets_stale_state_on_loop` (`tests/test_queue_and_filters.py`), obfuscated IP literal + custom header redirect tests (`tests/test_security.py`), and `TestRound6Hardening` (`tests/test_mission_security_unittest.py`).
-  - **Verification (executed in this sandbox)**:
-    - `python3 -m py_compile` on all 14 modified Python files: exit `0`.
-    - `python3 scripts/check_sync.py`: **PASS** (zero drift: 27 presets, 55 top-level + 119 subcommands, 75 env keys, 8 locales / 263 keys).
-    - `python3 scripts/generate_command_registry.py --check`: **PASS**.
-    - `python3 scripts/validate_i18n.py`: **PASS** (8 locales, 263 keys; 7 non-English marked UNREVIEWED machine-translated).
-    - `PYTHONPATH=src python3 scripts/verify_audio_harness.py`: **PASS** (all 27 presets, speed scaling, HTTP 403/429/redirect/truncate/stall, 15 rapid cycles, 0 orphans).
-    - `PYTHONPATH=src python3 -m unittest tests/test_principal_audit_unittest.py tests/test_mission_security_unittest.py`: **25/25 OK** (1.094s; `TestWebSocketOverlaySafety` and `TestRound6Hardening` passing).
-    - Frontend: `npm test` (**35/35 pass**), `npx tsc --noEmit` (**0 errors**), `npm run lint` (**0 errors, 0 warnings**), `NODE_ENV=production npm run build` (**pass**).
-    - **Not run / unavailable in this container**: Python 3.12+ runtime (PEP 695 `[T]` modules intentionally preserved for `>=3.12,<3.15`), `pytest`, `ruff`, `mypy`, `pip-audit`, `deno`, `docker`, `npm audit` (no `package-lock.json`; sandbox keeps `bun.lock`), and live Discord/OAuth/Lavalink credentials.
+  - **Verification (Python 3.12.16 venv via `uv` at `/tmp/szeckbot-venv` + FFmpeg 4.4.2 + Node 22.24.0)**:
+    - `python -m discord --version`: `Python 3.12.16`, `discord.py v2.7.1`, `aiohttp v3.14.5`, `davey v0.1.7`.
+    - `szeckbot check-config --offline`: exit `0` (**9 OK, 1 WARN**: `deno` not found, using Node `v22.24.0` explicit EJS fallback).
+    - `ruff check .`: All checks passed (exit `0`).
+    - `ruff format --check .`: 229 files already formatted (exit `0`, after formatting `tests/test_mission_security_unittest.py`).
+    - `mypy src/szeckbot`: Success: no issues found in 94 source files (exit `0`).
+    - `pytest --cov=szeckbot --cov-report=term-missing:skip-covered`: **594 passed, 3 failed, 2 subtests passed, 79% coverage** on initial run; after updating two test mocks (`tests/test_smart_dj_moderation_i18n.py` for streaming `content.iter_chunked()` + >64 KiB fallback check, and `tests/test_web_api_routes.py` for sendable fake audit channel `777` + non-list `blockedWords` 400 check), targeted re-run passed **80/80** (1.97s). Only remaining failure is the known sandbox artifact `tests/test_phase1_regressions.py::test_frontend_uses_npm_lockfile_clean_metadata_and_no_unused_deps` (no `package-lock.json`; sandbox keeps `bun.lock`).
+    - `pip-audit`: 1 known upstream advisory (`pillow 13.0.0 CVE-2026-137940`, no fix released; `ImageMath` never imported).
+    - Scripts & frontend: `scripts/check_sync.py` (zero drift), `scripts/generate_command_registry.py --check` (OK), `scripts/validate_i18n.py` (pass), `scripts/verify_audio_harness.py` (pass), `npm test` (35/35), `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors/warnings), `NODE_ENV=production npm run build` (pass).
+    - **Still unavailable in this container**: `docker` daemon, `deno`, `package-lock.json` (`npm audit`), and live Discord/OAuth/Lavalink credentials.

@@ -54,8 +54,19 @@ async def test_smart_dj_llm_enhancer_and_ssrf_fallback(monkeypatch: pytest.Monke
     assert plan_private.suggested_filter == "nightcore"
 
     # Mocked valid HTTPS LLM JSON response
+    class _FakeContent:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        async def iter_chunked(self, size: int) -> Any:
+            for i in range(0, len(self._data), size):
+                yield self._data[i : i + size]
+
     class _FakeResp:
-        status = 200
+        def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+            self.status = 200
+            self.headers = headers or {}
+            self.content = _FakeContent(body)
 
         async def __aenter__(self) -> _FakeResp:
             return self
@@ -63,27 +74,32 @@ async def test_smart_dj_llm_enhancer_and_ssrf_fallback(monkeypatch: pytest.Monke
         async def __aexit__(self, *args: Any) -> None:
             return None
 
-        async def json(self, content_type: Any = None) -> dict[str, Any]:
-            return {
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "queries": ["Daft Punk Veridis Quo", "Kavinsky Nightcall"],
-                                    "suggested_filter": "vaporwave",
-                                    "mood_label": "Neon Night Drive",
-                                    "energy_level": "medium",
-                                }
-                            )
-                        }
+    payload_bytes = json.dumps(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "queries": ["Daft Punk Veridis Quo", "Kavinsky Nightcall"],
+                                "suggested_filter": "vaporwave",
+                                "mood_label": "Neon Night Drive",
+                                "energy_level": "medium",
+                            }
+                        )
                     }
-                ]
-            }
+                }
+            ]
+        }
+    ).encode("utf-8")
 
     class _FakeSession:
+        def __init__(self, body: bytes, headers: dict[str, str] | None = None) -> None:
+            self._body = body
+            self._headers = headers
+
         def post(self, *args: Any, **kwargs: Any) -> _FakeResp:
-            return _FakeResp()
+            return _FakeResp(self._body, self._headers)
 
     async def fake_validate(url: str) -> str:
         return url
@@ -91,7 +107,7 @@ async def test_smart_dj_llm_enhancer_and_ssrf_fallback(monkeypatch: pytest.Monke
     monkeypatch.setattr("szeckbot.providers.smart_dj.validate_http_url_async", fake_validate)
     plan_ok = await plan_smart_dj(
         "midnight synth drive",
-        session=_FakeSession(),  # type: ignore[arg-type]
+        session=_FakeSession(payload_bytes),  # type: ignore[arg-type]
         endpoint="https://llm.example.com/v1/chat/completions",
         api_key="test-key",
     )
@@ -99,6 +115,15 @@ async def test_smart_dj_llm_enhancer_and_ssrf_fallback(monkeypatch: pytest.Monke
     assert plan_ok.suggested_filter == "vaporwave"
     assert plan_ok.mood_label == "Neon Night Drive"
     assert plan_ok.search_queries == ("Daft Punk Veridis Quo", "Kavinsky Nightcall")
+
+    # Oversized LLM response body (>64 KiB) must fall back to deterministic planning
+    plan_oversized = await plan_smart_dj(
+        "midnight synth drive",
+        session=_FakeSession(b"x" * 70000),  # type: ignore[arg-type]
+        endpoint="https://llm.example.com/v1/chat/completions",
+        api_key="test-key",
+    )
+    assert plan_oversized.used_llm is False
 
 
 async def test_skip_signal_downweights_autoplay_candidates(bot_config: BotConfig) -> None:
