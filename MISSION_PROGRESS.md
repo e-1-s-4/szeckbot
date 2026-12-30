@@ -51,5 +51,15 @@
   - **SQLite URI encoding (`A-34`)**: URL-encoded `backup_file.resolve()` in `src/szeckbot/__main__.py:restore_sqlite_db()`.
   - **Readiness probe (`A-35`)**: Enriched `/ready` in `src/szeckbot/web/routes.py` with `dbOk` (`SELECT 1`), `loopLagMs`, and optional `lavalinkHealthy`.
   - **Sidecar & proxy hygiene (`A-36`)**: Pinned commented `bgutil-pot` in `docker-compose.yml` to `2.0.2` with unauthenticated/localhost warning, added `0.0.0.0` PO-token host check in `src/szeckbot/diagnostics.py`, and guarded `Number.isFinite` on `Content-Length` in `app/api/bot/[...path]/route.ts`.
-  - **Verification (this sandbox)**: `npm test` (35/35), `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors/warnings), `NODE_ENV=production npm run build` (pass), `scripts/validate_i18n.py` (pass), `scripts/check_sync.py` (zero drift), `scripts/generate_command_registry.py --check` (OK), `scripts/verify_audio_harness.py` (all 27 presets + redirects + stalls + 0 orphans pass), targeted Python 3.11 module/AST checks (pass). `pytest`/`ruff`/`mypy`/`pip-audit`/`deno`/`docker`/`npm audit` (missing `package-lock.json`, container has `bun.lock`) could not run in this sandbox.
+  - **Verification (Python 3.12.16 venv via `uv` at `/tmp/szeckbot-venv` + FFmpeg 4.4.2 + Node 22.24.0)**:
+    - `python -m discord --version`: `Python 3.12.16`, `discord.py v2.7.1`, `aiohttp v3.14.5`, `davey v0.1.7`.
+    - `szeckbot check-config --offline`: exit `0` (**9 OK, 1 WARN**: `deno` not installed, using Node `v22.24.0` explicit EJS fallback; `channel_obfuscation` strict flag bit 17 OK; `yt-dlp 2026.12.12 + yt-dlp-ejs` OK; `libopus 1.3.1` OK; `davey 0.1.7 + PyNaCl` OK).
+    - `ruff check .`: All checks passed (exit `0`).
+    - `ruff format --check .`: 229 files already formatted (exit `0`).
+    - `mypy src/szeckbot`: Success: no issues found in 94 source files (exit `0`).
+    - `pytest --cov=szeckbot --cov-report=term-missing:skip-covered`: **587 passed, 1 failed, 2 subtests passed, 79% coverage** (only failure: `tests/test_phase1_regressions.py::test_frontend_uses_npm_lockfile_clean_metadata_and_no_unused_deps` due to sandbox `bun.lock` / missing `package-lock.json`).
+    - `pip-audit --ignore-vuln CVE-2026-137940`: exit `0` (no known vulnerabilities found; 1 ignored advisory for `pillow 13.0.0`, no upstream fix released, `ImageMath` never imported).
+    - Frontend & scripts: `npm test` (35/35), `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors/warnings), `NODE_ENV=production npm run build` (pass), `scripts/validate_i18n.py` (pass), `scripts/check_sync.py` (zero drift), `scripts/generate_command_registry.py --check` (OK), `scripts/verify_audio_harness.py` (all 27 presets + redirects + stalls + 0 orphans pass).
+    - Still unavailable in this sandbox: `docker` daemon, `deno`, `package-lock.json` (`npm audit` returns `ENOLOCK`), and live Discord/OAuth/Lavalink credentials.
+
 
