@@ -33,7 +33,7 @@ docker compose logs -f szeckbot
 Pin a specific release in `.env`:
 
 ```env
-SZECKBOT_IMAGE_TAG=v2.7.0
+SZECKBOT_IMAGE_TAG=v2.8.0
 ```
 
 ## Building From Source (Optional)

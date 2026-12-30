@@ -163,9 +163,9 @@ function readAppVersion(cwd: string): string {
   try {
     const toml = fs.readFileSync(path.join(cwd, "pyproject.toml"), "utf-8");
     const m = toml.match(/^\s*version\s*=\s*"([^"]+)"/m);
-    return m?.[1]?.trim() || "2.7.0";
+    return m?.[1]?.trim() || "2.8.0";
   } catch {
-    return "2.7.0";
+    return "2.8.0";
   }
 }
 

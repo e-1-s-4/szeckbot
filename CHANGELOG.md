@@ -2,18 +2,24 @@
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-30
+
 ### Added
 - **Podcast RSS/Atom playback (`docs/podcasts.md`):** `/podcast episodes|play|latest|progress|reset` with SSRF-safe RSS 2.0/RSS 1.0/Atom parsing, per-user SQLite resume positions (`podcast_progress`), privacy export/delete integration, source/moderation/queue/DJ enforcement, and browser listen-along eligibility.
 - **ListenBrainz scrobbling (`docs/listenbrainz.md`):** `/listenbrainz link|unlink|status|scrobbling` with private-modal user token linking, encrypted SecretBox storage and relink detection, listener-aware Now Playing/listens reusing scrobble eligibility, privacy export/delete support, and strict `api.listenbrainz.org` SSRF checks.
 - **Opt-in weekly server recaps (`docs/weekly-recap.md`):** `/setup weeklyrecap` and dashboard **Weekly Recap Channel ID** setting, Monday 09:00 UTC delivery with a 48-hour catch-up window, idempotent per-guild/week tracking, quiet-week skipping, localized embeds, and audit logging.
+- **Dynamic bot presence & custom text status (`src/szeckbot/presence.py`, `src/szeckbot/bot.py`):** Rate-limit-safe presence controller rotating every 45 seconds between dynamic **Listening** activity and a **Custom Status** text line (active track/artist for a single player without leaking guild/channel names, aggregate counts across multiple servers, and idle feature highlights).
+- **Discord Embedded Activity Rich Presence (`lib/discord-activity-presence.ts`, `lib/discord-activity.ts`, `components/activity/ActivityApp.tsx`):** Requests `rpc.activities.write` (falling back gracefully to `identify` + `guilds`), updates `setActivity` with track metadata, HTTPS artwork, synced timestamps, active filter/provider label, and party listener count (omitted for obfuscated channels), deduplicated and throttled to every 3 seconds.
+- **README demo GIF:** Added centered Discord Activity/playback demo GIF before **Why Szeckbot?** in `README.md`.
 
 ### Fixed
+- **Round 6 audit & hardening (`A-37`–`A-45`):** Guarded `POST /api/guilds/{guild_id}/dj` `applyFilter` with `can_control_track` and returned `filterApplied` (+ dashboard/Activity notices); normalized `_proxy_to_next()` `raw_path` and preserved multi-value headers via `CIMultiDict`; included custom `config.web_port` in REST/WS origin allowlists and timed out initial WS snapshot sends; changed `SessionManager._prune_expired()` to evict the earliest-expiring session; reset stale loop fields in `GuildQueue.pop_next()`; closed SQLite connections if `Database.initialize()` fails in `connect()`; cleaned up leftover active FFmpeg sources unconditionally in `play_soundboard_clip()`; rejected non-list `blockedWords`, verified `auditChannelId` is sendable, and broadcast `settings_patch()` to all active orchestra `bot_index`es; normalized decimal/hex/octal IPv4 literals via `socket.inet_aton()` and stripped `x-api-key`, `x-csrf-token`, and `x-szeckbot-proxy-token` on cross-origin redirects; capped Smart DJ LLM JSON reads at 64 KiB; and fixed the `TestWebSocketOverlaySafety` stub in `tests/test_principal_audit_unittest.py`.
 - Fixed the cross-server listening-history and host-diagnostics leak in `app/api/status/route.ts` and `components/dashboard/TelemetryPanel.tsx` (`lib/status-access.ts`, `lib/status-access.test.ts`): host diagnostics (`env`, `binaries`, DB counts/path, full heartbeat timestamps) are now bot-owner only; `SZECKBOT_PUBLIC_STATUS=true` never includes listening history; listening history uses Python's guild-scoped `GET /api/top-songs?limit=5`.
 - Hardened `/metrics` (`src/szeckbot/web/routes.py`) to reject loopback bypasses with proxy forwarding headers and require the bot owner remotely; redacted internal node fields (`uri`, `players`, `playingPlayers`, `assignedGuilds`, `lastError`) from `/api/lavalink` (`src/szeckbot/web/routes_lavalink.py`) for non-owner viewers.
 - Hardened `DirectStreamProvider` (`src/szeckbot/providers/direct_provider.py`) so `_probe_audio_headers` raises `TrackUnavailableError` immediately on `SSRFError` without retrying `GET` (keeping direct `SSRFError` propagation on `from_attachment`), hardened `RadioProvider` (`src/szeckbot/providers/radio_provider.py`) bitrate parsing and `SSRFError` handling, switched `MoreMenuView._on_favorite` (`src/szeckbot/ui/player_card.py`) to atomic `toggle_favorite` with `ValueError` cap feedback, preserved playback position on empty-VC pause failure in `GuildPlayer.evaluate_voice_presence` (`src/szeckbot/audio/player.py`), and cleared the ESLint warning in `app/page.tsx:405` (`tests/test_mission_security_unittest.py`).
 - Fixed the five reproduced mission bugs (sleep-timer self-cancel, queue undo corrupting later modifications, vote precedence/fair-queue reordering, blank/insecure `/api/now-playing`, and loopback auth bypass) and hardened lockdown parity, view follow-ups/permissions, yt-dlp error classification, locale CHECK migrations, corrupt snapshot/settings recovery, privacy playlist/session deletion, playlist SSRF validation, and proxy client-IP token forwarding.
 
-## [2.7.0] - 2026-12-29 (PRE-RELEASE)
+## [2.7.0] - 2026-12-30
 
 ### Added
 - **YouTube resilience (`docs/youtube.md`):**
@@ -44,8 +50,9 @@
 - Preserved `davey>=0.1.7,<0.2` and `typescript@5.9.3` pins, SSRF protections, source policy enforcement, SecretBox encryption, and owner RBAC.
 
 ### Verification Status
-- **Offline-verified:** i18n JSON validator (`scripts/validate_i18n.py`), command registry sync, Python syntax checks on new/modified modules, TypeScript `tsc`, ESLint, `npm test`, and Next.js production build (see final verification output for container-specific results).
-- **Not yet verified live (live test pending):** Real Discord voice playback & auto-rejoin, live YouTube cookies/PO-token/proxy/fallback requests, `yt-dlp` GitHub Releases binary download/swap, multi-arch `docker buildx` push to GHCR, native-speaker review of the 7 non-English locales, and live Discord attachment upload/WS playlist sync.
+- **Live-verified (reported 2026-12-30):** Maintainer confirmed live Discord verification passed.
+- **Offline-verified:** i18n JSON validator (`scripts/validate_i18n.py`), command registry sync, `ruff`, `mypy`, `pytest` (Python 3.12), TypeScript `tsc`, ESLint, `npm test`, and Next.js production build.
+- **Pending external/optional sign-off:** Multi-arch `docker buildx` push to GHCR via GitHub Actions, native-speaker review of the 7 non-English locales, `package-lock.json` sync in git/CI, and any unconfigured optional integrations (e.g., Spotify/Last.fm/ListenBrainz/PO-token sidecar).
 
 ## [2.6.0] - 2026-12-26
 

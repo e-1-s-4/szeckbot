@@ -1,5 +1,7 @@
 # Live Verification Checklist (`docs/LIVE_VERIFICATION.md`)
 
+> **Status (2026-12-30):** Live Discord verification confirmed by the maintainer. Re-run this checklist before future releases when changing voice, OAuth, or Activity behavior.
+
 Use this 2-minute checklist on a staging host with a real `DISCORD_TOKEN` to produce verifiable, secret-free release proof before tagging a stable release.
 
 ## 1. Automated Probe Script
@@ -33,13 +35,13 @@ Record pass/fail for each check in your release notes:
 ## 3. Publish & Verify Multi-Arch GHCR Release
 
 ```bash
-git tag -a v2.7.0 -m "Release v2.7.0"
-git push origin v2.7.0
+git tag -a v2.8.0 -m "Release v2.8.0"
+git push origin v2.8.0
 ```
 
 Verify in GitHub Actions that **Docker Publish** publishes:
 - `ghcr.io/e-1-s-4/szeckbot:latest`
 - `ghcr.io/e-1-s-4/szeckbot:yt-dlp-latest`
-- `ghcr.io/e-1-s-4/szeckbot:v2.7.0`
-- `ghcr.io/e-1-s-4/szeckbot:2.7`
-- `ghcr.io/e-1-s-4/szeckbot:v2.7.0-yt-dlp-<version>`
+- `ghcr.io/e-1-s-4/szeckbot:v2.8.0`
+- `ghcr.io/e-1-s-4/szeckbot:2.8`
+- `ghcr.io/e-1-s-4/szeckbot:v2.8.0-yt-dlp-<version>`

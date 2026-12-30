@@ -287,7 +287,7 @@ export async function handleMockBotRequest(
       body: {
         ok: true,
         mockMode: true,
-        version: "2.7.0",
+        version: "2.8.0",
         botReady: true,
         audioBackend: "ffmpeg",
         activePlayers: 1,

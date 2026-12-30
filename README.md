@@ -16,7 +16,7 @@
 DAVE E2EE voice · 27 DSP presets · 10-band EQ · Synced lyrics · Web console · Discord Activity
 
 [![CI](https://img.shields.io/github/actions/workflow/status/e-1-s-4/szeckbot/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/e-1-s-4/szeckbot/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/version-2.7.0-success?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/version-2.8.0-success?style=flat-square)](CHANGELOG.md)
 [![GHCR](https://img.shields.io/badge/GHCR-multi--arch-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/e-1-s-4/szeckbot/pkgs/container/szeckbot)
 [![Python](https://img.shields.io/badge/Python-3.12%E2%80%933.14-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=nextdotjs&logoColor=white)](package.json)

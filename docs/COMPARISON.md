@@ -3,7 +3,7 @@
 **Checked:** 2026-12-29  
 **Policy:** Every non-`unknown` cell cites a source inspected on the check date. Unverified cells are marked `unknown` rather than guessed.
 
-| Feature | Szeckbot (2.7.0) | arif-banai/MusicBot | museofficial/muse | umutxyp/MusicBot | Cog-Creators/Red-DiscordBot | chenmmh/dcdj |
+| Feature | Szeckbot (2.8.0) | arif-banai/MusicBot | museofficial/muse | umutxyp/MusicBot | Cog-Creators/Red-DiscordBot | chenmmh/dcdj |
 | --- | --- | --- | --- | --- | --- | --- |
 | Primary language | Python 3.12–3.14 + Next.js/TS | Java | TypeScript | Node.js / Discord.js v14 | Python | Rust + React/TS |
 | Voice engine | FFmpeg (DAVE via `davey>=0.1.7,<0.2`) + optional Lavalink v4.3 | Lavaplayer + optional `yt-dlp` | Direct / `yt-dlp` | Lavalink client (`lavalink-client` / Shoukaku) | Managed or external Lavalink (`Red-Lavalink`) | Rust audio server |

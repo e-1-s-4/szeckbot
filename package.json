@@ -1,6 +1,6 @@
 {
   "name": "szeckbot",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "Companion web console and Discord Activity for Szeckbot",
   "license": "MIT",
   "private": true,
