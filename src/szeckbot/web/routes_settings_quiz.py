@@ -282,10 +282,16 @@ class SettingsQuizRoutesMixin:
                     {"error": "auditChannelId must be a valid numeric channel ID."}, status=400
                 )
             else:
+                from szeckbot.audio.persistence import is_accessible_guild_channel
+
                 audit_cid = int(raw_audit)
-                if guild.get_channel(audit_cid) is None:
+                audit_channel = guild.get_channel(audit_cid)
+                if audit_channel is None or not is_accessible_guild_channel(
+                    audit_channel, getattr(guild, "me", None)
+                ):
                     return web.json_response(
-                        {"error": "Audit channel does not exist in this server."}, status=400
+                        {"error": "Audit channel does not exist or is inaccessible to Szeckbot."},
+                        status=400,
                     )
                 updates["audit_channel_id"] = audit_cid
         if "weeklyRecapChannelId" in body:
@@ -298,11 +304,19 @@ class SettingsQuizRoutesMixin:
                     status=400,
                 )
             else:
+                from szeckbot.audio.persistence import is_accessible_guild_channel
+
                 recap_cid = int(raw_recap)
                 recap_channel = guild.get_channel(recap_cid)
-                if recap_channel is None or not hasattr(recap_channel, "send"):
+                if (
+                    recap_channel is None
+                    or not hasattr(recap_channel, "send")
+                    or not is_accessible_guild_channel(recap_channel, getattr(guild, "me", None))
+                ):
                     return web.json_response(
-                        {"error": "Weekly recap channel does not exist in this server."},
+                        {
+                            "error": "Weekly recap channel does not exist or is inaccessible to Szeckbot."
+                        },
                         status=400,
                     )
                 updates["weekly_recap_channel_id"] = recap_cid

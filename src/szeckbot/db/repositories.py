@@ -2482,6 +2482,9 @@ class UserPreferencesRepository:
             await self._db.conn.execute(
                 "UPDATE playlist_items SET added_by = 0 WHERE added_by = ?", (user_id,)
             )
+            await self._db.conn.execute(
+                "UPDATE guild_soundboard_clips SET added_by = 0 WHERE added_by = ?", (user_id,)
+            )
             for tbl, col in (
                 ("play_history", "user_id"),
                 ("favorites", "user_id"),

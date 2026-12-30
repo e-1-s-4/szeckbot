@@ -601,7 +601,8 @@ class SpotifyCog(commands.GroupCog, name="spotify", description="Link Spotify pl
             notes.append(f"{skipped_blocked} blocked")
         if skipped_duration:
             notes.append(f"{skipped_duration} over duration limit")
-        note_line = f"\n-# Skipped: {' \u00b7 '.join(notes)}" if notes else ""
+        sep = " \u00b7 "
+        note_line = f"\n-# Skipped: {sep.join(notes)}" if notes else ""
         verb = translate(
             "spotify_verb_started" if started_now else "spotify_verb_queued", locale=loc
         )

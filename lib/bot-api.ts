@@ -166,6 +166,7 @@ export interface PlayerStatePayload {
   voiceChannel: {
     id: string;
     name: string;
+    obfuscated?: boolean;
     members: Array<{
       id: string;
       name: string;

@@ -40,6 +40,7 @@ _PROXY_SKIP_REQ_HEADERS = frozenset(
         "transfer-encoding",
         "upgrade",
         "host",
+        "x-szeckbot-proxy-token",
     }
 )
 _PROXY_SKIP_RESP_HEADERS = frozenset(
@@ -281,9 +282,18 @@ class WebServerManager:
     async def start(self) -> None:
         if self._runner is not None:
             return
-        if not self.bot.config.session_secret and self.bot.config.public_url.startswith("https://"):
+        raw_secret = (self.bot.config.session_secret or "").strip()
+        weak_placeholders = {"changeme", "secret", "password", "default", "youshallnotpass", "test"}
+        if not raw_secret and (
+            self.bot.config.public_url.startswith("https://")
+            or bool(self.bot.config.discord_client_id)
+        ):
             logger.warning(
                 "SZECKBOT_SESSION_SECRET is unset; using an ephemeral secret that invalidates sessions on restart."
+            )
+        elif raw_secret and (len(raw_secret) < 32 or raw_secret.lower() in weak_placeholders):
+            logger.warning(
+                "SZECKBOT_SESSION_SECRET is weak or shorter than 32 characters; generate one with `python -c \"import secrets; print(secrets.token_urlsafe(32))\"`."
             )
         db = getattr(self.bot, "db", None)
         if db is not None and getattr(self.sessions, "persistent", False):

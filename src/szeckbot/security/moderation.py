@@ -104,7 +104,9 @@ async def log_audit_event(
     if channel is None:
         with contextlib.suppress(Exception):
             channel = await bot.fetch_channel(settings.audit_channel_id)
-    if not isinstance(channel, discord.abc.Messageable):
+    from szeckbot.audio.persistence import is_obfuscated_channel
+
+    if not isinstance(channel, discord.abc.Messageable) or is_obfuscated_channel(channel):
         return
 
     from szeckbot.ui.embeds import info_embed

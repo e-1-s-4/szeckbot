@@ -13,6 +13,7 @@ import aiohttp
 import discord
 from aiohttp import web
 
+from szeckbot.audio.persistence import is_obfuscated_channel, safe_display_channel_name
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.utils.permissions import (
     can_control_track,
@@ -209,11 +210,12 @@ async def _serialize_base_guild_state(
             "userVoted": False,
         },
         "voiceChannel": (
-            {
-                "id": str(vc_chan.id),
-                "name": getattr(vc_chan, "name", "Voice Channel"),
+            (lambda _vc: {
+                "id": str(_vc.id),
+                "name": safe_display_channel_name(_vc, fallback="Voice Channel"),
+                "obfuscated": is_obfuscated_channel(_vc),
                 "members": members_list,
-            }
+            })(vc_chan)
             if vc_chan is not None
             else None
         ),

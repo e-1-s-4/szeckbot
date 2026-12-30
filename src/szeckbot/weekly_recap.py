@@ -159,14 +159,25 @@ async def send_due_weekly_recaps(bot: Any, *, now: datetime | None = None) -> in
                     guild_id,
                 )
                 continue
+            from szeckbot.audio.persistence import is_obfuscated_channel
+
+            if is_obfuscated_channel(channel):
+                logger.debug(
+                    "Weekly recap channel %s is obfuscated for guild %s; skipping",
+                    channel_id,
+                    guild_id,
+                )
+                continue
             me = getattr(guild, "me", None)
             if me is not None and hasattr(channel, "permissions_for"):
                 perms = channel.permissions_for(me)
                 if not (
-                    getattr(perms, "send_messages", False) and getattr(perms, "embed_links", False)
+                    getattr(perms, "view_channel", True)
+                    and getattr(perms, "send_messages", False)
+                    and getattr(perms, "embed_links", False)
                 ):
                     logger.debug(
-                        "Missing send/embed permission for weekly recap channel %s in guild %s",
+                        "Missing view/send/embed permission for weekly recap channel %s in guild %s",
                         channel_id,
                         guild_id,
                     )

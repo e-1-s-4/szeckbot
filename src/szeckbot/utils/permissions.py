@@ -80,10 +80,18 @@ def compute_vote_skip_threshold(
 ) -> int:
     if voice_channel is None:
         return 1
+    members = getattr(voice_channel, "members", None) or ()
     eligible = [
         m
-        for m in voice_channel.members
-        if not m.bot and (m.voice is None or (not m.voice.deaf and not m.voice.self_deaf))
+        for m in members
+        if not getattr(m, "bot", False)
+        and (
+            getattr(m, "voice", None) is None
+            or (
+                not getattr(m.voice, "deaf", False)
+                and not getattr(m.voice, "self_deaf", False)
+            )
+        )
     ]
     count = max(1, len(eligible))
     clamped_ratio = max(0.1, min(1.0, ratio))
@@ -103,10 +111,18 @@ def prune_vote_skips(
     if voice_channel is None:
         player.vote_skips.clear()
         return 0
+    members = getattr(voice_channel, "members", None) or ()
     eligible_ids = {
         int(m.id)
-        for m in voice_channel.members
-        if not m.bot and (m.voice is None or (not m.voice.deaf and not m.voice.self_deaf))
+        for m in members
+        if not getattr(m, "bot", False)
+        and (
+            getattr(m, "voice", None) is None
+            or (
+                not getattr(m.voice, "deaf", False)
+                and not getattr(m.voice, "self_deaf", False)
+            )
+        )
     }
     if eligible_ids:
         player.vote_skips.intersection_update(eligible_ids)
@@ -131,7 +147,8 @@ def can_control_track(
     if vc is not None:
         chan: Any = getattr(vc, "channel", None)
         if chan is not None:
-            human_members = [m for m in chan.members if not m.bot]
+            members = getattr(chan, "members", None) or ()
+            human_members = [m for m in members if not getattr(m, "bot", False)]
             if len(human_members) == 1 and human_members[0].id == member.id:
                 return True
     return False

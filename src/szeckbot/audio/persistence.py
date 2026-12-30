@@ -50,16 +50,54 @@ def safe_resolve_guild_channel(guild: Any, channel_id: int | None) -> Any | None
     return chan
 
 
+CHANNEL_OBFUSCATED_FLAG = 1 << 17
+_OBFUSCATED_NAME_SENTINELS = frozenset({"___hidden___"})
+
+
 def is_obfuscated_channel(channel: Any) -> bool:
-    """Detect partial/redacted channel objects returned without VIEW_CHANNEL access."""
+    """Detect obfuscated/redacted channel objects under Discord's Nov-16 Private Channel Obfuscation."""
     if channel is None:
         return True
     if bool(getattr(channel, "obfuscated", False)):
         return True
+    raw_flags = getattr(channel, "flags", None)
+    if raw_flags is not None:
+        flags_val = getattr(raw_flags, "value", raw_flags)
+        if isinstance(flags_val, int) and not isinstance(flags_val, bool):
+            if flags_val & CHANNEL_OBFUSCATED_FLAG:
+                return True
     if not hasattr(channel, "name"):
         return False
     name = getattr(channel, "name", None)
-    return not isinstance(name, str) or not name.strip()
+    if not isinstance(name, str) or not name.strip():
+        return True
+    return name.strip().lower() in _OBFUSCATED_NAME_SENTINELS
+
+
+def safe_display_channel_name(channel: Any, *, fallback: str = "Voice Channel") -> str:
+    """Return a non-obfuscated display name for a guild channel, falling back cleanly."""
+    if is_obfuscated_channel(channel):
+        return fallback
+    raw = getattr(channel, "name", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return fallback
+
+
+def is_accessible_guild_channel(channel: Any, bot_member: Any | None = None) -> bool:
+    """Return True when a guild channel is non-obfuscated and viewable by bot_member (if provided)."""
+    if is_obfuscated_channel(channel):
+        return False
+    if bot_member is None:
+        return True
+    perms_fn = getattr(channel, "permissions_for", None)
+    if not callable(perms_fn):
+        return True
+    try:
+        perms = perms_fn(bot_member)
+    except Exception:
+        return False
+    return bool(getattr(perms, "view_channel", True))
 
 
 def has_voice_permissions(channel: Any, bot_member: Any) -> bool:

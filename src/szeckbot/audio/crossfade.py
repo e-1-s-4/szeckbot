@@ -109,7 +109,13 @@ class CrossfadeAudioSource(discord.AudioSource):
     ) -> None:
         self._outgoing: discord.AudioSource | None = outgoing
         self._incoming = incoming
-        duration = max(0.1, min(8.0, float(crossfade_seconds)))
+        try:
+            raw_duration = float(crossfade_seconds)
+        except (TypeError, ValueError):
+            raw_duration = 0.1
+        if not math.isfinite(raw_duration):
+            raw_duration = 0.1
+        duration = max(0.1, min(8.0, raw_duration))
         self._total_frames = max(5, round(duration * _FRAMES_PER_SECOND))
         self._frame_idx = 0
         self._last_in_gain = 1.0

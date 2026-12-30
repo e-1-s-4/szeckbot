@@ -201,6 +201,31 @@ def test_token_redaction_and_log_filter() -> None:
     assert "my-secret-token-xyz" not in str(record.args)
 
 
+def test_redact_secrets_covers_proxy_headers_and_query_tokens() -> None:
+    sample = (
+        "proxy=http://alice:hunter2@proxy.example.com:8080\n"
+        "Cookie: sid=abc123; csrf=xyz789\n"
+        "Set-Cookie: __Host-sess=secretcookie; HttpOnly; Secure\n"
+        "X-Szeckbot-Proxy-Token: internal-proxy-secret\n"
+        "X-CSRF-Token: csrf-secret-val\n"
+        "https://rr1.example.com/videoplayback?po_token=POT123&gvs_token=GVS456&sig=SIG789&mime=audio"
+    )
+    masked = redact_secrets(sample)
+    for leaked in (
+        "hunter2",
+        "abc123",
+        "xyz789",
+        "secretcookie",
+        "internal-proxy-secret",
+        "csrf-secret-val",
+        "POT123",
+        "GVS456",
+        "SIG789",
+    ):
+        assert leaked not in masked
+    assert "mime=audio" in masked
+
+
 def test_sanitize_helpers_and_thumbnail_validation() -> None:
     assert sanitize_input_text("hello\x00\nworld\x7f") == "helloworld"
     assert sanitize_header_value('Mozilla/5.0 "Evil"\r\n;foo\\bar') == "Mozilla/5.0 Evilfoobar"

@@ -725,6 +725,23 @@ def run_preflight(
                     required=backend == "lavalink",
                 )
             )
+            weak_nodes = [
+                s.uri
+                for s in specs
+                if (s.password or "").strip().lower() in _WEAK_SECRET_VALUES
+            ]
+            if weak_nodes:
+                checks.append(
+                    DiagnosticCheck(
+                        name="lavalink_auth",
+                        status="warn",
+                        detail=(
+                            f"Default or weak Lavalink password configured on {len(weak_nodes)} "
+                            "node(s); rotate LAVALINK_SERVER_PASSWORD before exposing externally."
+                        ),
+                        required=False,
+                    )
+                )
         else:
             checks.append(
                 DiagnosticCheck(
@@ -762,7 +779,7 @@ def run_preflight(
     davey_status, davey_detail = check_davey_compatibility()
     if davey_status == "fail" and not ffmpeg_required:
         davey_status = "warn"
-        davey_detail = f"{davey_detail} (handled remotely by Lavalink v4.2.0+)"
+        davey_detail = f"{davey_detail} (handled remotely by Lavalink v4.2.0+ / v4.3.0)"
     checks.append(
         DiagnosticCheck(
             name="dave_e2ee",
@@ -897,21 +914,96 @@ def run_preflight(
             )
         )
 
-    session_secret = getattr(config, "session_secret", "")
-    if ((lastfm_key and lastfm_secret) or (spotify_id and spotify_secret)) and not session_secret:
-        checks.append(
-            DiagnosticCheck(
-                name="session_secret",
-                status="warn",
-                detail=(
-                    "SZECKBOT_SESSION_SECRET is not set; Last.fm/Spotify linked-account "
-                    "encryption requires it so rotating DISCORD_TOKEN will not break links."
-                ),
-                required=False,
-            )
+    session_secret = str(getattr(config, "session_secret", "") or "")
+    oauth_configured = bool(getattr(config, "discord_client_id", ""))
+    public_url = str(getattr(config, "public_url", "") or "").strip().lower()
+    session_check = evaluate_session_secret(
+        session_secret,
+        required_for_features=bool(
+            (lastfm_key and lastfm_secret)
+            or (spotify_id and spotify_secret)
+            or oauth_configured
+            or public_url.startswith("https://")
+        ),
+    )
+    if session_check is not None:
+        checks.append(session_check)
+
+    obf_status, obf_detail = check_channel_obfuscation_readiness()
+    checks.append(
+        DiagnosticCheck(
+            name="channel_obfuscation",
+            status=obf_status,
+            detail=obf_detail,
+            required=False,
         )
+    )
 
     return PreflightReport(checks=checks)
+
+
+_WEAK_SECRET_VALUES: frozenset[str] = frozenset(
+    {"changeme", "secret", "password", "default", "youshallnotpass", "test", "admin"}
+)
+
+
+def evaluate_session_secret(
+    secret: str,
+    *,
+    required_for_features: bool = False,
+) -> DiagnosticCheck | None:
+    """Validate SZECKBOT_SESSION_SECRET presence and basic strength without echoing its value."""
+    cleaned = (secret or "").strip()
+    if not cleaned:
+        if not required_for_features:
+            return None
+        return DiagnosticCheck(
+            name="session_secret",
+            status="warn",
+            detail=(
+                "SZECKBOT_SESSION_SECRET is not set; configure a random 32+ character value "
+                "so sessions and linked Last.fm/Spotify accounts remain stable across restarts "
+                "and token rotations."
+            ),
+            required=False,
+        )
+    if cleaned.lower() in _WEAK_SECRET_VALUES or len(cleaned) < 32:
+        return DiagnosticCheck(
+            name="session_secret",
+            status="warn",
+            detail=(
+                "SZECKBOT_SESSION_SECRET is shorter than 32 characters or uses a weak "
+                "placeholder; generate a random secret (e.g. `openssl rand -hex 32`)."
+            ),
+            required=False,
+        )
+    return None
+
+
+def check_channel_obfuscation_readiness() -> tuple[str, str]:
+    """Verify Nov-16, 2026 Discord private-channel obfuscation guards are active."""
+    try:
+        from szeckbot.audio.persistence import (
+            CHANNEL_OBFUSCATED_FLAG,
+            is_obfuscated_channel,
+        )
+
+        class _FlagProbe:
+            name = "private"
+            flags = CHANNEL_OBFUSCATED_FLAG
+
+        class _NameProbe:
+            name = "___hidden___"
+            flags = 0
+
+        if is_obfuscated_channel(_FlagProbe()) and is_obfuscated_channel(_NameProbe()):
+            return (
+                "ok",
+                "Private-channel obfuscation guards active (flag bit 17 & sentinel filtering)",
+            )
+        return "warn", "Channel obfuscation guard probe returned unexpected result"
+    except Exception as exc:
+        return "warn", f"Could not verify channel obfuscation guards: {exc}"
 
 
 def check_cookies_file(cookies_file: str) -> DiagnosticCheck | None:

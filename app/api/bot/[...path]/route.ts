@@ -1,7 +1,17 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { handleMockBotRequest, isMockModeEnabled } from "@/lib/mock-bot-api";
 
 export const dynamic = "force-dynamic";
+
+function safeTokenEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) {
+    return false;
+  }
+  return timingSafeEqual(bufA, bufB);
+}
 
 function botApiBaseUrl(): string {
   return (process.env.SZECKBOT_API_INTERNAL_URL || "http://127.0.0.1:8765").replace(/\/$/, "");
@@ -72,7 +82,7 @@ async function proxyRequest(
 
   const internalProxyToken = process.env.SZECKBOT_INTERNAL_PROXY_TOKEN?.trim();
   const suppliedProxyToken = req.headers.get("x-szeckbot-proxy-token")?.trim();
-  if (internalProxyToken && suppliedProxyToken === internalProxyToken) {
+  if (internalProxyToken && suppliedProxyToken && safeTokenEqual(suppliedProxyToken, internalProxyToken)) {
     const forwardedFor = req.headers.get("x-forwarded-for");
     if (forwardedFor) {
       forwardHeaders.set("x-forwarded-for", forwardedFor);

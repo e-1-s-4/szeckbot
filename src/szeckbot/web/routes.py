@@ -445,6 +445,8 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             if isinstance(started_at, (int, float))
             else 0.0
         )
+        from szeckbot.audio.ffmpeg import active_ffmpeg_count
+
         lines = [
             "# HELP szeckbot_ready Whether the Discord bot gateway is ready (1 or 0).",
             "# TYPE szeckbot_ready gauge",
@@ -452,6 +454,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             "# HELP szeckbot_active_players Active guild players.",
             "# TYPE szeckbot_active_players gauge",
             f"szeckbot_active_players {active_players}",
+            "# HELP szeckbot_active_ffmpeg Active FFmpeg subprocesses.",
+            "# TYPE szeckbot_active_ffmpeg gauge",
+            f"szeckbot_active_ffmpeg {active_ffmpeg_count()}",
             "# HELP szeckbot_uptime_seconds Process uptime in seconds.",
             "# TYPE szeckbot_uptime_seconds gauge",
             f"szeckbot_uptime_seconds {uptime_s}",
@@ -464,12 +469,27 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             "# HELP szeckbot_playback_failures_total Playback failures since start.",
             "# TYPE szeckbot_playback_failures_total counter",
             f"szeckbot_playback_failures_total {int(getattr(metrics, 'playback_failures', 0) or 0)}",
+            "# HELP szeckbot_ffmpeg_failures_total FFmpeg playback failures since start.",
+            "# TYPE szeckbot_ffmpeg_failures_total counter",
+            f"szeckbot_ffmpeg_failures_total {int(getattr(metrics, 'ffmpeg_failures', 0) or 0)}",
+            "# HELP szeckbot_voice_connection_failures_total Voice connection failures since start.",
+            "# TYPE szeckbot_voice_connection_failures_total counter",
+            f"szeckbot_voice_connection_failures_total {int(getattr(metrics, 'voice_connection_failures', 0) or 0)}",
+            "# HELP szeckbot_api_errors_total Web/Activity API errors since start.",
+            "# TYPE szeckbot_api_errors_total counter",
+            f"szeckbot_api_errors_total {int(getattr(metrics, 'api_errors', 0) or 0)}",
             "# HELP szeckbot_stream_recoveries_total Mid-stream recoveries since start.",
             "# TYPE szeckbot_stream_recoveries_total counter",
             f"szeckbot_stream_recoveries_total {int(getattr(metrics, 'stream_recoveries', 0) or 0)}",
             "# HELP szeckbot_sponsorblock_skips_total SponsorBlock segments skipped.",
             "# TYPE szeckbot_sponsorblock_skips_total counter",
             f"szeckbot_sponsorblock_skips_total {int(getattr(metrics, 'sponsorblock_skips', 0) or 0)}",
+            "# HELP szeckbot_cache_hits_total Audio/stream cache hits since start.",
+            "# TYPE szeckbot_cache_hits_total counter",
+            f"szeckbot_cache_hits_total {int(getattr(metrics, 'cache_hits', 0) or 0)}",
+            "# HELP szeckbot_cache_misses_total Audio/stream cache misses since start.",
+            "# TYPE szeckbot_cache_misses_total counter",
+            f"szeckbot_cache_misses_total {int(getattr(metrics, 'cache_misses', 0) or 0)}",
             "",
         ]
         return web.Response(
@@ -1114,6 +1134,14 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
             active_bots = sum(
                 1 for p in self.bot.players.all_for_guild(gid) if p.current is not None
             )
+            from szeckbot.audio.persistence import is_accessible_guild_channel
+
+            bot_member = getattr(guild, "me", None)
+            visible_vcs = [
+                {"id": str(vc.id), "name": vc.name}
+                for vc in getattr(guild, "voice_channels", [])
+                if is_accessible_guild_channel(vc, bot_member)
+            ][:30]
             items.append(
                 {
                     "id": str(gid),
@@ -1121,10 +1149,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                     "iconUrl": claim.icon,
                     "role": role,
                     "activePlayers": active_bots,
-                    "voiceChannels": [
-                        {"id": str(vc.id), "name": vc.name}
-                        for vc in getattr(guild, "voice_channels", [])[:30]
-                    ],
+                    "voiceChannels": visible_vcs,
                 }
             )
         return web.json_response({"guilds": items})
@@ -1469,8 +1494,14 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
 
         raw_vc_id = str(body.get("voiceChannelId") or body.get("voice_channel_id") or "").strip()
         if raw_vc_id.isdigit():
+            from szeckbot.audio.persistence import is_accessible_guild_channel
+
             chan = guild.get_channel(int(raw_vc_id))
             if isinstance(chan, (discord.VoiceChannel, discord.StageChannel)):
+                if not is_accessible_guild_channel(chan, getattr(guild, "me", None)):
+                    raise ValueError(
+                        "That voice channel is not accessible to Szeckbot (check View Channel permission)."
+                    )
                 return chan
 
         raise ValueError("Join a voice channel in Discord or select a target voice channel first.")

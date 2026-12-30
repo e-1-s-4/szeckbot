@@ -6,8 +6,11 @@ from pathlib import Path
 
 from szeckbot.audio.disk_cache import DiskAudioCache
 from szeckbot.audio.persistence import (
+    CHANNEL_OBFUSCATED_FLAG,
     has_voice_permissions,
+    is_accessible_guild_channel,
     is_obfuscated_channel,
+    safe_display_channel_name,
     safe_resolve_guild_channel,
 )
 from szeckbot.audio.player_voice import classify_voice_handshake_failure
@@ -55,6 +58,44 @@ def test_channel_obfuscation_helpers() -> None:
             return _HiddenPerms()
 
     assert has_voice_permissions(_HiddenChan(), object()) is False
+
+    class _FlagObj:
+        value = CHANNEL_OBFUSCATED_FLAG
+
+    class _ObfuscatedByFlag:
+        name = "private-room"
+        flags = _FlagObj()
+
+    class _ObfuscatedByInt:
+        name = "private-room-2"
+        flags = CHANNEL_OBFUSCATED_FLAG
+
+    class _ObfuscatedByName:
+        name = "___hidden___"
+        flags = 0
+
+    class _NormalPerms:
+        view_channel = True
+        connect = True
+        speak = True
+
+    class _NormalChan:
+        name = "Music"
+        flags = 0
+
+        def permissions_for(self, _member: object) -> _NormalPerms:
+            return _NormalPerms()
+
+    assert is_obfuscated_channel(_ObfuscatedByFlag()) is True
+    assert is_obfuscated_channel(_ObfuscatedByInt()) is True
+    assert is_obfuscated_channel(_ObfuscatedByName()) is True
+    assert is_obfuscated_channel(_NormalChan()) is False
+    assert safe_display_channel_name(_ObfuscatedByFlag(), fallback="Voice Channel") == "Voice Channel"
+    assert safe_display_channel_name(_ObfuscatedByName(), fallback="Voice Channel") == "Voice Channel"
+    assert safe_display_channel_name(_NormalChan(), fallback="Voice Channel") == "Music"
+    assert is_accessible_guild_channel(_ObfuscatedByFlag(), object()) is False
+    assert is_accessible_guild_channel(_HiddenChan(), object()) is False
+    assert is_accessible_guild_channel(_NormalChan(), object()) is True
 
 
 def test_disk_cache_weighted_lru_and_pinning(tmp_path: Path) -> None:
