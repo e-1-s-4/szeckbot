@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import PurePosixPath
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 
@@ -14,6 +15,8 @@ from szeckbot.security.ssrf import (
     sanitize_input_text,
     validate_http_url_async,
 )
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED_AUDIO_EXTENSIONS = frozenset(
     {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".webm", ".weba"}
@@ -52,7 +55,10 @@ class DirectStreamProvider:
             raise TrackUnavailableError(
                 f"Unsupported audio attachment '{filename}'. Supported: mp3, flac, wav, ogg, m4a, opus."
             )
-        validated = await validate_http_url_async(url)
+        try:
+            validated = await validate_http_url_async(url)
+        except SSRFError as exc:
+            raise TrackUnavailableError(str(exc)) from exc
         clean_title = sanitize_input_text(PurePosixPath(filename).stem or filename, max_length=200)
         return TrackMetadata(
             track_id=f"attachment:{attachment_id}",
@@ -126,8 +132,6 @@ class DirectStreamProvider:
                             location = resp.headers.get("Location")
                             if not location:
                                 return False, False
-                            from urllib.parse import urljoin
-
                             current = await validate_http_url_async(urljoin(current, location))
                             continue
                         if method == "head" and resp.status in {400, 403, 405, 501}:
@@ -143,7 +147,15 @@ class DirectStreamProvider:
                         }
                         is_live = "icy-name" in {k.lower() for k in resp.headers} or "mpegurl" in ct
                         return is_audio, is_live
-                except Exception:
+                except SSRFError as exc:
+                    raise TrackUnavailableError(str(exc)) from exc
+                except Exception as exc:
+                    logger.debug(
+                        "Direct audio %s probe failed for %s: %s",
+                        method.upper(),
+                        current,
+                        exc,
+                    )
                     if method == "head":
                         retry_with_get = True
                         break

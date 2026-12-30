@@ -1650,9 +1650,21 @@ if supports_components_v2():
                 thumbnail_url=meta.thumbnail_url,
                 provider=meta.provider,
             )
-            added = await self.bot.favorites_repo.add_favorite(interaction.user.id, track_in)
-            if not added:
-                await self.bot.favorites_repo.remove_favorite(interaction.user.id, meta.webpage_url)
+            fav_repo = self.bot.favorites_repo
+            toggle_fn = getattr(fav_repo, "toggle_favorite", None)
+            try:
+                if callable(toggle_fn):
+                    added = bool(await toggle_fn(interaction.user.id, track_in))
+                else:
+                    added = await fav_repo.add_favorite(interaction.user.id, track_in)
+                    if not added:
+                        await fav_repo.remove_favorite(interaction.user.id, meta.webpage_url)
+            except ValueError as exc:
+                await interaction.response.send_message(
+                    embed=error_embed("Favorites Limit", str(exc)),
+                    ephemeral=True,
+                )
+                return
             self.is_favorited = bool(added)
             settings = await self.bot.settings_repo.get_settings(self.guild_id)
             self._build_menu(settings)

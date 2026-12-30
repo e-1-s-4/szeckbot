@@ -161,6 +161,9 @@ class RadioProvider:
                     meta_bytes = await resp.content.readexactly(meta_len)
                     return icy_name or None, parse_icy_stream_title(meta_bytes)
             return None, None
+        except SSRFError as exc:
+            logger.debug("ICY probe blocked unsafe URL %s: %s", current_url, exc)
+            return None, None
         except Exception as exc:
             logger.debug("ICY probe skipped for %s: %s", stream_url, exc)
             return None, None
@@ -211,6 +214,10 @@ class RadioProvider:
                     await validate_http_url_async(stream)
                 except SSRFError:
                     continue
+                try:
+                    bitrate = int(float(row.get("bitrate") or 128))
+                except (TypeError, ValueError):
+                    bitrate = 128
                 results.append(
                     RadioStation(
                         key=str(row.get("stationuuid") or name)[:32],
@@ -218,7 +225,7 @@ class RadioProvider:
                         genre=genre or "Internet Radio",
                         stream_url=stream,
                         homepage_url=home,
-                        bitrate=int(row.get("bitrate") or 128),
+                        bitrate=max(0, bitrate),
                     )
                 )
             return results[:limit]
@@ -229,7 +236,10 @@ class RadioProvider:
     async def station_to_track(
         self, session: aiohttp.ClientSession, station: RadioStation, *, probe_title: bool = True
     ) -> TrackMetadata:
-        validated = await validate_http_url_async(station.stream_url)
+        try:
+            validated = await validate_http_url_async(station.stream_url)
+        except SSRFError as exc:
+            raise TrackUnavailableError(str(exc)) from exc
         title = station.name
         artist = f"Radio · {station.genre}"
         if probe_title:

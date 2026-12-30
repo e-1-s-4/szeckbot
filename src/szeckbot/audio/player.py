@@ -2816,20 +2816,33 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
             listeners = [m for m in vc.channel.members if not m.bot]
             if not listeners and not settings.stay_24_7:
                 if self.state == PlayerState.PLAYING and self.current is not None:
-                    self._base_position = self.playback_position()
-                    self._started_monotonic = None
+                    pause_pos = self.playback_position()
                     paused_ok = False
                     if self._active_backend == "lavalink":
                         ll = self._lavalink_manager()
                         if ll is not None:
-                            with contextlib.suppress(Exception):
+                            try:
                                 await ll.set_paused(self.guild_id, True)
                                 paused_ok = True
+                            except Exception as exc:
+                                logger.warning(
+                                    "Empty-VC auto-pause failed on Lavalink: %s",
+                                    exc,
+                                    extra={"guild_id": self.guild_id},
+                                )
                     elif vc.is_playing():
-                        with contextlib.suppress(Exception):
+                        try:
                             vc.pause()
                             paused_ok = True
+                        except Exception as exc:
+                            logger.warning(
+                                "Empty-VC auto-pause failed on voice client: %s",
+                                exc,
+                                extra={"guild_id": self.guild_id},
+                            )
                     if paused_ok:
+                        self._base_position = pause_pos
+                        self._started_monotonic = None
                         self.transition(PlayerState.PAUSED)
                         self._auto_paused_empty_vc = True
                         await self._refresh_panel_soon(force=True)
@@ -2853,11 +2866,17 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
                     elif self._active_backend == "lavalink":
                         ll = self._lavalink_manager()
                         if ll is not None:
-                            with contextlib.suppress(Exception):
+                            try:
                                 await ll.set_paused(self.guild_id, False)
                                 self._started_monotonic = time.monotonic()
                                 self.transition(PlayerState.PLAYING)
                                 await self._refresh_panel_soon(force=True)
+                            except Exception as exc:
+                                logger.warning(
+                                    "Auto-resume failed on Lavalink: %s",
+                                    exc,
+                                    extra={"guild_id": self.guild_id},
+                                )
                     elif vc.is_paused():
                         vc.resume()
                         vc_player = getattr(vc, "_player", None)
