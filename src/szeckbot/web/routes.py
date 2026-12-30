@@ -382,12 +382,21 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
     def _oauth_redirect_uri(self) -> str:
         return f"{self.bot.config.public_url}/api/bot/auth/callback"
 
-    def _require_loopback_or_session(self, request: web.Request) -> None:
-        """Allow local Prometheus scraping on loopback; public feeds require a session."""
+    async def _require_loopback_or_owner(self, request: web.Request) -> None:
+        """Allow direct local Prometheus scraping on loopback; remote callers must be the bot owner."""
         remote = (request.remote or "").strip().lower()
-        if remote in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+        forwarded = any(
+            request.headers.get(h)
+            for h in ("X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Szeckbot-Proxy-Token")
+        )
+        if remote in {"127.0.0.1", "::1", "::ffff:127.0.0.1"} and not forwarded:
             return
-        _ = self._require_session(request)
+        sess = self._require_session(request)
+        if not await is_bot_owner_async(self.bot, sess.user_id):
+            raise web.HTTPForbidden(
+                text=json.dumps({"error": "Bot application owner permission required for metrics."}),
+                content_type="application/json",
+            )
 
     async def _authorized_claim_guild_ids(
         self, sess: WebSession, candidate_ids: set[int]
@@ -420,7 +429,7 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         )
 
     async def metrics_exposition(self, request: web.Request) -> web.Response:
-        self._require_loopback_or_session(request)
+        await self._require_loopback_or_owner(request)
         metrics = getattr(self.bot, "metrics", None)
         players_mgr = getattr(self.bot, "players", None)
         active_players = 0

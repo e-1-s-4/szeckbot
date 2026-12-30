@@ -67,6 +67,26 @@ class LavalinkRoutesMixin:
                 "nodes": [],
             }
         payload = dict(ll.snapshot())
+        if not can_manage and isinstance(payload.get("nodes"), list):
+            payload["nodes"] = [
+                {
+                    "name": node.get("name"),
+                    "uri": "",
+                    "connected": bool(node.get("connected")),
+                    "draining": bool(node.get("draining")),
+                    "resumed": bool(node.get("resumed")),
+                    "version": node.get("version"),
+                    "pingMs": node.get("pingMs"),
+                    "players": 0,
+                    "playingPlayers": 0,
+                    "assignedGuilds": 0,
+                    "plugins": list(node.get("plugins") or []),
+                    "pluginFeatures": dict(node.get("pluginFeatures") or {}),
+                    "lastError": None,
+                }
+                for node in payload["nodes"]
+                if isinstance(node, dict)
+            ]
         payload["audioBackend"] = self.bot.config.audio_backend
         payload["canManage"] = can_manage
         return payload

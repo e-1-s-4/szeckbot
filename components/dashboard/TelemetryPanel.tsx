@@ -68,6 +68,8 @@ export interface StatusPayload {
   appVersion: string;
   checkedAt: string;
   restricted?: boolean;
+  publicStatus?: boolean;
+  ownerRequired?: boolean;
   env: {
     discordTokenConfigured: boolean;
     devGuildConfigured: boolean;
@@ -109,6 +111,11 @@ export interface StatusPayload {
       plays: number;
     }>;
   } | null;
+  scopedTopTracks?: Array<{
+    title: string;
+    artist: string;
+    plays: number;
+  }>;
 }
 
 interface TelemetryPanelProps {
@@ -264,29 +271,53 @@ export function TelemetryPanel({
       </div>
 
       {restricted && (
-        <div className="rounded-lg border border-white/10 bg-[#121722] p-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Lock className="h-4 w-4 text-indigo-400" />
-              Host &amp; Database Telemetry Protected
+        <div className="space-y-4">
+          <div className="rounded-lg border border-white/10 bg-[#121722] p-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <Lock className="h-4 w-4 text-indigo-400" />
+                Host &amp; Database Telemetry Protected
+              </div>
+              <p className="text-xs text-slate-400 max-w-xl">
+                {authenticated
+                  ? "Host binary versions, database paths, and server-wide counts are restricted to the bot application owner."
+                  : status?.publicStatus
+                    ? "Public status mode shares only overall bot availability without host details or listening history."
+                    : "Host binary versions, database paths, and server-wide counts require a bot owner Discord OAuth2 session."}{" "}
+                Heartbeat status:{" "}
+                <span className="font-mono text-slate-200">
+                  {status?.heartbeat.healthy ? "ONLINE" : "OFFLINE"}
+                </span>
+                .
+              </p>
             </div>
-            <p className="text-xs text-slate-400 max-w-xl">
-              Detailed binary versions, database paths, and server play history require a Discord
-              OAuth2 session. Public heartbeat status:{" "}
-              <span className="font-mono text-slate-200">
-                {status?.heartbeat.healthy ? "ONLINE" : "OFFLINE"}
-              </span>
-              .
-            </p>
+            {!authenticated && oauthConfigured && onLogin && (
+              <button
+                type="button"
+                onClick={onLogin}
+                className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-md bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 transition-colors cursor-pointer"
+              >
+                Sign in with Discord
+              </button>
+            )}
           </div>
-          {oauthConfigured && onLogin && (
-            <button
-              type="button"
-              onClick={onLogin}
-              className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-md bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 transition-colors cursor-pointer"
-            >
-              Sign in with Discord
-            </button>
+
+          {authenticated && (status?.scopedTopTracks?.length ?? 0) > 0 && (
+            <div className="rounded-lg border border-white/10 bg-[#121722] p-4 space-y-2">
+              <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
+                Top Tracks in Your Servers
+              </div>
+              <ul className="space-y-1.5 text-xs">
+                {(status?.scopedTopTracks ?? []).map((t, i) => (
+                  <li key={`${t.title}-${i}`} className="flex justify-between gap-2">
+                    <span className="truncate text-slate-200">{t.title}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-indigo-300 tabular-nums">
+                      {t.plays}x
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
       )}

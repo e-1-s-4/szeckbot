@@ -4,39 +4,22 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { NextRequest, NextResponse } from "next/server";
+import {
+  type BinaryProbe,
+  type HeartbeatSnapshot,
+  OWNER_SQLITE_COUNTS_SCRIPT,
+  type SqliteCountsSummary,
+  type StatusSessionAccess,
+  type TopTrackEntry,
+  buildStatusResponse,
+  parseAuthMeAccess,
+  parseScopedTopTracks,
+  resolveStatusAccessLevel,
+} from "@/lib/status-access";
 
 const execFileAsync = promisify(execFile);
 
 export const dynamic = "force-dynamic";
-
-interface BinaryProbe {
-  name: string;
-  available: boolean;
-  version: string | null;
-}
-
-interface SqliteSummary {
-  exists: boolean;
-  path: string;
-  schemaReady: boolean;
-  tableCount: number;
-  guildCount: number;
-  playlistCount: number;
-  favoritesCount: number;
-  historyCount: number;
-  snapshotCount: number;
-  recentTracks: Array<{
-    title: string;
-    artist: string;
-    provider: string;
-    played_at: string;
-  }>;
-  topTracks: Array<{
-    title: string;
-    artist: string;
-    plays: number;
-  }>;
-}
 
 async function probeBinary(cmd: string, args: string[], name: string): Promise<BinaryProbe> {
   try {
@@ -51,8 +34,8 @@ async function probeBinary(cmd: string, args: string[], name: string): Promise<B
   }
 }
 
-async function inspectSqlite(dbPath: string): Promise<SqliteSummary> {
-  const empty: SqliteSummary = {
+async function inspectSqliteCounts(dbPath: string): Promise<SqliteCountsSummary> {
+  const empty: SqliteCountsSummary = {
     exists: false,
     path: dbPath,
     schemaReady: false,
@@ -62,52 +45,18 @@ async function inspectSqlite(dbPath: string): Promise<SqliteSummary> {
     favoritesCount: 0,
     historyCount: 0,
     snapshotCount: 0,
-    recentTracks: [],
-    topTracks: [],
   };
 
   if (!fs.existsSync(dbPath)) {
     return empty;
   }
 
-  const pyScript = `
-import json, os, sqlite3, sys, urllib.parse
-db_path = urllib.parse.quote(os.path.abspath(sys.argv[1]), safe="/:")
-conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-conn.row_factory = sqlite3.Row
-cur = conn.cursor()
-def scalar(sql):
-    try:
-        row = cur.execute(sql).fetchone()
-        return int(row[0]) if row and row[0] is not None else 0
-    except Exception:
-        return 0
-def rows(sql):
-    try:
-        return [dict(r) for r in cur.execute(sql).fetchall()]
-    except Exception:
-        return []
-table_count = scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-print(json.dumps({
-    "schemaReady": table_count > 0,
-    "tableCount": table_count,
-    "guildCount": scalar("SELECT COUNT(*) FROM guild_settings"),
-    "playlistCount": scalar("SELECT COUNT(*) FROM playlists"),
-    "favoritesCount": scalar("SELECT COUNT(*) FROM favorites"),
-    "historyCount": scalar("SELECT COUNT(*) FROM play_history"),
-    "snapshotCount": scalar("SELECT COUNT(*) FROM queue_snapshots"),
-    "recentTracks": rows("SELECT title, artist, provider, played_at FROM play_history ORDER BY id DESC LIMIT 6"),
-    "topTracks": rows("SELECT title, artist, COUNT(*) AS plays FROM play_history GROUP BY track_key ORDER BY plays DESC LIMIT 5"),
-}))
-conn.close()
-`;
-
   try {
-    const { stdout } = await execFileAsync("python3", ["-c", pyScript, dbPath], {
+    const { stdout } = await execFileAsync("python3", ["-c", OWNER_SQLITE_COUNTS_SCRIPT, dbPath], {
       encoding: "utf-8",
       timeout: 2000,
     });
-    const parsed = JSON.parse(stdout) as Omit<SqliteSummary, "exists" | "path">;
+    const parsed = JSON.parse(stdout) as Omit<SqliteCountsSummary, "exists" | "path">;
     return {
       exists: true,
       path: dbPath,
@@ -118,109 +67,140 @@ conn.close()
   }
 }
 
-async function isAuthenticatedSession(req: NextRequest): Promise<boolean> {
+function botApiBaseUrl(): string {
+  return (process.env.SZECKBOT_API_INTERNAL_URL || "http://127.0.0.1:8765").replace(/\/$/, "");
+}
+
+function extractCallerAuthHeaders(req: NextRequest): HeadersInit | null {
   const cookie = req.headers.get("cookie") || "";
   const auth = req.headers.get("authorization") || "";
   if (!cookie.includes("szeckbot_session=") && !auth.toLowerCase().startsWith("bearer ")) {
-    return false;
+    return null;
   }
-  const baseUrl = (process.env.SZECKBOT_API_INTERNAL_URL || "http://127.0.0.1:8765").replace(
-    /\/$/,
-    "",
-  );
+  return {
+    ...(cookie ? { cookie } : {}),
+    ...(auth ? { authorization: auth } : {}),
+  };
+}
+
+async function fetchSessionAccess(authHeaders: HeadersInit | null): Promise<StatusSessionAccess> {
+  if (!authHeaders) {
+    return { authenticated: false, isBotOwner: false, userId: null };
+  }
   try {
-    const res = await fetch(`${baseUrl}/api/auth/me`, {
-      headers: {
-        ...(cookie ? { cookie } : {}),
-        ...(auth ? { authorization: auth } : {}),
-      },
+    const res = await fetch(`${botApiBaseUrl()}/api/auth/me`, {
+      headers: authHeaders,
       cache: "no-store",
       signal: AbortSignal.timeout(1500),
     });
     if (!res.ok) {
-      return false;
+      return { authenticated: false, isBotOwner: false, userId: null };
     }
-    const payload = (await res.json()) as { authenticated?: boolean };
-    return Boolean(payload.authenticated);
+    const payload: unknown = await res.json();
+    return parseAuthMeAccess(payload);
   } catch {
-    return false;
+    return { authenticated: false, isBotOwner: false, userId: null };
   }
 }
 
-export async function GET(req: NextRequest) {
-  const cwd = process.cwd();
+async function fetchScopedTopTracks(authHeaders: HeadersInit | null): Promise<TopTrackEntry[]> {
+  if (!authHeaders) {
+    return [];
+  }
+  try {
+    const res = await fetch(`${botApiBaseUrl()}/api/top-songs?limit=5`, {
+      headers: authHeaders,
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const payload: unknown = await res.json();
+    return parseScopedTopTracks(payload);
+  } catch {
+    return [];
+  }
+}
+
+function readHeartbeat(cwd: string): HeartbeatSnapshot {
   const defaultHealthPath = path.join(os.tmpdir(), "szeckbot.health");
   const envHealth = process.env.SZECKBOT_HEALTH_FILE?.trim();
   const healthPath = envHealth
     ? path.resolve(/*turbopackIgnore: true*/ cwd, envHealth)
     : defaultHealthPath;
 
-  let heartbeat: {
-    present: boolean;
-    lastTimestamp: number | null;
-    ageSeconds: number | null;
-    healthy: boolean;
-  } = {
+  const empty: HeartbeatSnapshot = {
     present: false,
     lastTimestamp: null,
     ageSeconds: null,
     healthy: false,
   };
 
-  if (fs.existsSync(healthPath)) {
-    try {
-      const content = fs.readFileSync(healthPath, "utf-8").trim();
-      const ts = Number.parseInt(content, 10);
-      if (Number.isFinite(ts)) {
-        const age = Math.max(0, Math.floor(Date.now() / 1000) - ts);
-        heartbeat = {
-          present: true,
-          lastTimestamp: ts,
-          ageSeconds: age,
-          healthy: age < 45,
-        };
-      }
-    } catch {
-      // keep default offline state
-    }
+  if (!fs.existsSync(healthPath)) {
+    return empty;
   }
 
-  const publicOptIn = (process.env.SZECKBOT_PUBLIC_STATUS || "").toLowerCase() === "true";
-  const authorized = publicOptIn || (await isAuthenticatedSession(req));
-
-  const readAppVersion = (): string => {
-    try {
-      const toml = fs.readFileSync(path.join(cwd, "pyproject.toml"), "utf-8");
-      const m = toml.match(/^\s*version\s*=\s*"([^"]+)"/m);
-      return m?.[1]?.trim() || "2.7.0";
-    } catch {
-      return "2.7.0";
+  try {
+    const content = fs.readFileSync(healthPath, "utf-8").trim();
+    const ts = Number.parseInt(content, 10);
+    if (Number.isFinite(ts)) {
+      const age = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+      return {
+        present: true,
+        lastTimestamp: ts,
+        ageSeconds: age,
+        healthy: age < 45,
+      };
     }
-  };
-  const appVersion = readAppVersion();
+  } catch {
+    // keep default offline state
+  }
+  return empty;
+}
 
-  if (!authorized) {
+function readAppVersion(cwd: string): string {
+  try {
+    const toml = fs.readFileSync(path.join(cwd, "pyproject.toml"), "utf-8");
+    const m = toml.match(/^\s*version\s*=\s*"([^"]+)"/m);
+    return m?.[1]?.trim() || "2.7.0";
+  } catch {
+    return "2.7.0";
+  }
+}
+
+const RESPONSE_HEADERS = {
+  "Cache-Control": "no-store",
+  "X-Content-Type-Options": "nosniff",
+};
+
+export async function GET(req: NextRequest) {
+  const cwd = process.cwd();
+  const appVersion = readAppVersion(cwd);
+  const heartbeat = readHeartbeat(cwd);
+  const publicOptIn = (process.env.SZECKBOT_PUBLIC_STATUS || "").toLowerCase() === "true";
+
+  const authHeaders = extractCallerAuthHeaders(req);
+  const session = await fetchSessionAccess(authHeaders);
+  const accessLevel = resolveStatusAccessLevel(session, publicOptIn);
+
+  if (accessLevel === "anonymous" || accessLevel === "public") {
     return NextResponse.json(
-      {
+      buildStatusResponse({ appVersion, accessLevel, heartbeat }),
+      { headers: RESPONSE_HEADERS },
+    );
+  }
+
+  if (accessLevel === "member") {
+    const scopedTopTracks = await fetchScopedTopTracks(authHeaders);
+    return NextResponse.json(
+      buildStatusResponse({
         appVersion,
-        checkedAt: new Date().toISOString(),
-        restricted: true,
-        env: null,
-        heartbeat: {
-          present: heartbeat.present,
-          lastTimestamp: null,
-          ageSeconds: null,
-          healthy: heartbeat.healthy,
-        },
-        binaries: [],
-        database: null,
-      },
-      {
-        headers: {
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-        },
-      },
+        accessLevel,
+        heartbeat,
+        scopedTopTracks,
+      }),
+      { headers: RESPONSE_HEADERS },
     );
   }
 
@@ -230,21 +210,23 @@ export async function GET(req: NextRequest) {
   );
   const venvPython = path.join(cwd, ".venv/bin/python");
   const venvYtdlp = path.join(cwd, ".venv/bin/yt-dlp");
-  const [binaries, database] = await Promise.all([
+
+  const [binaries, databaseCounts, scopedTopTracks] = await Promise.all([
     Promise.all([
       probeBinary(fs.existsSync(venvPython) ? venvPython : "python3", ["--version"], "Python"),
       probeBinary("ffmpeg", ["-version"], "FFmpeg"),
       probeBinary("deno", ["--version"], "Deno"),
       probeBinary(fs.existsSync(venvYtdlp) ? venvYtdlp : "yt-dlp", ["--version"], "yt-dlp"),
     ]),
-    inspectSqlite(dbPath),
+    inspectSqliteCounts(dbPath),
+    fetchScopedTopTracks(authHeaders),
   ]);
 
   return NextResponse.json(
-    {
+    buildStatusResponse({
       appVersion,
-      checkedAt: new Date().toISOString(),
-      restricted: false,
+      accessLevel: "owner",
+      heartbeat,
       env: {
         discordTokenConfigured: Boolean(process.env.DISCORD_TOKEN?.trim()),
         devGuildConfigured: Boolean(process.env.SZECKBOT_DEV_GUILD_ID?.trim()),
@@ -257,15 +239,10 @@ export async function GET(req: NextRequest) {
         })(),
         lavalinkNodesConfigured: Boolean(process.env.SZECKBOT_LAVALINK_NODES?.trim()),
       },
-      heartbeat,
       binaries,
-      database,
-    },
-    {
-      headers: {
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-      },
-    },
+      databaseCounts,
+      scopedTopTracks,
+    }),
+    { headers: RESPONSE_HEADERS },
   );
 }
