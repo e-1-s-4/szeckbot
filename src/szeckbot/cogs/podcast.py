@@ -110,7 +110,7 @@ class PodcastCog(
         podcast_provider = self.bot.podcast_provider
         lines: list[str] = []
         for idx, episode in enumerate(feed.episodes[:limit], start=1):
-            dur = format_compact_duration(episode.duration)
+            dur = format_compact_duration(episode.duration) if episode.duration else "--:--"
             safe_title = escape_discord_md(episode.title, fallback="Untitled Episode", max_len=90)
             key = episode.guid or podcast_provider.episode_track_id(feed.webpage_url, episode)
             resume_note = ""

@@ -316,7 +316,7 @@ async def test_podcast_cog_play_episodes_progress_and_reset(db_manager) -> None:
                 title="Episode Two",
                 enclosure_url="https://cdn.example.com/2.mp3",
                 webpage_url="https://example.com/2",
-                duration=180,
+                duration=None,
             ),
         ],
     )
@@ -356,6 +356,7 @@ async def test_podcast_cog_play_episodes_progress_and_reset(db_manager) -> None:
     assert eps_inter.response.deferred
     assert eps_inter.followup.sent
     assert "Episode One" in eps_inter.followup.sent[0]["embed"].description
+    assert "--:--" in eps_inter.followup.sent[0]["embed"].description
 
     player.enqueue_and_play = AsyncMock(return_value=(True, []))  # type: ignore[method-assign]
     play_inter = FakeInteraction(user=user, guild=guild, channel=ch, client=bot)
