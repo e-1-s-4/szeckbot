@@ -8,9 +8,7 @@ from collections.abc import Iterable
 
 # Matches standard Discord bot tokens (base64.6chars.hmac)
 _DISCORD_TOKEN_PATTERN = re.compile(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{25,}\b")
-_COOKIE_HEADER_PATTERN = re.compile(
-    r"(?i)\b((?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)"
-)
+_COOKIE_HEADER_PATTERN = re.compile(r"(?i)\b((?:Set-)?Cookie\s*[:=]\s*)([^\r\n]+)")
 _AUTH_HEADER_PATTERN = re.compile(
     r"(?i)\b((?:Authorization|Proxy-Authorization|X-API-Key|X-CSRF-Token|X-Szeckbot-Proxy-Token)\s*[:=]\s*(?:(?:Bot|Bearer|Basic)\s+)?)([^\s\r\n;,\"']+)"
 )

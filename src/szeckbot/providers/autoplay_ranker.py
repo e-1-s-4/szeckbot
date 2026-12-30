@@ -5,9 +5,7 @@ from __future__ import annotations
 import random
 import re
 from collections.abc import Iterable, Sequence
-from typing import Any, TypeVar
-
-T = TypeVar("T")
+from typing import Any
 
 _TOPIC_SUFFIX_RE = re.compile(r"\s*[-\u2013\u2014]\s*topic\s*$", re.IGNORECASE)
 _ARTIST_NOISE_RE = re.compile(
@@ -56,7 +54,7 @@ def _attr(item: Any, name: str) -> str:
     return str(val or "").strip()
 
 
-def _score_autoplay_candidates(
+def _score_autoplay_candidates[T](
     candidates: Sequence[T],
     *,
     seed_artist: str = "",
@@ -170,7 +168,7 @@ def _score_autoplay_candidates(
     return scored
 
 
-def rank_autoplay_candidates(
+def rank_autoplay_candidates[T](
     candidates: Sequence[T],
     *,
     seed_artist: str = "",
@@ -205,7 +203,7 @@ def rank_autoplay_candidates(
     ]
 
 
-def choose_autoplay_candidate(
+def choose_autoplay_candidate[T](
     candidates: Sequence[T],
     *,
     seed_artist: str = "",

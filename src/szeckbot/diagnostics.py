@@ -726,9 +726,7 @@ def run_preflight(
                 )
             )
             weak_nodes = [
-                s.uri
-                for s in specs
-                if (s.password or "").strip().lower() in _WEAK_SECRET_VALUES
+                s.uri for s in specs if (s.password or "").strip().lower() in _WEAK_SECRET_VALUES
             ]
             if weak_nodes:
                 checks.append(

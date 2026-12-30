@@ -63,9 +63,12 @@ def is_obfuscated_channel(channel: Any) -> bool:
     raw_flags = getattr(channel, "flags", None)
     if raw_flags is not None:
         flags_val = getattr(raw_flags, "value", raw_flags)
-        if isinstance(flags_val, int) and not isinstance(flags_val, bool):
-            if flags_val & CHANNEL_OBFUSCATED_FLAG:
-                return True
+        if (
+            isinstance(flags_val, int)
+            and not isinstance(flags_val, bool)
+            and (flags_val & CHANNEL_OBFUSCATED_FLAG)
+        ):
+            return True
     if not hasattr(channel, "name"):
         return False
     name = getattr(channel, "name", None)

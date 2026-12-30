@@ -90,8 +90,12 @@ def test_channel_obfuscation_helpers() -> None:
     assert is_obfuscated_channel(_ObfuscatedByInt()) is True
     assert is_obfuscated_channel(_ObfuscatedByName()) is True
     assert is_obfuscated_channel(_NormalChan()) is False
-    assert safe_display_channel_name(_ObfuscatedByFlag(), fallback="Voice Channel") == "Voice Channel"
-    assert safe_display_channel_name(_ObfuscatedByName(), fallback="Voice Channel") == "Voice Channel"
+    assert (
+        safe_display_channel_name(_ObfuscatedByFlag(), fallback="Voice Channel") == "Voice Channel"
+    )
+    assert (
+        safe_display_channel_name(_ObfuscatedByName(), fallback="Voice Channel") == "Voice Channel"
+    )
     assert safe_display_channel_name(_NormalChan(), fallback="Voice Channel") == "Music"
     assert is_accessible_guild_channel(_ObfuscatedByFlag(), object()) is False
     assert is_accessible_guild_channel(_HiddenChan(), object()) is False

@@ -210,12 +210,14 @@ async def _serialize_base_guild_state(
             "userVoted": False,
         },
         "voiceChannel": (
-            (lambda _vc: {
-                "id": str(_vc.id),
-                "name": safe_display_channel_name(_vc, fallback="Voice Channel"),
-                "obfuscated": is_obfuscated_channel(_vc),
-                "members": members_list,
-            })(vc_chan)
+            (
+                lambda _vc: {
+                    "id": str(_vc.id),
+                    "name": safe_display_channel_name(_vc, fallback="Voice Channel"),
+                    "obfuscated": is_obfuscated_channel(_vc),
+                    "members": members_list,
+                }
+            )(vc_chan)
             if vc_chan is not None
             else None
         ),

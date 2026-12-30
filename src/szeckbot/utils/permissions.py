@@ -87,10 +87,7 @@ def compute_vote_skip_threshold(
         if not getattr(m, "bot", False)
         and (
             getattr(m, "voice", None) is None
-            or (
-                not getattr(m.voice, "deaf", False)
-                and not getattr(m.voice, "self_deaf", False)
-            )
+            or (not getattr(m.voice, "deaf", False) and not getattr(m.voice, "self_deaf", False))
         )
     ]
     count = max(1, len(eligible))
@@ -118,10 +115,7 @@ def prune_vote_skips(
         if not getattr(m, "bot", False)
         and (
             getattr(m, "voice", None) is None
-            or (
-                not getattr(m.voice, "deaf", False)
-                and not getattr(m.voice, "self_deaf", False)
-            )
+            or (not getattr(m.voice, "deaf", False) and not getattr(m.voice, "self_deaf", False))
         )
     }
     if eligible_ids:

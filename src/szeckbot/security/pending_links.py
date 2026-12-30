@@ -6,9 +6,6 @@ import hmac
 import secrets
 import time
 from dataclasses import dataclass, field
-from typing import Generic, TypeVar
-
-T = TypeVar("T")
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _CODE_LEN = 8
@@ -28,14 +25,14 @@ def _format_code(raw: str) -> str:
 
 
 @dataclass(slots=True)
-class _PendingEntry(Generic[T]):
+class _PendingEntry[T]:
     user_id: int
     provider: str
     expires_at: float
     payload: T = field(repr=False)
 
 
-class PendingLinkStore(Generic[T]):
+class PendingLinkStore[T]:
     """In-memory store holding OAuth results until confirmed in Discord with a one-time code.
 
     Callback endpoints must never persist account links directly because a shared
