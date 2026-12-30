@@ -88,13 +88,14 @@ def test_channel_obfuscation_helpers() -> None:
 
     assert is_obfuscated_channel(_ObfuscatedByFlag()) is True
     assert is_obfuscated_channel(_ObfuscatedByInt()) is True
-    assert is_obfuscated_channel(_ObfuscatedByName()) is True
+    # Literal name "___hidden___" without flag bit 17 must NOT be misclassified as obfuscated.
+    assert is_obfuscated_channel(_ObfuscatedByName()) is False
     assert is_obfuscated_channel(_NormalChan()) is False
     assert (
         safe_display_channel_name(_ObfuscatedByFlag(), fallback="Voice Channel") == "Voice Channel"
     )
     assert (
-        safe_display_channel_name(_ObfuscatedByName(), fallback="Voice Channel") == "Voice Channel"
+        safe_display_channel_name(_ObfuscatedByName(), fallback="Voice Channel") == "___hidden___"
     )
     assert safe_display_channel_name(_NormalChan(), fallback="Voice Channel") == "Music"
     assert is_accessible_guild_channel(_ObfuscatedByFlag(), object()) is False

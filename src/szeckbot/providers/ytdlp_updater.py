@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
 import platform
 import shutil
 import stat
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -98,6 +100,22 @@ def compute_sha256(path: Path) -> str:
 
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def smoke_test_binary(path: Path, *, timeout_seconds: float = 10.0) -> bool:
+    """Verify a newly swapped yt-dlp binary executes ``--version`` cleanly without shell."""
+    try:
+        proc = subprocess.run(  # noqa: S603
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+        return proc.returncode == 0 and bool((proc.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("yt-dlp smoke test failed for %s: %s", path.name, exc)
+        return False
 
 
 class YtDlpUpdater:
@@ -238,13 +256,18 @@ class YtDlpUpdater:
         *,
         expected_sha256: str,
         version: str,
+        run_smoke_test: bool = False,
     ) -> str:
-        """Verify SHA256, back up the existing binary, and atomically install the new binary."""
+        """Verify SHA256, back up the existing binary, and atomically install the new binary.
+
+        When ``run_smoke_test=True``, executes ``--version`` after the swap and automatically
+        rolls back to the previous binary (or removes the broken binary) if it fails.
+        """
         if not binary_bytes:
             raise ValueError("Downloaded yt-dlp binary payload is empty.")
         actual_sha = hashlib.sha256(binary_bytes).hexdigest().lower()
         expected = expected_sha256.strip().lower()
-        if not expected or actual_sha != expected:
+        if not expected or not hmac.compare_digest(actual_sha, expected):
             raise ValueError(
                 f"SHA256 verification failed for yt-dlp {version}: "
                 f"expected {expected or '<missing>'}, got {actual_sha}."
@@ -252,12 +275,13 @@ class YtDlpUpdater:
         if self._is_busy is not None and self._is_busy():
             raise RuntimeError("Deferring yt-dlp binary swap until active playback finishes.")
 
+        had_previous = self._binary_path.is_file()
         self._bin_dir.mkdir(parents=True, exist_ok=True)
         tmp_path = self._bin_dir / f".{self._binary_name}.new-{os.getpid()}-{int(time.time())}"
         try:
             tmp_path.write_bytes(binary_bytes)
             self._ensure_executable(tmp_path)
-            if self._binary_path.is_file():
+            if had_previous:
                 tmp_prev = self._bin_dir / f".{self._binary_name}.prev-{os.getpid()}"
                 shutil.copy2(self._binary_path, tmp_prev)
                 os.replace(tmp_prev, self._prev_path)
@@ -266,6 +290,16 @@ class YtDlpUpdater:
             with contextlib.suppress(OSError):
                 tmp_path.unlink()
             raise
+
+        if run_smoke_test and not smoke_test_binary(self._binary_path):
+            if had_previous and self._prev_path.is_file():
+                self.rollback()
+            else:
+                with contextlib.suppress(OSError):
+                    self._binary_path.unlink()
+            raise RuntimeError(
+                f"Post-swap smoke test failed for yt-dlp {version}; reverted to previous binary."
+            )
 
         now_iso = _utc_now_iso()
         self._write_meta(
@@ -380,6 +414,7 @@ class YtDlpUpdater:
                     bin_bytes,
                     expected_sha256=expected_sha,
                     version=tag,
+                    run_smoke_test=True,
                 )
                 return f"updated:{tag}"
             except Exception as exc:

@@ -51,11 +51,15 @@ def safe_resolve_guild_channel(guild: Any, channel_id: int | None) -> Any | None
 
 
 CHANNEL_OBFUSCATED_FLAG = 1 << 17
-_OBFUSCATED_NAME_SENTINELS = frozenset({"___hidden___"})
 
 
 def is_obfuscated_channel(channel: Any) -> bool:
-    """Detect obfuscated/redacted channel objects under Discord's Nov-16 Private Channel Obfuscation."""
+    """Detect obfuscated/redacted channel objects under Discord's Nov-16 Private Channel Obfuscation.
+
+    Matches strictly via the ``CHANNEL_OBFUSCATED`` flag bit (``1 << 17``), an explicit
+    ``obfuscated=True`` attribute, or a missing/blank name — never by matching literal
+    channel names such as ``"___hidden___"``.
+    """
     if channel is None:
         return True
     if bool(getattr(channel, "obfuscated", False)):
@@ -72,9 +76,7 @@ def is_obfuscated_channel(channel: Any) -> bool:
     if not hasattr(channel, "name"):
         return False
     name = getattr(channel, "name", None)
-    if not isinstance(name, str) or not name.strip():
-        return True
-    return name.strip().lower() in _OBFUSCATED_NAME_SENTINELS
+    return not isinstance(name, str) or not name.strip()
 
 
 def safe_display_channel_name(channel: Any, *, fallback: str = "Voice Channel") -> str:

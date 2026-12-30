@@ -78,9 +78,12 @@ services:
       - no-new-privileges:true
 
   # Optional PO-token generator sidecar (bgutil-ytdlp-pot-provider) for YouTube bot-check resilience.
+  # Keep the image tag matched to the installed pip plugin version (e.g. 2.0.2).
+  # SECURITY: bgutil is unauthenticated — keep it on szeckbot_internal only (never bind 0.0.0.0:4416).
+  # If you need host-local access, use ports: ["127.0.0.1:4416:4416"]. Note that PO tokens do not bypass banned datacenter IPs.
   # Uncomment this service and set SZECKBOT_POT_PROVIDER_URL=http://bgutil-pot:4416 in .env.
   # bgutil-pot:
-  #   image: brainicism/bgutil-ytdlp-pot-provider:latest
+  #   image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
   #   container_name: szeckbot-bgutil-pot
   #   restart: unless-stopped
   #   networks:

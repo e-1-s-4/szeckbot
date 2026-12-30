@@ -93,8 +93,11 @@ async function proxyRequest(
   const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
   if (hasBody) {
     const clHeader = req.headers.get("content-length");
-    if (clHeader && Number(clHeader) > MAX_PROXY_BODY_BYTES) {
-      return NextResponse.json({ error: "Request body too large." }, { status: 413 });
+    if (clHeader !== null) {
+      const clNum = Number(clHeader);
+      if (Number.isFinite(clNum) && clNum > MAX_PROXY_BODY_BYTES) {
+        return NextResponse.json({ error: "Request body too large." }, { status: 413 });
+      }
     }
   }
   const bodyBuffer = hasBody ? await req.arrayBuffer() : undefined;

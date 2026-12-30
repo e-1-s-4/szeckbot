@@ -73,3 +73,57 @@ def test_config_cookies_alias_and_proxy_list(monkeypatch: pytest.MonkeyPatch) ->
     assert cfg.proxy_urls == ("https://proxy1.example:8443", "https://proxy2.example:8443")
     assert cfg.yt_fallback is False
     assert cfg.ytdlp_update_interval_hours == 12
+
+
+def test_ytdlp_updater_smoke_test_auto_rollback(tmp_path: Path) -> None:
+    good_bytes = b"#!/bin/sh\necho 2026.06.09\n"
+    bad_bytes = b"#!/bin/sh\nexit 1\n"
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+    bad_sha = hashlib.sha256(bad_bytes).hexdigest()
+
+    updater = YtDlpUpdater(tmp_path, enabled=True, interval_hours=24)
+    updater.install_verified_bytes(
+        good_bytes,
+        expected_sha256=good_sha,
+        version="2026.06.09",
+        run_smoke_test=True,
+    )
+    assert updater.get_status().version == "2026.06.09"
+
+    with pytest.raises(RuntimeError, match="Post-swap smoke test failed"):
+        updater.install_verified_bytes(
+            bad_bytes,
+            expected_sha256=bad_sha,
+            version="2026.06.10",
+            run_smoke_test=True,
+        )
+    assert Path(updater.get_status().binary_path).read_bytes() == good_bytes
+    assert updater.get_status().version == "2026.06.09"
+
+
+def test_detect_ytdlp_js_runtime_prefers_deno_then_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from szeckbot.providers import ytdlp_provider
+
+    monkeypatch.setattr(
+        ytdlp_provider.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "deno" else None
+    )
+    assert ytdlp_provider.detect_ytdlp_js_runtime() == {"deno": {"path": "/usr/bin/deno"}}
+
+    monkeypatch.setattr(
+        ytdlp_provider.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "node" else None
+    )
+    monkeypatch.setattr(
+        ytdlp_provider.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(stdout="v22.24.0\n", returncode=0),
+    )
+    assert ytdlp_provider.detect_ytdlp_js_runtime() == {"node": {"path": "/usr/bin/node"}}
+
+    monkeypatch.setattr(
+        ytdlp_provider.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(stdout="v20.11.0\n", returncode=0),
+    )
+    assert ytdlp_provider.detect_ytdlp_js_runtime() is None

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import importlib
+import logging
 import os
 import re
 import shutil
@@ -14,8 +15,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from szeckbot.config import BotConfig
+
+logger = logging.getLogger(__name__)
 
 WINDOWS_OPUS_DLL_NAMES: tuple[str, ...] = ("opus.dll", "libopus-0.dll", "libopus.dll")
 WINDOWS_OPUS_SEARCH_DIRS: tuple[str, ...] = (
@@ -493,12 +497,33 @@ def check_ffmpeg_binary() -> tuple[bool, str]:
 
 
 def check_deno_runtime() -> tuple[str, str]:
-    """Check whether Deno >= 2.3.0 is installed for yt-dlp YouTube JS extraction."""
+    """Check whether Deno >= 2.3.0 (or fallback Node >= 22) is installed for yt-dlp EJS."""
     deno_path = shutil.which("deno")
     if not deno_path:
+        node_path = shutil.which("node")
+        if node_path:
+            try:
+                node_proc = subprocess.run(  # noqa: S603
+                    [node_path, "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                node_out = (node_proc.stdout or "").strip()
+                node_match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", node_out)
+                if node_match and int(node_match.group(1)) >= 22:
+                    return (
+                        "warn",
+                        f"deno not found on PATH; using Node {node_match.group(0)} ({node_path}) "
+                        "as explicit yt-dlp EJS fallback (install Deno >= 2.3.0 for default runtime)",
+                    )
+            except Exception as exc:
+                logger.debug("Node fallback probe failed: %s", exc)
         return (
             "warn",
-            "deno not found on PATH; YouTube extraction will run in degraded mode (install Deno >= 2.3.0)",
+            "deno not found on PATH (and no Node >= 22 fallback); YouTube extraction will run in "
+            "degraded mode (install Deno >= 2.3.0)",
         )
     try:
         proc = subprocess.run(  # noqa: S603
@@ -824,15 +849,30 @@ def run_preflight(
     youtube_po_token = str(getattr(config, "youtube_po_token", "") or "")
     if pot_provider_url or youtube_po_token:
         mode = []
+        pot_status = "ok"
+        pot_note = "value redacted"
         if pot_provider_url:
             mode.append("provider-sidecar")
+            parsed_pot = urlparse(pot_provider_url)
+            pot_host = (parsed_pot.hostname or "").strip().lower()
+            if pot_host == "0.0.0.0":  # noqa: S104
+                pot_status = "warn"
+                pot_note = (
+                    "binds 0.0.0.0; bgutil is unauthenticated — use 127.0.0.1:4416 "
+                    "or an internal Docker network hostname instead"
+                )
+            else:
+                pot_note = (
+                    "value redacted; ensure bgutil plugin/server versions match and note "
+                    "PO tokens do not bypass banned datacenter IPs"
+                )
         if youtube_po_token:
             mode.append("static-token")
         checks.append(
             DiagnosticCheck(
                 name="youtube_po_token",
-                status="ok",
-                detail=f"PO-token configured ({', '.join(mode)}; value redacted)",
+                status=pot_status,
+                detail=f"PO-token configured ({', '.join(mode)}; {pot_note})",
                 required=False,
             )
         )
@@ -979,7 +1019,7 @@ def evaluate_session_secret(
 
 
 def check_channel_obfuscation_readiness() -> tuple[str, str]:
-    """Verify Nov-16, 2026 Discord private-channel obfuscation guards are active."""
+    """Verify Nov-16, 2026 Discord private-channel obfuscation guards use flag bit 17 strictly."""
     try:
         from szeckbot.audio.persistence import (
             CHANNEL_OBFUSCATED_FLAG,
@@ -990,14 +1030,14 @@ def check_channel_obfuscation_readiness() -> tuple[str, str]:
             name = "private"
             flags = CHANNEL_OBFUSCATED_FLAG
 
-        class _NameProbe:
+        class _LiteralNameProbe:
             name = "___hidden___"
             flags = 0
 
-        if is_obfuscated_channel(_FlagProbe()) and is_obfuscated_channel(_NameProbe()):
+        if is_obfuscated_channel(_FlagProbe()) and not is_obfuscated_channel(_LiteralNameProbe()):
             return (
                 "ok",
-                "Private-channel obfuscation guards active (flag bit 17 & sentinel filtering)",
+                "Private-channel obfuscation guards active (strict CHANNEL_OBFUSCATED flag bit 17)",
             )
         return "warn", "Channel obfuscation guard probe returned unexpected result"
     except Exception as exc:

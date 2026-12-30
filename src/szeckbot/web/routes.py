@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import html
 import ipaddress
@@ -425,10 +426,36 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
 
     async def ready_probe(self, request: web.Request) -> web.Response:
         ready = bool(self.bot.is_ready())
-        return web.json_response(
-            {"ok": ready, "status": "ready" if ready else "starting"},
-            status=200 if ready else 503,
-        )
+        db_ok = True
+        db = getattr(self.bot, "db", None)
+        conn = getattr(db, "conn", None) if db is not None else None
+        if conn is not None:
+            try:
+                cur = await conn.execute("SELECT 1")
+                await cur.fetchone()
+            except Exception:
+                db_ok = False
+        ll = getattr(self.bot, "lavalink", None)
+        lavalink_healthy: bool | None = None
+        if ll is not None and getattr(ll, "configured", False):
+            try:
+                snap = ll.snapshot()
+                lavalink_healthy = bool(snap.get("healthy", False))
+            except Exception:
+                lavalink_healthy = False
+        started = time.perf_counter()
+        await asyncio.sleep(0)
+        loop_lag_ms = round(max(0.0, (time.perf_counter() - started) * 1000.0), 2)
+        overall_ok = ready and db_ok
+        payload: dict[str, Any] = {
+            "ok": overall_ok,
+            "status": "ready" if overall_ok else ("db_unhealthy" if not db_ok else "starting"),
+            "dbOk": db_ok,
+            "loopLagMs": loop_lag_ms,
+        }
+        if lavalink_healthy is not None:
+            payload["lavalinkHealthy"] = lavalink_healthy
+        return web.json_response(payload, status=200 if overall_ok else 503)
 
     async def metrics_exposition(self, request: web.Request) -> web.Response:
         await self._require_loopback_or_owner(request)

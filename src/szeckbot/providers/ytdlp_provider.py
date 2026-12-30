@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 from collections import OrderedDict
@@ -48,6 +49,35 @@ logger = logging.getLogger(__name__)
 # Conservative cache window before refreshing extracted stream URLs
 STREAM_URL_TTL_SECONDS = 3600.0
 SEARCH_CACHE_TTL_SECONDS = 300.0
+
+
+def detect_ytdlp_js_runtime() -> dict[str, dict[str, str]] | None:
+    """Detect an external JavaScript runtime for ``yt-dlp`` EJS YouTube challenge solving.
+
+    Prefers Deno (>= 2.3.0, yt-dlp's default) and explicitly enables Node (>= 22) as a
+    fallback because yt-dlp ignores Node unless ``js_runtimes`` is passed explicitly.
+    """
+    deno_path = shutil.which("deno")
+    if deno_path:
+        return {"deno": {"path": deno_path}}
+    node_path = shutil.which("node")
+    if node_path:
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [node_path, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            match = re.search(r"v?(\d+)\.(\d+)\.(\d+)", (proc.stdout or "").strip())
+            if match and int(match.group(1)) >= 22:
+                return {"node": {"path": node_path}}
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 _NOISY_VARIANTS = (
     "nightcore",
     "slowed",
@@ -438,6 +468,8 @@ class YtDlpProvider:
         self._yt_fallback = bool(yt_fallback)
         self._cookie_last_sig: tuple[int, int] | None = None
         self._cookie_warned_sig: tuple[int, int] | None = None
+        self._js_runtimes_checked = False
+        self._js_runtimes: dict[str, dict[str, str]] | None = None
         self._youtube_disabled = bool(youtube_disabled)
         self._default_search_source = (
             "soundcloud"
@@ -578,6 +610,16 @@ class YtDlpProvider:
             opts["cookiefile"] = cookie_path
         elif self._cookies_from_browser:
             opts["cookiesfrombrowser"] = (self._cookies_from_browser,)
+        if not self._js_runtimes_checked:
+            self._js_runtimes_checked = True
+            self._js_runtimes = detect_ytdlp_js_runtime()
+            if self._js_runtimes is None:
+                logger.warning(
+                    "No supported yt-dlp EJS JS runtime found (Deno >= 2.3.0 or Node >= 22). "
+                    "YouTube extraction may fail on JS challenge formats."
+                )
+        if self._js_runtimes:
+            opts["js_runtimes"] = self._js_runtimes
         return opts
 
     def _prepare_cookie_copy(self, source_path: str) -> str | None:

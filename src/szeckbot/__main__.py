@@ -48,7 +48,10 @@ def restore_sqlite_db(backup_file: Path, destination: Path) -> Path:
     """Verify and atomically restore a SQLite backup, keeping a .pre-restore.bak copy."""
     if not backup_file.exists():
         raise FileNotFoundError(f"Backup file not found: {backup_file}")
-    with contextlib.closing(sqlite3.connect(f"file:{backup_file}?mode=ro", uri=True)) as check_conn:
+    from urllib.parse import quote as _url_quote
+
+    ro_uri = f"file:{_url_quote(str(backup_file.resolve()), safe='/:')}?mode=ro"
+    with contextlib.closing(sqlite3.connect(ro_uri, uri=True)) as check_conn:
         row = check_conn.execute("PRAGMA integrity_check;").fetchone()
         if not row or str(row[0]).lower() != "ok":
             raise ValueError(f"Backup failed integrity_check: {row}")

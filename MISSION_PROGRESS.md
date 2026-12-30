@@ -44,3 +44,12 @@
     - `szeckbot --check --offline`: 9 OK, 1 WARN (`deno` not installed), including `channel_obfuscation: ok`.
     - `pip-audit`: 1 known upstream advisory (`pillow 13.0.0 CVE-2026-137940`, no fix released).
     - Still not run / unavailable: `docker` daemon (`docker compose config`), `deno`, and live Discord/OAuth/Lavalink credentials.
+- Round 5 audit & hardening (Python 3.11.2 + FFmpeg 4.4.2 + Node 22.24.0 sandbox; no `pip`/`uv`/`pytest`/`ruff`/`mypy`/`deno`/`docker`/`.git`):
+  - **Strict `CHANNEL_OBFUSCATED (1 << 17)` compliance (`A-31`)**: Removed `_OBFUSCATED_NAME_SENTINELS` (`"___hidden___"`) from `src/szeckbot/audio/persistence.py`; updated `diagnostics.check_channel_obfuscation_readiness()` and `tests/test_overhaul_s_tier.py`.
+  - **Explicit `yt-dlp` EJS JS runtime detection (`A-32`)**: Added `detect_ytdlp_js_runtime()` in `src/szeckbot/providers/ytdlp_provider.py` (prefers Deno, falls back explicitly to Node >= 22) and wired `opts["js_runtimes"]`; updated `diagnostics.check_deno_runtime()`.
+  - **Updater smoke test & constant-time SHA-256 (`A-33`)**: Switched `YtDlpUpdater.install_verified_bytes()` to `hmac.compare_digest()`, added `smoke_test_binary()` (`--version`, `shell=False`), enabled auto-rollback in `check_and_update()`, and added regression tests in `tests/test_youtube_resilience.py`.
+  - **SQLite URI encoding (`A-34`)**: URL-encoded `backup_file.resolve()` in `src/szeckbot/__main__.py:restore_sqlite_db()`.
+  - **Readiness probe (`A-35`)**: Enriched `/ready` in `src/szeckbot/web/routes.py` with `dbOk` (`SELECT 1`), `loopLagMs`, and optional `lavalinkHealthy`.
+  - **Sidecar & proxy hygiene (`A-36`)**: Pinned commented `bgutil-pot` in `docker-compose.yml` to `2.0.2` with unauthenticated/localhost warning, added `0.0.0.0` PO-token host check in `src/szeckbot/diagnostics.py`, and guarded `Number.isFinite` on `Content-Length` in `app/api/bot/[...path]/route.ts`.
+  - **Verification (this sandbox)**: `npm test` (35/35), `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors/warnings), `NODE_ENV=production npm run build` (pass), `scripts/validate_i18n.py` (pass), `scripts/check_sync.py` (zero drift), `scripts/generate_command_registry.py --check` (OK), `scripts/verify_audio_harness.py` (all 27 presets + redirects + stalls + 0 orphans pass), targeted Python 3.11 module/AST checks (pass). `pytest`/`ruff`/`mypy`/`pip-audit`/`deno`/`docker`/`npm audit` (missing `package-lock.json`, container has `bun.lock`) could not run in this sandbox.
+
