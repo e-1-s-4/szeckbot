@@ -115,7 +115,7 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     command: "/queue move / swap / jump",
     category: "Queue",
     permission: "Requester / DJ",
-    description: "Reorder queued tracks or jump immediately to any upcoming item.",
+    description: "Reorder queued tracks or jump immediately to any upcoming item. Precedence: /playnext stays first (newest first), manual/fair-queue order is the base, and upvotes only bubble the voted track past lower-voted neighbours without crossing /playnext or breaking fair-queue balance.",
   },
   {
     command: "/queue shuffle / smartshuffle / reverse",
@@ -160,6 +160,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
   },
   {
+    command: "/podcast episodes / play / latest / progress / reset",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Browse and play episodes from public Podcast RSS/Atom feeds with per-user resume positions stored in SQLite; respects server source, moderation, queue and DJ limits.",
+  },
+  {
     command: "/favorites add|remove|list|play|shuffle",
     category: "Playlists & Library",
     permission: "Everyone",
@@ -188,6 +194,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     category: "Playlists & Library",
     permission: "Everyone",
     description: "Link your Last.fm account (one-time code confirmation) with encrypted session-key storage for listener-aware Now Playing updates, scrobbling, and per-user opt-out.",
+  },
+  {
+    command: "/listenbrainz link|unlink|status|scrobbling",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Link your ListenBrainz account with an encrypted user token for listener-aware Now Playing updates, listen submission, and per-user pause without unlinking.",
   },
   {
     command: "/spotify link|unlink|status|playlists|play",
@@ -274,10 +286,10 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
   },
   {
-    command: "/setup idlefallback / controls / tts / botprofile",
+    command: "/setup idlefallback / controls / tts / botprofile / weeklyrecap",
     category: "Settings & Diagnostics",
     permission: "Manage Server",
-    description: "Configure idle fallback, custom Now-Playing buttons, optional TTS, and per-server bot nickname/avatar/banner/bio.",
+    description: "Configure idle fallback, custom Now-Playing buttons, optional TTS, per-server bot nickname/avatar/banner/bio, and opt-in weekly server recaps.",
   },
   {
     command: "/notforme [skip] [undo]",

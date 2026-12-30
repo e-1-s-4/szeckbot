@@ -16,8 +16,10 @@ from szeckbot.db.models import (
     GuildSettings,
     HistoryRecord,
     LastFmAccount,
+    ListenBrainzAccount,
     PlaylistItemRecord,
     PlaylistRecord,
+    PodcastProgressRecord,
     QueueSnapshotRecord,
     QuizScoreRecord,
     RankedEntry,
@@ -75,6 +77,7 @@ _SETTINGS_COLUMNS = frozenset(
         "idle_fallback_value",
         "np_controls",
         "tts_enabled",
+        "weekly_recap_channel_id",
     }
 )
 
@@ -109,6 +112,109 @@ class TrackInput:
 def _clip(value: str, max_len: int) -> str:
     cleaned = value.strip()
     return cleaned[:max_len] if len(cleaned) > max_len else cleaned
+
+
+class PodcastRepository:
+    """Per-user podcast episode resume positions."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def get_progress(self, user_id: int, episode_key: str) -> PodcastProgressRecord | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM podcast_progress WHERE user_id = ? AND episode_key = ?",
+                (int(user_id), episode_key),
+            )
+            row = await cur.fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    async def list_progress(self, user_id: int, *, limit: int = 50) -> list[PodcastProgressRecord]:
+        bounded = max(1, min(int(limit), 100))
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM podcast_progress WHERE user_id = ? "
+                "ORDER BY updated_at DESC, episode_key ASC LIMIT ?",
+                (int(user_id), bounded),
+            )
+            rows = await cur.fetchall()
+        return [self._row_to_record(row) for row in rows]
+
+    async def save_progress(
+        self,
+        *,
+        user_id: int,
+        feed_url: str,
+        episode_key: str,
+        title: str,
+        position_seconds: float,
+        duration: int | None = None,
+    ) -> None:
+        feed = _clip(feed_url or "", MAX_URL_LEN)
+        key = _clip(episode_key or "", MAX_TEXT_LEN)
+        if not feed or not key or int(user_id) <= 0:
+            return
+        pos = max(0.0, float(position_seconds or 0.0))
+        dur = int(duration) if isinstance(duration, int) and duration > 0 else None
+        if dur is not None and pos >= max(0.0, dur - 10.0):
+            await self.clear_progress(user_id=int(user_id), episode_key=key)
+            return
+        if pos < 1.0:
+            await self.clear_progress(user_id=int(user_id), episode_key=key)
+            return
+        clean_title = _clip(title or "", 200)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO podcast_progress (
+                    user_id, feed_url, episode_key, episode_title, position_seconds, duration
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, episode_key) DO UPDATE SET
+                    feed_url = excluded.feed_url,
+                    episode_title = excluded.episode_title,
+                    position_seconds = excluded.position_seconds,
+                    duration = excluded.duration,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (int(user_id), feed, key, clean_title, pos, dur),
+            )
+            await self._db.conn.commit()
+
+    async def clear_progress(
+        self,
+        *,
+        user_id: int,
+        feed_url: str | None = None,
+        episode_key: str | None = None,
+    ) -> int:
+        clauses = ["user_id = ?"]
+        params: list[Any] = [int(user_id)]
+        if feed_url:
+            clauses.append("feed_url = ?")
+            params.append(_clip(feed_url, MAX_URL_LEN))
+        if episode_key:
+            clauses.append("episode_key = ?")
+            params.append(_clip(episode_key, MAX_TEXT_LEN))
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                f"DELETE FROM podcast_progress WHERE {' AND '.join(clauses)}",  # noqa: S608
+                tuple(params),
+            )
+            await self._db.conn.commit()
+            return int(cur.rowcount or 0)
+
+    @staticmethod
+    def _row_to_record(row: Any) -> PodcastProgressRecord:
+        raw_duration = row["duration"]
+        return PodcastProgressRecord(
+            user_id=int(row["user_id"]),
+            feed_url=str(row["feed_url"]),
+            episode_key=str(row["episode_key"]),
+            episode_title=str(row["episode_title"] or ""),
+            position_seconds=max(0.0, float(row["position_seconds"] or 0.0)),
+            duration=int(raw_duration) if raw_duration is not None else None,
+            updated_at=str(row["updated_at"] or ""),
+        )
 
 
 class SettingsRepository:
@@ -147,66 +253,135 @@ class SettingsRepository:
                 await self._db.conn.commit()
                 return self._cache_put(guild_id, GuildSettings(guild_id=guild_id))
 
+            keys = set(row.keys())
+            defaults = GuildSettings(guild_id=guild_id)
+
+            def _raw(key: str) -> Any:
+                return row[key] if key in keys else None
+
+            def _as_int(
+                key: str, default: int, *, lo: int | None = None, hi: int | None = None
+            ) -> int:
+                raw_val = _raw(key)
+                try:
+                    parsed = int(raw_val)
+                except (TypeError, ValueError):
+                    parsed = default
+                if lo is not None:
+                    parsed = max(lo, parsed)
+                if hi is not None:
+                    parsed = min(hi, parsed)
+                return parsed
+
+            def _as_optional_int(key: str) -> int | None:
+                raw_val = _raw(key)
+                if raw_val is None:
+                    return None
+                try:
+                    return int(raw_val)
+                except (TypeError, ValueError):
+                    return None
+
+            def _as_float(
+                key: str, default: float, *, lo: float | None = None, hi: float | None = None
+            ) -> float:
+                raw_val = _raw(key)
+                try:
+                    parsed = float(raw_val)
+                except (TypeError, ValueError):
+                    parsed = default
+                if parsed != parsed or parsed in {float("inf"), float("-inf")}:
+                    parsed = default
+                if lo is not None:
+                    parsed = max(lo, parsed)
+                if hi is not None:
+                    parsed = min(hi, parsed)
+                return parsed
+
+            def _as_bool(key: str, default: bool) -> bool:
+                raw_val = _raw(key)
+                if raw_val is None:
+                    return default
+                if isinstance(raw_val, str):
+                    low = raw_val.strip().lower()
+                    if low in {"1", "true", "yes", "on"}:
+                        return True
+                    if low in {"0", "false", "no", "off", ""}:
+                        return False
+                    return default
+                try:
+                    return bool(int(raw_val))
+                except (TypeError, ValueError):
+                    return default
+
+            def _as_str(key: str, default: str) -> str:
+                raw_val = _raw(key)
+                return default if raw_val is None else str(raw_val)
+
+            locale = _as_str("locale", defaults.locale)
+            if locale not in {"en", "de", "es", "fr", "pt-BR", "tr", "ja", "ru"}:
+                locale = "en"
+            player_style = _as_str("player_style", defaults.player_style)
+            if player_style not in {"modern", "classic"}:
+                player_style = "modern"
+            autoplay_mode = _as_str("autoplay_mode", defaults.autoplay_mode)
+            if autoplay_mode not in {"balanced", "discovery", "artist", "chill"}:
+                autoplay_mode = "balanced"
+            idle_fallback_type = _as_str("idle_fallback_type", defaults.idle_fallback_type)
+            if idle_fallback_type not in {"none", "playlist", "radio"}:
+                idle_fallback_type = "none"
+
             settings = GuildSettings(
-                guild_id=int(row["guild_id"]),
-                dj_role_id=int(row["dj_role_id"]) if row["dj_role_id"] is not None else None,
-                request_channel_id=(
-                    int(row["request_channel_id"])
-                    if row["request_channel_id"] is not None
-                    else None
+                guild_id=guild_id,
+                dj_role_id=_as_optional_int("dj_role_id"),
+                request_channel_id=_as_optional_int("request_channel_id"),
+                now_playing_channel_id=_as_optional_int("now_playing_channel_id"),
+                now_playing_message_id=_as_optional_int("now_playing_message_id"),
+                default_volume=_as_int("default_volume", defaults.default_volume, lo=0, hi=200),
+                max_queue_size=_as_int("max_queue_size", defaults.max_queue_size, lo=1),
+                max_track_duration=_as_int("max_track_duration", defaults.max_track_duration, lo=0),
+                inactivity_timeout=_as_int("inactivity_timeout", defaults.inactivity_timeout, lo=0),
+                autoplay_default=_as_bool("autoplay_default", defaults.autoplay_default),
+                vote_skip_ratio=_as_float(
+                    "vote_skip_ratio", defaults.vote_skip_ratio, lo=0.1, hi=1.0
                 ),
-                now_playing_channel_id=(
-                    int(row["now_playing_channel_id"])
-                    if row["now_playing_channel_id"] is not None
-                    else None
+                fair_queue=_as_bool("fair_queue", defaults.fair_queue),
+                stay_24_7=_as_bool("stay_24_7", defaults.stay_24_7),
+                announce_tracks=_as_bool("announce_tracks", defaults.announce_tracks),
+                loudnorm=_as_bool("loudnorm", defaults.loudnorm),
+                sponsorblock=_as_bool("sponsorblock", defaults.sponsorblock),
+                sponsorblock_categories=_as_str(
+                    "sponsorblock_categories", defaults.sponsorblock_categories
                 ),
-                now_playing_message_id=(
-                    int(row["now_playing_message_id"])
-                    if row["now_playing_message_id"] is not None
-                    else None
+                autoplay_mode=autoplay_mode,
+                crossfade_seconds=_as_float(
+                    "crossfade_seconds", defaults.crossfade_seconds, lo=0.0, hi=10.0
                 ),
-                default_volume=int(row["default_volume"]),
-                max_queue_size=int(row["max_queue_size"]),
-                max_track_duration=int(row["max_track_duration"]),
-                inactivity_timeout=int(row["inactivity_timeout"]),
-                autoplay_default=bool(row["autoplay_default"]),
-                vote_skip_ratio=float(row["vote_skip_ratio"]),
-                fair_queue=bool(row["fair_queue"]),
-                stay_24_7=bool(row["stay_24_7"]),
-                announce_tracks=bool(row["announce_tracks"]),
-                loudnorm=bool(row["loudnorm"]),
-                sponsorblock=bool(row["sponsorblock"]),
-                sponsorblock_categories=str(row["sponsorblock_categories"]),
-                autoplay_mode=str(row["autoplay_mode"]),
-                crossfade_seconds=float(row["crossfade_seconds"]),
-                dj_only_queue=bool(row["dj_only_queue"]),
-                max_user_queue_items=int(row["max_user_queue_items"]),
-                enabled_sources=str(row["enabled_sources"]),
-                disabled_sources=str(row["disabled_sources"]),
-                allowed_text_channel_ids=str(row["allowed_text_channel_ids"]),
-                blocked_words_json=str(row["blocked_words_json"]),
-                audit_channel_id=(
-                    int(row["audit_channel_id"]) if row["audit_channel_id"] is not None else None
+                dj_only_queue=_as_bool("dj_only_queue", defaults.dj_only_queue),
+                max_user_queue_items=_as_int(
+                    "max_user_queue_items", defaults.max_user_queue_items, lo=0
                 ),
-                soundboard_enabled=bool(row["soundboard_enabled"]),
-                locale=str(row["locale"]),
-                player_style=(
-                    str(row["player_style"])
-                    if row["player_style"] in {"modern", "classic"}
-                    else "modern"
+                enabled_sources=_as_str("enabled_sources", defaults.enabled_sources),
+                disabled_sources=_as_str("disabled_sources", defaults.disabled_sources),
+                allowed_text_channel_ids=_as_str(
+                    "allowed_text_channel_ids", defaults.allowed_text_channel_ids
                 ),
-                voice_channel_status=bool(row["voice_channel_status"]),
-                voice_ducking=bool(row["voice_ducking"]),
-                duck_volume_pct=int(row["duck_volume_pct"]),
-                message_pruning=bool(row["message_pruning"]),
-                idle_fallback_type=(
-                    str(row["idle_fallback_type"])
-                    if row["idle_fallback_type"] in {"none", "playlist", "radio"}
-                    else "none"
+                blocked_words_json=_as_str("blocked_words_json", defaults.blocked_words_json),
+                audit_channel_id=_as_optional_int("audit_channel_id"),
+                soundboard_enabled=_as_bool("soundboard_enabled", defaults.soundboard_enabled),
+                locale=locale,
+                player_style=player_style,
+                voice_channel_status=_as_bool(
+                    "voice_channel_status", defaults.voice_channel_status
                 ),
-                idle_fallback_value=str(row["idle_fallback_value"] or ""),
-                np_controls=str(row["np_controls"] or ""),
-                tts_enabled=bool(row["tts_enabled"]),
+                voice_ducking=_as_bool("voice_ducking", defaults.voice_ducking),
+                duck_volume_pct=_as_int("duck_volume_pct", defaults.duck_volume_pct, lo=0, hi=100),
+                message_pruning=_as_bool("message_pruning", defaults.message_pruning),
+                idle_fallback_type=idle_fallback_type,
+                idle_fallback_value=_as_str("idle_fallback_value", defaults.idle_fallback_value),
+                np_controls=_as_str("np_controls", defaults.np_controls),
+                tts_enabled=_as_bool("tts_enabled", defaults.tts_enabled),
+                weekly_recap_channel_id=_as_optional_int("weekly_recap_channel_id"),
             )
             return self._cache_put(guild_id, settings)
 
@@ -246,6 +421,33 @@ class SettingsRepository:
             now_playing_channel_id=channel_id,
             now_playing_message_id=message_id,
         )
+
+    async def list_weekly_recap_guilds(self) -> list[tuple[int, int, str]]:
+        """Return (guild_id, channel_id, last_sent_week_key) for opted-in weekly recaps."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT guild_id, weekly_recap_channel_id, weekly_recap_last_week "
+                "FROM guild_settings WHERE weekly_recap_channel_id IS NOT NULL"
+            )
+            rows = await cur.fetchall()
+        return [
+            (
+                int(row["guild_id"]),
+                int(row["weekly_recap_channel_id"]),
+                str(row["weekly_recap_last_week"] or ""),
+            )
+            for row in rows
+            if row["weekly_recap_channel_id"] is not None
+        ]
+
+    async def mark_weekly_recap_sent(self, guild_id: int, week_key: str) -> None:
+        """Record the ISO-week start already delivered/skipped for a guild."""
+        async with self._db.lock:
+            await self._db.conn.execute(
+                "UPDATE guild_settings SET weekly_recap_last_week = ? WHERE guild_id = ?",
+                (str(week_key)[:16], int(guild_id)),
+            )
+            await self._db.conn.commit()
 
     async def list_request_channel_guilds(self) -> list[int]:
         """Return guild IDs with a dedicated request channel configured."""
@@ -1242,6 +1444,8 @@ class HistoryRepository:
         guild_id: int | None = None,
         user_id: int | None = None,
         days: int | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
         top_n: int = 5,
     ) -> tuple[AnalyticsSummary, str]:
         """Return Wrapped stats + top provider label filtered optionally by guild, user, and window."""
@@ -1257,6 +1461,14 @@ class HistoryRepository:
             cutoff = (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
             clauses.append("played_at >= ?")
             params.append(cutoff)
+        if since is not None:
+            since_utc = since.astimezone(UTC) if since.tzinfo else since.replace(tzinfo=UTC)
+            clauses.append("played_at >= ?")
+            params.append(since_utc.strftime("%Y-%m-%d %H:%M:%S"))
+        if until is not None:
+            until_utc = until.astimezone(UTC) if until.tzinfo else until.replace(tzinfo=UTC)
+            clauses.append("played_at < ?")
+            params.append(until_utc.strftime("%Y-%m-%d %H:%M:%S"))
         where = " AND ".join(clauses) if clauses else "1=1"
         summary = await self._get_stats(where, tuple(params), top_n=top_n)
 
@@ -1673,6 +1885,105 @@ class LastFmRepository:
             return cur.rowcount > 0
 
 
+class ListenBrainzRepository:
+    """Stores per-user ListenBrainz user tokens encrypted at rest."""
+
+    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+        self._db = db
+        primary = (encryption_secret or "").strip()
+        self._key = (
+            derive_encryption_key(primary, context="szeckbot-listenbrainz-v1") if primary else None
+        )
+
+    @property
+    def can_store(self) -> bool:
+        return self._key is not None
+
+    async def link_account(self, user_id: int, username: str, token: str) -> bool:
+        if self._key is None:
+            raise ValueError(
+                "ListenBrainz token encryption is not configured; set SZECKBOT_SESSION_SECRET."
+            )
+        clean_username = _clip(username, 100)
+        clean_token = (token or "").strip()
+        if not clean_username or not clean_token:
+            raise ValueError("ListenBrainz username and user token are required.")
+        encrypted = encrypt_secret(self._key, clean_token)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO listenbrainz_accounts (
+                    user_id, username, token_encrypted, needs_relink, linked_at
+                )
+                VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    token_encrypted = excluded.token_encrypted,
+                    needs_relink = 0,
+                    linked_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, clean_username, encrypted),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def get_account(self, user_id: int) -> ListenBrainzAccount | None:
+        if self._key is None:
+            return None
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, username, token_encrypted, needs_relink, linked_at "
+                "FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        decrypted = decrypt_secret(self._key, str(row["token_encrypted"]))
+        if decrypted is None:
+            async with self._db.lock:
+                await self._db.conn.execute(
+                    "UPDATE listenbrainz_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (user_id,),
+                )
+                await self._db.conn.commit()
+            return None
+        return ListenBrainzAccount(
+            user_id=int(row["user_id"]),
+            username=str(row["username"]),
+            token=decrypted,
+            linked_at=str(row["linked_at"]),
+            needs_relink=bool(row["needs_relink"]),
+        )
+
+    async def needs_relink(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT needs_relink FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return bool(row["needs_relink"]) if row is not None else False
+
+    async def get_username(self, user_id: int) -> str | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT username FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return str(row["username"]) if row is not None else None
+
+    async def unlink_account(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
 class SpotifyRepository:
     """Stores per-user Spotify OAuth tokens encrypted at rest."""
 
@@ -1932,15 +2243,36 @@ class UserPreferencesRepository:
             if row is None:
                 return UserPreferences(user_id=user_id)
             keys = row.keys()
+
+            def _safe_float(key: str, default: float) -> float:
+                try:
+                    val = float(row[key])
+                except (KeyError, IndexError, TypeError, ValueError):
+                    return default
+                return val if val == val and abs(val) != float("inf") else default
+
+            try:
+                uid = int(row["user_id"])
+            except (KeyError, IndexError, TypeError, ValueError):
+                uid = user_id
             return UserPreferences(
-                user_id=int(row["user_id"]),
-                preferred_lyrics_offset=float(row["preferred_lyrics_offset"]),
-                preferred_source=str(row["preferred_source"]),
-                compact_mode=bool(row["compact_mode"]),
-                analytics_opt_out=bool(row["analytics_opt_out"]),
-                locale=str(row["locale"]),
+                user_id=uid,
+                preferred_lyrics_offset=max(
+                    -30.0, min(30.0, _safe_float("preferred_lyrics_offset", 0.0))
+                ),
+                preferred_source=str(row["preferred_source"])
+                if "preferred_source" in keys and row["preferred_source"] is not None
+                else "youtube",
+                compact_mode=bool(row["compact_mode"]) if "compact_mode" in keys else False,
+                analytics_opt_out=bool(row["analytics_opt_out"])
+                if "analytics_opt_out" in keys
+                else False,
+                locale=str(row["locale"]) if "locale" in keys and row["locale"] else "",
                 scrobble_enabled=bool(row["scrobble_enabled"])
                 if "scrobble_enabled" in keys
+                else True,
+                listenbrainz_enabled=bool(row["listenbrainz_enabled"])
+                if "listenbrainz_enabled" in keys
                 else True,
             )
 
@@ -1954,6 +2286,7 @@ class UserPreferencesRepository:
         analytics_opt_out: bool | None = None,
         locale: str | None = None,
         scrobble_enabled: bool | None = None,
+        listenbrainz_enabled: bool | None = None,
     ) -> UserPreferences:
         current = await self.get_preferences(user_id)
         offset = (
@@ -1970,21 +2303,28 @@ class UserPreferencesRepository:
         opt_out = analytics_opt_out if analytics_opt_out is not None else current.analytics_opt_out
         loc = _clip(locale, 12) if locale is not None else current.locale
         scrobble = scrobble_enabled if scrobble_enabled is not None else current.scrobble_enabled
+        listenbrainz_on = (
+            listenbrainz_enabled
+            if listenbrainz_enabled is not None
+            else current.listenbrainz_enabled
+        )
 
         async with self._db.lock:
             await self._db.conn.execute(
                 """
                 INSERT INTO user_preferences (
                     user_id, preferred_lyrics_offset, preferred_source,
-                    compact_mode, analytics_opt_out, scrobble_enabled, locale
+                    compact_mode, analytics_opt_out, scrobble_enabled,
+                    listenbrainz_enabled, locale
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     preferred_lyrics_offset = excluded.preferred_lyrics_offset,
                     preferred_source = excluded.preferred_source,
                     compact_mode = excluded.compact_mode,
                     analytics_opt_out = excluded.analytics_opt_out,
                     scrobble_enabled = excluded.scrobble_enabled,
+                    listenbrainz_enabled = excluded.listenbrainz_enabled,
                     locale = excluded.locale,
                     updated_at = CURRENT_TIMESTAMP
                 """,
@@ -1995,6 +2335,7 @@ class UserPreferencesRepository:
                     1 if compact else 0,
                     1 if opt_out else 0,
                     1 if scrobble else 0,
+                    1 if listenbrainz_on else 0,
                     loc,
                 ),
             )
@@ -2007,6 +2348,7 @@ class UserPreferencesRepository:
             analytics_opt_out=opt_out,
             locale=loc,
             scrobble_enabled=scrobble,
+            listenbrainz_enabled=listenbrainz_on,
         )
 
     async def export_user_data(self, user_id: int) -> dict[str, Any]:
@@ -2024,6 +2366,14 @@ class UserPreferencesRepository:
                 (user_id,),
             )
             pls = [dict(r) for r in await pl_cur.fetchall()]
+            pl_items_cur = await self._db.conn.execute(
+                "SELECT pi.playlist_id, pi.position, pi.title, pi.artist, pi.url, "
+                "pi.duration, pi.provider, pi.created_at "
+                "FROM playlist_items pi JOIN playlists p ON p.id = pi.playlist_id "
+                "WHERE p.owner_id = ?",
+                (user_id,),
+            )
+            playlist_items = [dict(r) for r in await pl_items_cur.fetchall()]
 
             votes_cur = await self._db.conn.execute(
                 "SELECT playlist_id, vote, created_at FROM playlist_votes WHERE user_id = ?",
@@ -2064,6 +2414,19 @@ class UserPreferencesRepository:
             )
             spotify_row = await spotify_cur.fetchone()
 
+            podcast_cur = await self._db.conn.execute(
+                "SELECT feed_url, episode_key, episode_title, position_seconds, duration, "
+                "updated_at FROM podcast_progress WHERE user_id = ? ORDER BY updated_at DESC",
+                (user_id,),
+            )
+            podcast_progress = [dict(r) for r in await podcast_cur.fetchall()]
+
+            listenbrainz_cur = await self._db.conn.execute(
+                "SELECT username, needs_relink FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            listenbrainz_row = await listenbrainz_cur.fetchone()
+
         return {
             "user_id": user_id,
             "preferences": {
@@ -2072,10 +2435,12 @@ class UserPreferencesRepository:
                 "compact_mode": prefs.compact_mode,
                 "analytics_opt_out": prefs.analytics_opt_out,
                 "scrobble_enabled": prefs.scrobble_enabled,
+                "listenbrainz_enabled": prefs.listenbrainz_enabled,
                 "locale": prefs.locale,
             },
             "favorites": favs,
             "playlists": pls,
+            "playlist_items": playlist_items,
             "playlist_votes": playlist_votes,
             "quiz_scores": quiz_scores,
             "recent_history": hist,
@@ -2090,12 +2455,33 @@ class UserPreferencesRepository:
             "spotify_needs_relink": (
                 bool(spotify_row["needs_relink"]) if spotify_row is not None else False
             ),
+            "podcast_progress": podcast_progress,
+            "listenbrainz_username": (
+                str(listenbrainz_row["username"]) if listenbrainz_row is not None else None
+            ),
+            "listenbrainz_needs_relink": (
+                bool(listenbrainz_row["needs_relink"]) if listenbrainz_row is not None else False
+            ),
         }
 
     async def delete_user_data(self, user_id: int) -> dict[str, int]:
         """Permanently purge a user's personal history, favorites, presets, quiz scores, and prefs."""
         async with self._db.lock:
             counts: dict[str, int] = {}
+            cur = await self._db.conn.execute(
+                "SELECT COUNT(*) FROM playlist_items WHERE playlist_id IN "
+                "(SELECT id FROM playlists WHERE owner_id = ?)",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+            counts["playlist_items"] = int(row[0]) if row is not None else 0
+            owned_cur = await self._db.conn.execute(
+                "DELETE FROM playlists WHERE owner_id = ?", (user_id,)
+            )
+            counts["playlists"] = owned_cur.rowcount
+            await self._db.conn.execute(
+                "UPDATE playlist_items SET added_by = 0 WHERE added_by = ?", (user_id,)
+            )
             for tbl, col in (
                 ("play_history", "user_id"),
                 ("favorites", "user_id"),
@@ -2105,6 +2491,9 @@ class UserPreferencesRepository:
                 ("user_preferences", "user_id"),
                 ("lastfm_accounts", "user_id"),
                 ("spotify_accounts", "user_id"),
+                ("listenbrainz_accounts", "user_id"),
+                ("podcast_progress", "user_id"),
+                ("web_sessions", "user_id"),
             ):
                 cur = await self._db.conn.execute(
                     f"DELETE FROM {tbl} WHERE {col} = ?",  # noqa: S608

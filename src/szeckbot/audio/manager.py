@@ -42,6 +42,10 @@ class PlayerManager:
     def all_entries(self) -> list[tuple[int, int, GuildPlayer]]:
         return [(gid, b_idx, p) for (gid, b_idx), p in self._players.items()]
 
+    def all_players(self) -> list[GuildPlayer]:
+        """Return every existing player instance (one per guild/bot-index pair)."""
+        return list(self._players.values())
+
     def for_voice(self, guild_id: int, voice_channel_id: int) -> GuildPlayer:
         """Return existing player connected to voice_channel_id or route an available bot instance."""
         orchestrator = getattr(self._bot, "orchestrator", None)

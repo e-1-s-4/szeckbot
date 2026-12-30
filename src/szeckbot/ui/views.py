@@ -432,6 +432,10 @@ class NowPlayingView(discord.ui.View):
             return
         await interaction.response.defer()
         await player.stop(disconnect=False)
+        await interaction.followup.send(
+            embed=info_embed("Stopped", "Playback stopped and the queue was cleared."),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Loop: Off",
@@ -619,7 +623,21 @@ class NowPlayingView(discord.ui.View):
             return
         await interaction.response.defer()
         target = max(0.0, player.playback_position() + delta)
-        await player.seek(target)
+        try:
+            landed = await player.seek(target)
+        except Exception as exc:
+            await interaction.followup.send(
+                embed=error_embed("Seek Failed", str(exc)),
+                ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            embed=success_embed(
+                "Seeked",
+                f"Jumped to **{format_duration(landed)}**.",
+            ),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Queue",
@@ -1340,6 +1358,17 @@ class SearchSelectView(discord.ui.View):
             )
             self.stop()
             return
+        if getattr(player, "is_locked_down", False) and not is_dj:
+            mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
+            await interaction.edit_original_response(
+                embed=error_embed(
+                    "Queue Locked Down",
+                    f"Queueing is temporarily restricted to DJs and managers for {mins} more minute(s).",
+                ),
+                view=None,
+            )
+            self.stop()
+            return
 
         queued: list[QueuedTrack] = []
         skipped_reason: list[str] = []
@@ -1395,6 +1424,7 @@ class SearchSelectView(discord.ui.View):
             return
 
         started_now, positions = await player.enqueue_and_play(queued, vc)
+        await self.bot.refresh_now_playing_panel(self.guild_id, bot_index=player.bot_index)
         titles = "\n".join(f"• **{t.metadata.title}**" for t in queued)
         summary = (
             f"Started **{queued[0].metadata.title}**"
@@ -1642,6 +1672,10 @@ class HelpView(discord.ui.View):
             "`/queue remove <index|start-end>` — Remove a track or range (e.g. `2-5`)\n"
             "`/queue move <from> <to>` / `/queue swap <a> <b>` — Reorder queued tracks\n"
             "`/queue jump <index>` — Jump directly to a queued track\n"
+            "**Ordering precedence:** `/playnext` tracks always stay first (newest request first); "
+            "manual edits and fair-queue set the base order; upvotes only bubble the voted track "
+            "past lower-voted neighbours, preserve equal-vote order and fair-queue balance, and "
+            "never cross `/playnext` tracks.\n"
             "`/queue shuffle` / `/queue smartshuffle` / `/queue reverse` — Random, artist-spaced, or reversed order\n"
             "`/queue sort <by>` / `/queue moveuser <member>` — Sort queue or move one member's tracks\n"
             "`/queue lockdown <minutes>` — Temporarily restrict queueing to DJs and managers (`0` lifts)\n"
@@ -1655,6 +1689,7 @@ class HelpView(discord.ui.View):
             "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists (`play` supports `first`/`last`)\n"
             "`/playlist share|join|save-queue|addqueue|import` — Collaborative share codes & imports\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
+            "`/podcast episodes|play|latest|progress|reset` — Play Podcast RSS/Atom feeds with saved per-user resume positions\n"
             "`/history [scope] [page]` — Paginated history with persistent `#ID` replay (`/play #45` or `/play 45 16 15`)\n"
             "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio\n"
             "`/radio <station>` — Live SomaFM & internet radio stations\n"
@@ -1662,6 +1697,7 @@ class HelpView(discord.ui.View):
             "`/quiz` / `/soundboard` — Guess the Song game & built-in audio cues\n"
             "`/wrapped` / `/leaderboard` — Listening cards & top guild listeners\n"
             "`/lastfm link|unlink|status|scrobbling` — Code-confirmed Last.fm linking & listener-aware scrobbling\n"
+            "`/listenbrainz link|unlink|status|scrobbling` — Encrypted-token ListenBrainz linking & listener-aware listens\n"
             "`/spotify link|unlink|status|playlists|play` — Code-confirmed own-Spotify playlist linking (metadata-only)",
         ),
         "audio": (
@@ -1689,7 +1725,7 @@ class HelpView(discord.ui.View):
             "`/language` — Switch server default or personal language (8 locales)\n"
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
-            "`/setup idlefallback|controls|tts|botprofile` — Idle fallback, custom Now-Playing buttons, optional TTS & per-server bot profile\n"
+            "`/setup idlefallback|controls|tts|botprofile|weeklyrecap` — Idle fallback, custom Now-Playing buttons, optional TTS, per-server bot profile & weekly recap\n"
             "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy optout|export|delete` / `/stats bot|server|me` — Privacy controls, playtime & server stats\n"

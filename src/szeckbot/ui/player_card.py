@@ -1441,6 +1441,16 @@ if supports_components_v2():
                 return
             member, guild_id = guarded
             player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+            settings = await self.bot.settings_repo.get_settings(guild_id)
+            if not can_control_track(member, player, settings):
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Permission Required",
+                        "Only a DJ or track requester can toggle inline lyrics.",
+                    ),
+                    ephemeral=True,
+                )
+                return
             next_state = not bool(getattr(player, "inline_lyrics_enabled", False))
             player.inline_lyrics_enabled = next_state
             if player.current is not None and getattr(self.bot, "favorites_repo", None) is not None:
@@ -1569,8 +1579,18 @@ if supports_components_v2():
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
-            _, guild_id = guarded
+            member, guild_id = guarded
             player = self.bot.players.get(guild_id, bot_index=self.bot_index)
+            settings = await self.bot.settings_repo.get_settings(guild_id)
+            if not can_control_track(member, player, settings):
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Permission Required",
+                        "Only a DJ or active requester can steer autoplay dislikes.",
+                    ),
+                    ephemeral=True,
+                )
+                return
             if player.current is None:
                 await interaction.response.send_message(
                     embed=error_embed("Idle", "No track is currently playing."),

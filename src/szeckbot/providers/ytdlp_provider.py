@@ -161,7 +161,10 @@ def _classify_ytdlp_error(exc: Exception) -> Exception:
         return TrackUnavailableError(
             "This track is blocked in the bot server's region. Try searching an alternate upload or SoundCloud."
         )
-    if "sign in" in lower or "age" in lower or "confirm your age" in lower:
+    if re.search(
+        r"\bsign in\b|\bage[- ]restricted\b|\bconfirm your age\b|\bage verification\b",
+        lower,
+    ):
         return AgeRestrictedError("This track is age-restricted or requires sign-in.")
     if any(
         token in lower

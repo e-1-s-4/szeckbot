@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS guild_settings (
     idle_fallback_value TEXT NOT NULL DEFAULT '',
     np_controls TEXT NOT NULL DEFAULT '',
     tts_enabled INTEGER NOT NULL DEFAULT 0 CHECK (tts_enabled IN (0, 1)),
+    weekly_recap_channel_id INTEGER,
+    weekly_recap_last_week TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -169,6 +171,7 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     compact_mode INTEGER NOT NULL DEFAULT 0 CHECK (compact_mode IN (0, 1)),
     analytics_opt_out INTEGER NOT NULL DEFAULT 0 CHECK (analytics_opt_out IN (0, 1)),
     scrobble_enabled INTEGER NOT NULL DEFAULT 1 CHECK (scrobble_enabled IN (0, 1)),
+    listenbrainz_enabled INTEGER NOT NULL DEFAULT 1 CHECK (listenbrainz_enabled IN (0, 1)),
     locale TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -241,6 +244,14 @@ CREATE TABLE IF NOT EXISTS lastfm_accounts (
     linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS listenbrainz_accounts (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL,
+    token_encrypted TEXT NOT NULL,
+    needs_relink INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1)),
+    linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS spotify_accounts (
     user_id INTEGER PRIMARY KEY,
     spotify_user_id TEXT NOT NULL,
@@ -253,6 +264,20 @@ CREATE TABLE IF NOT EXISTS spotify_accounts (
     linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS podcast_progress (
+    user_id INTEGER NOT NULL,
+    feed_url TEXT NOT NULL,
+    episode_key TEXT NOT NULL,
+    episode_title TEXT NOT NULL DEFAULT '',
+    position_seconds REAL NOT NULL DEFAULT 0.0 CHECK (position_seconds >= 0.0),
+    duration INTEGER CHECK (duration IS NULL OR duration >= 0),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, episode_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_updated
+    ON podcast_progress (user_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS web_sessions (
     sid TEXT PRIMARY KEY,

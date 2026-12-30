@@ -92,6 +92,7 @@ class SettingsCog(
         if s.request_channel_id and not getattr(self.bot.intents, "message_content", False):
             req += " (⚠ Message Content Intent is disabled)"
         audit = f"<#{s.audit_channel_id}>" if s.audit_channel_id else "Disabled"
+        recap = f"<#{s.weekly_recap_channel_id}>" if s.weekly_recap_channel_id else "Disabled"
         max_dur = f"{s.max_track_duration // 60} min" if s.max_track_duration else "Unlimited"
         allowed_chans = parse_allowed_channel_ids(s.allowed_text_channel_ids)
         chan_label = (
@@ -139,6 +140,7 @@ class SettingsCog(
                 f"**Request Channel:** {req}\n"
                 f"**Bot Channels:** {chan_label}\n"
                 f"**Audit Log:** {audit}\n"
+                f"**Weekly Recap:** {recap}\n"
                 f"**Fair-Play Queue:** {_badge(s.fair_queue)}\n"
                 f"**Autoplay:** {_badge(s.autoplay_default)} (`{s.autoplay_mode}`)\n"
                 f"**24/7 Mode:** {_badge(s.stay_24_7)} · Timeout `{s.inactivity_timeout}s`\n"
@@ -941,6 +943,80 @@ class SetupCog(
             embed=success_embed(
                 translate("settings_updated", locale=loc),
                 translate("setup_tts_updated_body", locale=loc, state=state),
+            )
+        )
+
+    @app_commands.command(
+        name="weeklyrecap",
+        description="Enable or disable the opt-in Monday weekly server recap in a text channel",
+    )
+    @app_commands.describe(channel="Text channel for weekly recaps (omit to disable)")
+    async def weeklyrecap_cmd(
+        self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
+    ) -> None:
+        if not await self._require_manage_guild(interaction) or interaction.guild is None:
+            return
+        loc = await self._loc(interaction)
+        if channel is None:
+            await self.bot.settings_repo.update_settings(
+                interaction.guild.id, weekly_recap_channel_id=None
+            )
+            await log_audit_event(
+                self.bot,
+                interaction.guild.id,
+                "Weekly Recap Updated",
+                "Weekly recap disabled.",
+                actor_id=interaction.user.id,
+            )
+            await interaction.response.send_message(
+                embed=success_embed(
+                    translate("setup_weekly_recap_updated_title", locale=loc),
+                    translate("setup_weekly_recap_disabled_body", locale=loc),
+                )
+            )
+            return
+        channel_guild = getattr(channel, "guild", None)
+        channel_guild_id = getattr(channel_guild, "id", interaction.guild.id)
+        me = getattr(interaction.guild, "me", None)
+        perms = (
+            channel.permissions_for(me)
+            if me is not None and hasattr(channel, "permissions_for")
+            else None
+        )
+        if int(channel_guild_id or 0) != interaction.guild.id or (
+            perms is not None
+            and not (
+                getattr(perms, "send_messages", False) and getattr(perms, "embed_links", False)
+            )
+        ):
+            mention = getattr(channel, "mention", f"<#{getattr(channel, 'id', '?')}>")
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("setup_weekly_recap_channel_missing_title", locale=loc),
+                    translate(
+                        "setup_weekly_recap_channel_missing_body",
+                        locale=loc,
+                        channel=mention,
+                    ),
+                ),
+                ephemeral=True,
+            )
+            return
+        await self.bot.settings_repo.update_settings(
+            interaction.guild.id, weekly_recap_channel_id=channel.id
+        )
+        await log_audit_event(
+            self.bot,
+            interaction.guild.id,
+            "Weekly Recap Updated",
+            f"Weekly recap enabled in <#{channel.id}>.",
+            actor_id=interaction.user.id,
+        )
+        mention = getattr(channel, "mention", f"<#{channel.id}>")
+        await interaction.response.send_message(
+            embed=success_embed(
+                translate("setup_weekly_recap_updated_title", locale=loc),
+                translate("setup_weekly_recap_enabled_body", locale=loc, channel=mention),
             )
         )
 

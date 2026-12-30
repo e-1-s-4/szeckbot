@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from szeckbot.providers.direct_provider import looks_like_direct_audio_url
 from szeckbot.providers.metadata_resolver import is_metadata_only_url
+from szeckbot.providers.podcast_provider import looks_like_podcast_feed_url
 from szeckbot.providers.resilience import BreakerRegistry
 
 
@@ -212,6 +213,8 @@ class ProviderRegistry:
             return meta_provider
         if looks_like_direct_audio_url(raw):
             return "direct"
+        if looks_like_podcast_feed_url(raw):
+            return "podcast"
         host = (urlparse(raw).hostname or "").lower()
         if "youtube" in host or "youtu.be" in host:
             return "youtube"

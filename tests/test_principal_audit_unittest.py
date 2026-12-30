@@ -104,10 +104,20 @@ class TestPlayerSourceInvariants(unittest.TestCase):
 
     def test_disconnect_paths_clear_voice_status_before_disconnect(self) -> None:
         src = (ROOT / "src/szeckbot/audio/player.py").read_text(encoding="utf-8")
-        self.assertGreaterEqual(
-            src.count("await self._clear_voice_status_before_disconnect("),
-            3,
+        tree = ast.parse(src)
+        helper = next(
+            (
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, ast.AsyncFunctionDef) and node.name == "_disconnect_locked"
+            ),
+            None,
         )
+        self.assertIsNotNone(helper, "_disconnect_locked helper must centralize disconnect cleanup")
+        helper_src = ast.get_source_segment(src, helper) or ""
+        self.assertIn("await self._clear_voice_status_before_disconnect(vc)", helper_src)
+        # stop(), end-of-track sleep timer, and inactivity disconnect all use the helper.
+        self.assertGreaterEqual(src.count("await self._disconnect_locked("), 3)
 
     def test_alert_webhook_disables_redirects(self) -> None:
         src = (ROOT / "src/szeckbot/bot.py").read_text(encoding="utf-8")

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("szeckbot.audio.player")
 
-_NON_SCROBBLABLE_PROVIDERS = frozenset({"radio", "tts", "soundboard", "quiz"})
+_NON_SCROBBLABLE_PROVIDERS = frozenset({"radio", "tts", "soundboard", "quiz", "podcast"})
 
 
 def _scrobble_pair_for_track(track: QueuedTrack) -> tuple[str, str] | None:
@@ -42,17 +42,13 @@ class LastFmMixin:
 
     def _eligible_listener_ids(self) -> list[int]:
         """Return human, undeafened members currently listening in the bot's voice channel."""
-        guild = self.bot.get_guild(self.guild_id) if hasattr(self.bot, "get_guild") else None
-        if guild is None:
-            return []
-        vc = getattr(guild, "voice_client", None)
-        if vc is None and hasattr(self.bot, "players"):
-            channel_id = getattr(self, "voice_channel_id", None)
-            if channel_id and hasattr(guild, "get_channel"):
-                channel = guild.get_channel(channel_id)
-                return self._filter_listening_members(getattr(channel, "members", ()))
-            return []
-        channel = getattr(vc, "channel", None)
+        vc = getattr(self, "get_voice_client", lambda: None)()
+        if vc is None:
+            guild = self.bot.get_guild(self.guild_id) if hasattr(self.bot, "get_guild") else None
+            if guild is None:
+                return []
+            vc = getattr(guild, "voice_client", None)
+        channel = getattr(vc, "channel", None) if vc is not None else None
         if channel is None:
             return []
         return self._filter_listening_members(getattr(channel, "members", ()))
@@ -190,6 +186,9 @@ class LastFmMixin:
 
     def _finalize_lastfm_track_locked(self, played_seconds: float | None = None) -> None:
         """Schedule at most one Last.fm scrobble batch for the track that just left playback."""
+        record_progress = getattr(self, "_record_podcast_progress_locked", None)
+        if callable(record_progress):
+            record_progress()
         track = self.current
         if track is None or self._lastfm_scrobbled:
             return
@@ -201,9 +200,16 @@ class LastFmMixin:
         self._lastfm_scrobbled = True
         self._lastfm_play_key = None
         self._lastfm_started_unix = None
+        finalize_lb = getattr(self, "_finalize_listenbrainz_track_locked", None)
+        if callable(finalize_lb):
+            finalize_lb(track, played, started_unix)
         if not is_scrobble_eligible(
             duration_seconds=track.metadata.duration, played_seconds=played
         ):
+            return
+        client = getattr(self.bot, "lastfm_client", None)
+        repo = getattr(self.bot, "lastfm_repo", None)
+        if client is None or repo is None or not getattr(client, "configured", False):
             return
         if _scrobble_pair_for_track(track) is None:
             return

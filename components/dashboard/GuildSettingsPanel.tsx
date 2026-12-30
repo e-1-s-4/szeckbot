@@ -152,6 +152,9 @@ export function GuildSettingsPanel({
                   <option value="pt-BR">Português (pt-BR)</option>
                   <option value="fr">Français (fr)</option>
                   <option value="de">Deutsch (de)</option>
+                  <option value="tr">Türkçe (tr)</option>
+                  <option value="ja">日本語 (ja)</option>
+                  <option value="ru">Русский (ru)</option>
                 </select>
               </label>
               <label className="space-y-1">
@@ -165,6 +168,22 @@ export function GuildSettingsPanel({
                     setGuildSettings({
                       ...guildSettings,
                       auditChannelId: e.target.value,
+                    })
+                  }
+                  className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-400">Weekly Recap Channel ID</span>
+                <input
+                  type="text"
+                  disabled={!canEditSettings}
+                  placeholder="Optional channel ID (Mondays 09:00 UTC)"
+                  value={guildSettings.weeklyRecapChannelId ?? ""}
+                  onChange={(e) =>
+                    setGuildSettings({
+                      ...guildSettings,
+                      weeklyRecapChannelId: e.target.value,
                     })
                   }
                   className="h-9 w-full rounded border border-white/10 bg-[#0D111A] px-2.5 font-mono text-slate-100 placeholder:text-slate-600"

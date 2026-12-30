@@ -394,6 +394,7 @@ export interface GuildSettingsPayload {
   idleFallbackValue?: string;
   npControls?: string;
   ttsEnabled?: boolean;
+  weeklyRecapChannelId?: string | null;
 }
 
 export interface ApiClientOptions {

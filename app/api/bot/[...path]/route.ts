@@ -70,6 +70,15 @@ async function proxyRequest(
     }
   }
 
+  const internalProxyToken = process.env.SZECKBOT_INTERNAL_PROXY_TOKEN?.trim();
+  const suppliedProxyToken = req.headers.get("x-szeckbot-proxy-token")?.trim();
+  if (internalProxyToken && suppliedProxyToken === internalProxyToken) {
+    const forwardedFor = req.headers.get("x-forwarded-for");
+    if (forwardedFor) {
+      forwardHeaders.set("x-forwarded-for", forwardedFor);
+    }
+  }
+
   const method = req.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
   if (hasBody) {

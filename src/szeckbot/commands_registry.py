@@ -142,7 +142,12 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         command="/queue move / swap / jump",
         category="Queue",
         permission="Requester / DJ",
-        description="Reorder queued tracks or jump immediately to any upcoming item.",
+        description=(
+            "Reorder queued tracks or jump immediately to any upcoming item. Precedence: "
+            "/playnext stays first (newest first), manual/fair-queue order is the base, and "
+            "upvotes only bubble the voted track past lower-voted neighbours without crossing "
+            "/playnext or breaking fair-queue balance."
+        ),
     ),
     CommandRegistryEntry(
         command="/queue shuffle / smartshuffle / reverse",
@@ -187,6 +192,15 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
     ),
     CommandRegistryEntry(
+        command="/podcast episodes / play / latest / progress / reset",
+        category="Playlists & Library",
+        permission="Everyone",
+        description=(
+            "Browse and play episodes from public Podcast RSS/Atom feeds with per-user resume "
+            "positions stored in SQLite; respects server source, moderation, queue and DJ limits."
+        ),
+    ),
+    CommandRegistryEntry(
         command="/favorites add|remove|list|play|shuffle",
         category="Playlists & Library",
         permission="Everyone",
@@ -215,6 +229,12 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         category="Playlists & Library",
         permission="Everyone",
         description="Link your Last.fm account (one-time code confirmation) with encrypted session-key storage for listener-aware Now Playing updates, scrobbling, and per-user opt-out.",
+    ),
+    CommandRegistryEntry(
+        command="/listenbrainz link|unlink|status|scrobbling",
+        category="Playlists & Library",
+        permission="Everyone",
+        description="Link your ListenBrainz account with an encrypted user token for listener-aware Now Playing updates, listen submission, and per-user pause without unlinking.",
     ),
     CommandRegistryEntry(
         command="/spotify link|unlink|status|playlists|play",
@@ -301,10 +321,10 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Configure guild volume, queue/duration limits, inactivity timeout, vote-skip ratio, fair-play queue, 24/7 mode, SponsorBlock, announcements, loudnorm, and card style.",
     ),
     CommandRegistryEntry(
-        command="/setup idlefallback / controls / tts / botprofile",
+        command="/setup idlefallback / controls / tts / botprofile / weeklyrecap",
         category="Settings & Diagnostics",
         permission="Manage Server",
-        description="Configure idle fallback, custom Now-Playing buttons, optional TTS, and per-server bot nickname/avatar/banner/bio.",
+        description="Configure idle fallback, custom Now-Playing buttons, optional TTS, per-server bot nickname/avatar/banner/bio, and opt-in weekly server recaps.",
     ),
     CommandRegistryEntry(
         command="/notforme [skip] [undo]",

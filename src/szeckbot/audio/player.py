@@ -25,6 +25,7 @@ from szeckbot.audio.ffmpeg import (
 from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile
 from szeckbot.audio.lavalink import LavalinkVoiceClient
 from szeckbot.audio.player_lastfm import LastFmMixin
+from szeckbot.audio.player_listenbrainz import ListenBrainzMixin
 from szeckbot.audio.player_voice import VoiceDiagnosticsMixin
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
 from szeckbot.audio.state import ALLOWED_TRANSITIONS, PlayerState, PlayerStateError
@@ -176,7 +177,7 @@ def install_audio_player_pacing_patch() -> bool:
     return True
 
 
-class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
+class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
     """Isolated per-guild playback controller guarded by an async lock."""
 
     def __init__(self, bot: Szeckbot, guild_id: int, *, bot_index: int = 0) -> None:
@@ -407,6 +408,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
 
     async def sync_defaults(self) -> GuildSettings:
         settings = await self.bot.settings_repo.get_settings(self.guild_id)
+        self.queue.set_fair_queue(bool(settings.fair_queue))
         if not self._volume_loaded:
             self.volume = max(0, min(200, settings.default_volume))
             self.autoplay = settings.autoplay_default
@@ -571,6 +573,30 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         async with self.lock:
             settings = await self.sync_defaults()
             await self.ensure_voice_connected(voice_channel)
+            podcast_repo = getattr(self.bot, "podcast_repo", None)
+            if podcast_repo is not None:
+                for track in tracks:
+                    meta = track.metadata
+                    if (
+                        meta.provider == "podcast"
+                        and track.requester_id > 0
+                        and track.pending_resume_position <= 0.0
+                    ):
+                        key = meta.podcast_episode_guid or meta.track_id
+                        try:
+                            record = await podcast_repo.get_progress(track.requester_id, key)
+                        except Exception as exc:
+                            logger.debug("Podcast progress lookup failed: %s", exc)
+                            record = None
+                        if (
+                            record is not None
+                            and record.position_seconds > 0.0
+                            and (
+                                not meta.duration
+                                or record.position_seconds < float(meta.duration) - 5.0
+                            )
+                        ):
+                            track.pending_resume_position = float(record.position_seconds)
             if tracks:
                 self.last_text_channel_id = tracks[0].request_channel_id
                 for t in tracks:
@@ -840,44 +866,68 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 await self._refresh_panel_soon(force=True)
             return profile
 
+    async def _disconnect_locked(
+        self,
+        *,
+        preserve_session: bool = False,
+        reason: str = "Playback ended",
+    ) -> None:
+        """Stop playback and disconnect voice, resetting all per-session state.
+
+        Caller must hold ``self.lock``. Safe to call from any background task,
+        including the sleep/inactivity timer workers themselves.
+        """
+        self._finalize_lastfm_track_locked()
+        self._stop_playback_locked()
+        self.queue.clear(record_undo=False)
+        self.loop_mode = LoopMode.OFF
+        self.current = None
+        self.vote_skips.clear()
+        self.sleep_deadline = None
+        self.sleep_after_current = False
+        self._pending_filter_reapply = False
+        self._cancel_sleep_task()
+        self.intentional_disconnect = True
+        if self.session_tracks_played > 0 or self.session_log:
+            self.last_session_recap = self.snapshot_session_recap(reason=reason)
+        self._clear_ffmpeg_sticky()
+        self._preresolved_bridge_encoded.clear()
+        self.session_started_at = None
+        self.session_tracks_played = 0
+        self.session_listeners.clear()
+        self.session_log.clear()
+        self._current_history_id = None
+        self._active_opus_passthrough = False
+        self._auto_paused_empty_vc = False
+        self._cancel_inactivity_task()
+        vc = self._get_voice_client()
+        if vc is not None:
+            await self._clear_voice_status_before_disconnect(vc)
+            with contextlib.suppress(Exception):
+                await vc.disconnect(force=True)
+        session_repo = getattr(self.bot, "session_repo", None)
+        if session_repo is not None and not preserve_session:
+            with contextlib.suppress(Exception):
+                await session_repo.delete_session(self.guild_id, bot_index=self.assigned_bot_index)
+
     async def stop(self, *, disconnect: bool = False, preserve_session: bool = False) -> None:
         async with self.lock:
-            self._finalize_lastfm_track_locked()
-            self._stop_playback_locked()
-            self.queue.clear()
-            self.loop_mode = LoopMode.OFF
-            self.current = None
-            self.vote_skips.clear()
-            self.sleep_deadline = None
-            self.sleep_after_current = False
-            self._pending_filter_reapply = False
-            self._cancel_sleep_task()
             if disconnect:
-                self.intentional_disconnect = True
-                if self.session_tracks_played > 0 or self.session_log:
-                    self.last_session_recap = self.snapshot_session_recap(reason="Playback ended")
-                self._clear_ffmpeg_sticky()
-                self._preresolved_bridge_encoded.clear()
-                self.session_started_at = None
-                self.session_tracks_played = 0
-                self.session_listeners.clear()
-                self.session_log.clear()
-                self._current_history_id = None
-                self._active_opus_passthrough = False
-                self._auto_paused_empty_vc = False
-                self._cancel_inactivity_task()
-                vc = self._get_voice_client()
-                if vc is not None:
-                    await self._clear_voice_status_before_disconnect(vc)
-                    with contextlib.suppress(Exception):
-                        await vc.disconnect(force=True)
-                session_repo = getattr(self.bot, "session_repo", None)
-                if session_repo is not None and not preserve_session:
-                    with contextlib.suppress(Exception):
-                        await session_repo.delete_session(
-                            self.guild_id, bot_index=self.assigned_bot_index
-                        )
+                await self._disconnect_locked(
+                    preserve_session=preserve_session,
+                    reason="Playback ended",
+                )
             else:
+                self._finalize_lastfm_track_locked()
+                self._stop_playback_locked()
+                self.queue.clear(record_undo=False)
+                self.loop_mode = LoopMode.OFF
+                self.current = None
+                self.vote_skips.clear()
+                self.sleep_deadline = None
+                self.sleep_after_current = False
+                self._pending_filter_reapply = False
+                self._cancel_sleep_task()
                 self._auto_paused_empty_vc = False
                 settings = await self.sync_defaults()
                 self._schedule_inactivity_check_locked(settings)
@@ -907,6 +957,13 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
     async def _sleep_timer_worker(self, delay: float) -> None:
         try:
             await asyncio.sleep(delay)
+            # Clear our own handle before stop() cancels timers, otherwise stop()
+            # would cancel the very task that is awaiting vc.disconnect().
+            if self._sleep_task is asyncio.current_task():
+                self._sleep_task = None
+            if self.sleep_deadline is None:
+                return
+            self.sleep_deadline = None
             await self.stop(disconnect=True)
             await self._send_notice(
                 "Sleep Timer",
@@ -946,6 +1003,38 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._lavalink_ended_gen = None
         self._lavalink_exception_gen = None
         self.transition(PlayerState.IDLE)
+
+    def _record_podcast_progress_locked(self) -> None:
+        """Persist resume position for a playing podcast episode (best-effort, async)."""
+        track = self.current
+        if track is None:
+            return
+        meta = track.metadata
+        if meta.provider != "podcast" or not meta.podcast_feed_url or track.requester_id <= 0:
+            return
+        repo = getattr(self.bot, "podcast_repo", None)
+        if repo is None:
+            return
+        key = meta.podcast_episode_guid or meta.track_id
+        if not key:
+            return
+        position = max(0.0, self.playback_position())
+        if position < 1.0:
+            return
+        try:
+            self.bot.track_task(
+                repo.save_progress(
+                    user_id=track.requester_id,
+                    feed_url=meta.podcast_feed_url,
+                    episode_key=key,
+                    title=meta.title,
+                    position_seconds=position,
+                    duration=meta.duration,
+                ),
+                name=f"podcast_progress:{self.guild_id}",
+            )
+        except Exception as exc:
+            logger.debug("Could not schedule podcast progress save: %s", exc)
 
     def _unpin_cached_track(self) -> None:
         entry = getattr(self, "_pinned_cache_entry", None)
@@ -1152,7 +1241,17 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             self._finalize_lastfm_track_locked()
         self._generation += 1
         active_gen = self._generation
+        if start_seconds <= 0.0:
+            pending_resume = float(getattr(track, "pending_resume_position", 0.0) or 0.0)
+            if pending_resume > 0.0:
+                if (
+                    track.metadata.duration
+                    and pending_resume >= float(track.metadata.duration) - 10.0
+                ):
+                    pending_resume = 0.0
+                start_seconds = pending_resume
         self._pending_filter_reapply = False
+        self._cancel_inactivity_task()
         self._lavalink_active_encoded = None
         self._lavalink_ended_encoded = None
         self._lavalink_ended_gen = None
@@ -1492,7 +1591,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
 
             if (
                 not used_disk_cache
-                and ready_meta.provider in {"direct", "attachment", "radio"}
+                and ready_meta.provider in {"direct", "attachment", "radio", "podcast"}
                 and playback_input.startswith(("http://", "https://"))
             ):
                 from szeckbot.security.ssrf import SSRFError, validate_http_url_async
@@ -1640,6 +1739,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 return False
 
         self.current = track
+        track.pending_resume_position = 0.0
         self._consecutive_failures = 0
         self._base_position = start_seconds
         now = time.monotonic()
@@ -1711,6 +1811,10 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             self.bot.track_task(
                 self._send_lastfm_now_playing(track),
                 name=f"lastfm_now_playing:{self.guild_id}",
+            )
+            self.bot.track_task(
+                self._send_listenbrainz_now_playing(track),
+                name=f"listenbrainz_now_playing:{self.guild_id}",
             )
 
         if settings.sponsorblock and self.bot.config.sponsorblock_enabled:
@@ -1945,26 +2049,9 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
 
             if self.sleep_after_current:
                 self.sleep_after_current = False
-                self._finalize_lastfm_track_locked()
                 if self.session_tracks_played > 0 or self.session_log:
                     self.last_session_recap = self.snapshot_session_recap(reason="Sleep timer")
-                self._clear_ffmpeg_sticky()
-                self._preresolved_bridge_encoded.clear()
-                self._stop_playback_locked()
-                self.current = None
-                self.session_started_at = None
-                self.session_tracks_played = 0
-                self.session_listeners.clear()
-                self.session_log.clear()
-                self._current_history_id = None
-                self._active_opus_passthrough = False
-                self._auto_paused_empty_vc = False
-                vc = self._get_voice_client()
-                if vc is not None:
-                    self.intentional_disconnect = True
-                    await self._clear_voice_status_before_disconnect(vc)
-                    with contextlib.suppress(Exception):
-                        await vc.disconnect(force=True)
+                await self._disconnect_locked(reason="Sleep timer")
                 await self._send_notice(
                     "Sleep Timer",
                     "Track finished. Szeckbot disconnected as scheduled.",
@@ -2447,9 +2534,9 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._sponsor_task = self.bot.track_task(_worker(), name=f"sponsorblock:{self.guild_id}")
 
     def _cancel_sponsor_task(self) -> None:
-        if self._sponsor_task and not self._sponsor_task.done():
-            self._sponsor_task.cancel()
+        task = self._sponsor_task
         self._sponsor_task = None
+        self._cancel_task(task)
 
     def _schedule_lavalink_watchdog_locked(self, track: QueuedTrack, generation: int) -> None:
         """Guard against a dropped/missed Lavalink TrackEndEvent so the queue never stalls."""
@@ -2598,9 +2685,9 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         )
 
     def _cancel_lavalink_watchdog_task(self) -> None:
-        if self._lavalink_watchdog_task and not self._lavalink_watchdog_task.done():
-            self._lavalink_watchdog_task.cancel()
+        task = self._lavalink_watchdog_task
         self._lavalink_watchdog_task = None
+        self._cancel_task(task)
 
     def _schedule_inactivity_check_locked(self, settings: GuildSettings) -> None:
         self._cancel_inactivity_task()
@@ -2625,32 +2712,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                         [m for m in vc_now.channel.members if not m.bot] if vc_now.channel else []
                     )
                     if not listeners or self.state == PlayerState.IDLE:
-                        self.intentional_disconnect = True
-                        if self.session_tracks_played > 0 or self.session_log:
-                            self.last_session_recap = self.snapshot_session_recap(
-                                reason="Inactivity disconnect"
-                            )
-                        self._clear_ffmpeg_sticky()
-                        self._preresolved_bridge_encoded.clear()
-                        self._stop_playback_locked()
-                        self.queue.clear()
-                        self.current = None
-                        self.session_started_at = None
-                        self.session_tracks_played = 0
-                        self.session_listeners.clear()
-                        self.session_log.clear()
-                        self._current_history_id = None
-                        self._active_opus_passthrough = False
-                        self._auto_paused_empty_vc = False
-                        await self._clear_voice_status_before_disconnect(vc_now)
-                        with contextlib.suppress(Exception):
-                            await vc_now.disconnect(force=True)
-                        session_repo = getattr(self.bot, "session_repo", None)
-                        if session_repo is not None:
-                            with contextlib.suppress(Exception):
-                                await session_repo.delete_session(
-                                    self.guild_id, bot_index=self.assigned_bot_index
-                                )
+                        await self._disconnect_locked(reason="Inactivity disconnect")
                         await self._send_notice(
                             "Left Voice Channel",
                             f"Disconnected after {timeout}s of inactivity.",
@@ -2661,15 +2723,32 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
 
         self._inactivity_task = self.bot.track_task(_worker(), name=f"inactivity:{self.guild_id}")
 
+    @staticmethod
+    def _cancel_task(task: asyncio.Task[None] | None) -> None:
+        """Cancel a background task unless it is the currently running task.
+
+        Background workers (sleep timer, SponsorBlock seek, inactivity) call code
+        paths that cancel their own task handles. Cancelling the current task
+        makes the next await raise CancelledError and silently aborts cleanup.
+        """
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is not current:
+            task.cancel()
+
     def _cancel_inactivity_task(self) -> None:
-        if self._inactivity_task and not self._inactivity_task.done():
-            self._inactivity_task.cancel()
+        task = self._inactivity_task
         self._inactivity_task = None
+        self._cancel_task(task)
 
     def _cancel_sleep_task(self) -> None:
-        if self._sleep_task and not self._sleep_task.done():
-            self._sleep_task.cancel()
+        task = self._sleep_task
         self._sleep_task = None
+        self._cancel_task(task)
 
     def _schedule_panel_refresh_locked(self) -> None:
         self._cancel_panel_task()
@@ -2707,9 +2786,9 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._panel_task = self.bot.track_task(_ticker(), name=f"panel:{self.guild_id}")
 
     def _cancel_panel_task(self) -> None:
-        if self._panel_task and not self._panel_task.done():
-            self._panel_task.cancel()
+        task = self._panel_task
         self._panel_task = None
+        self._cancel_task(task)
 
     async def _refresh_panel_soon(self, *, force: bool = False) -> None:
         self._touch_activity()
@@ -2821,11 +2900,15 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 )
             self._clear_ffmpeg_sticky()
             self._preresolved_bridge_encoded.clear()
+            self._finalize_lastfm_track_locked()
             self._stop_playback_locked()
-            self.queue.clear()
+            self.queue.clear(record_undo=False)
             self.current = None
             self.loop_mode = LoopMode.OFF
             self.vote_skips.clear()
+            self.sleep_deadline = None
+            self.sleep_after_current = False
+            self._pending_filter_reapply = False
             vc_channel_id = int(getattr(getattr(vc, "channel", None), "id", 0) or 0)
             self.session_started_at = None
             self.session_tracks_played = 0

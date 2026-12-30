@@ -118,23 +118,6 @@ conn.close()
   }
 }
 
-function isLoopbackHost(req: NextRequest): boolean {
-  const host = (req.headers.get("host") || "").split(":")[0].trim().toLowerCase();
-  const localHosts = new Set(["localhost", "127.0.0.1", "::1"]);
-  if (!localHosts.has(host)) {
-    return false;
-  }
-  const forwardedRaw = req.headers.get("x-forwarded-for") || "";
-  if (!forwardedRaw.trim()) {
-    return true;
-  }
-  const hops = forwardedRaw
-    .split(",")
-    .map((h) => h.trim().toLowerCase())
-    .filter(Boolean);
-  return hops.every((hop) => localHosts.has(hop));
-}
-
 async function isAuthenticatedSession(req: NextRequest): Promise<boolean> {
   const cookie = req.headers.get("cookie") || "";
   const auth = req.headers.get("authorization") || "";
@@ -203,7 +186,7 @@ export async function GET(req: NextRequest) {
   }
 
   const publicOptIn = (process.env.SZECKBOT_PUBLIC_STATUS || "").toLowerCase() === "true";
-  const authorized = (publicOptIn && isLoopbackHost(req)) || (await isAuthenticatedSession(req));
+  const authorized = publicOptIn || (await isAuthenticatedSession(req));
 
   const readAppVersion = (): string => {
     try {

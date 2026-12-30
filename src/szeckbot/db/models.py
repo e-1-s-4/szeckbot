@@ -44,6 +44,7 @@ class GuildSettings:
     idle_fallback_value: str = ""
     np_controls: str = ""
     tts_enabled: bool = False
+    weekly_recap_channel_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +52,26 @@ class LastFmAccount:
     user_id: int
     username: str
     session_key: str = field(repr=False)
+    linked_at: str = ""
+    needs_relink: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PodcastProgressRecord:
+    user_id: int
+    feed_url: str
+    episode_key: str
+    episode_title: str
+    position_seconds: float
+    duration: int | None
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ListenBrainzAccount:
+    user_id: int
+    username: str
+    token: str = field(repr=False)
     linked_at: str = ""
     needs_relink: bool = False
 
@@ -180,6 +201,7 @@ class UserPreferences:
     analytics_opt_out: bool = False
     locale: str = ""
     scrobble_enabled: bool = True
+    listenbrainz_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)

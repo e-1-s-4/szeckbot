@@ -35,7 +35,9 @@ from szeckbot.db import (
     FilterPresetRepository,
     HistoryRepository,
     LastFmRepository,
+    ListenBrainzRepository,
     PlaylistRepository,
+    PodcastRepository,
     QueueSnapshotRepository,
     QuizRepository,
     SessionRepository,
@@ -53,6 +55,7 @@ from szeckbot.providers import (
     LrclibClient,
     MediaResolver,
     MetadataResolver,
+    PodcastProvider,
     ProviderRegistry,
     RadioProvider,
     SponsorBlockClient,
@@ -60,6 +63,7 @@ from szeckbot.providers import (
     YtDlpProvider,
 )
 from szeckbot.providers.lastfm import LastFmClient
+from szeckbot.providers.listenbrainz import ListenBrainzClient
 from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.providers.spotify import SpotifyClient
 from szeckbot.providers.ytdlp_updater import YtDlpUpdater
@@ -90,6 +94,8 @@ COGS = (
     "szeckbot.cogs.utility",
     "szeckbot.cogs.lastfm",
     "szeckbot.cogs.spotify",
+    "szeckbot.cogs.podcast",
+    "szeckbot.cogs.listenbrainz",
 )
 
 
@@ -135,6 +141,7 @@ class Szeckbot(commands.AutoShardedBot):
         self.session_repo = SessionRepository(self.db)
         self.soundboard_repo = SoundboardRepository(self.db)
         self.quiz_repo = QuizRepository(self.db)
+        self.podcast_repo = PodcastRepository(self.db)
         self.skip_signal_repo = SkipSignalRepository(self.db)
         self.lastfm_repo = LastFmRepository(
             self.db,
@@ -145,6 +152,10 @@ class Szeckbot(commands.AutoShardedBot):
             self.db,
             encryption_secret=config.session_secret,
             legacy_secret=config.discord_token,
+        )
+        self.listenbrainz_repo = ListenBrainzRepository(
+            self.db,
+            encryption_secret=config.session_secret,
         )
         self.pending_links: PendingLinkStore[dict[str, Any]] = PendingLinkStore()
 
@@ -191,6 +202,7 @@ class Szeckbot(commands.AutoShardedBot):
         self.direct_provider = DirectStreamProvider(user_agent=config.user_agent)
         self.metadata_resolver = MetadataResolver(user_agent=config.user_agent)
         self.radio_provider = RadioProvider(user_agent=config.user_agent)
+        self.podcast_provider = PodcastProvider(user_agent=config.user_agent)
         self.lyrics_client = LrclibClient(user_agent=config.user_agent)
         self.sponsorblock_client = SponsorBlockClient(user_agent=config.user_agent)
         self.disk_cache: DiskAudioCache | None = (
@@ -205,6 +217,7 @@ class Szeckbot(commands.AutoShardedBot):
             api_key=config.lastfm_api_key,
             api_secret=config.lastfm_api_secret,
         )
+        self.listenbrainz_client = ListenBrainzClient()
         self.spotify_client = SpotifyClient(
             client_id=config.spotify_client_id,
             client_secret=config.spotify_client_secret,
@@ -252,6 +265,7 @@ class Szeckbot(commands.AutoShardedBot):
                 metadata=self.metadata_resolver,
                 http_session=self.http_session,
                 radio=self.radio_provider,
+                podcast=self.podcast_provider,
                 registry=self.provider_registry,
                 lavalink=self.lavalink,
                 audio_backend=self.config.audio_backend,
@@ -598,6 +612,7 @@ class Szeckbot(commands.AutoShardedBot):
         with contextlib.suppress(Exception):
             self.ytdlp_updater.ensure_seeded()
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
+        self.track_task(self._weekly_recap_loop(), name="szeckbot:weekly_recap")
         if self.config.ytdlp_autoupdate:
             self.track_task(self._ytdlp_autoupdate_loop(), name="szeckbot:ytdlp_autoupdate")
 
@@ -775,35 +790,64 @@ class Szeckbot(commands.AutoShardedBot):
 
                 raw_items: list[dict[str, Any]] = []
                 if sess.current_json:
-                    cur_obj = json.loads(sess.current_json)
+                    try:
+                        cur_obj = json.loads(sess.current_json)
+                    except (TypeError, ValueError):
+                        logger.warning(
+                            "Ignoring corrupt current track snapshot for guild %s",
+                            sess.guild_id,
+                        )
+                        cur_obj = None
                     if isinstance(cur_obj, dict):
                         raw_items.append(cur_obj)
-                q_obj = json.loads(sess.queue_json)
+                try:
+                    q_obj = json.loads(sess.queue_json)
+                except (TypeError, ValueError):
+                    logger.warning("Ignoring corrupt queue snapshot for guild %s", sess.guild_id)
+                    q_obj = []
                 if isinstance(q_obj, list):
                     raw_items.extend(item for item in q_obj if isinstance(item, dict))
 
                 restored_tracks: list[QueuedTrack] = []
                 for row in raw_items:
                     url = str(row.get("url") or "").strip()
-                    title = str(row.get("title") or "").strip()
+                    title = str(row.get("title") or "").strip()[:200]
                     if not url or not title:
                         continue
+                    raw_duration = row.get("duration")
+                    try:
+                        duration_val = (
+                            int(raw_duration)
+                            if raw_duration is not None
+                            and not isinstance(raw_duration, bool)
+                            and int(raw_duration) > 0
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        duration_val = None
+                    try:
+                        requester_id = int(row.get("requester_id") or 0)
+                    except (TypeError, ValueError):
+                        requester_id = 0
                     meta = TrackMetadata(
                         track_id=str(row.get("track_id") or url),
                         title=title,
-                        artist=str(row.get("artist") or "Unknown"),
+                        artist=str(row.get("artist") or "Unknown")[:120],
                         webpage_url=url,
-                        provider=str(row.get("provider") or "youtube"),
-                        duration=int(row["duration"]) if row.get("duration") else None,
+                        provider=str(row.get("provider") or "youtube")[:40],
+                        duration=duration_val,
                         thumbnail_url=row.get("thumbnail_url"),
                         needs_stream_refresh=True,
                     )
                     restored_tracks.append(
                         QueuedTrack(
                             metadata=meta,
-                            requester_id=int(row.get("requester_id") or 0),
-                            requester_name=str(row.get("requester_name") or "Restored Session"),
+                            requester_id=requester_id,
+                            requester_name=str(row.get("requester_name") or "Restored Session")[
+                                :80
+                            ],
                             request_channel_id=sess.text_channel_id or 0,
+                            play_next=bool(row.get("play_next", False)),
                         )
                     )
 
@@ -819,6 +863,8 @@ class Szeckbot(commands.AutoShardedBot):
                         from szeckbot.audio.filters import (
                             FILTER_PRESETS,
                             FilterProfile,
+                            clamp_extended_values,
+                            clamp_filter_values,
                             normalize_eq_bands,
                         )
 
@@ -829,21 +875,45 @@ class Szeckbot(commands.AutoShardedBot):
                                 base_fp = FILTER_PRESETS[fkey]
                             else:
                                 base_fp = FilterProfile(
-                                    key=fkey, label=str(fdata.get("label") or fkey)
+                                    key=fkey[:32], label=str(fdata.get("label") or fkey)[:64]
                                 )
+
+                            def _finite_str(value: Any, fallback: float) -> float:
+                                try:
+                                    parsed = float(value)
+                                except (TypeError, ValueError):
+                                    return fallback
+                                return (
+                                    parsed
+                                    if parsed == parsed and abs(parsed) != float("inf")
+                                    else fallback
+                                )
+
+                            speed, pitch, bass, treble = clamp_filter_values(
+                                speed=_finite_str(fdata.get("speed"), base_fp.speed),
+                                pitch=_finite_str(fdata.get("pitch"), base_fp.pitch),
+                                bass=_finite_str(fdata.get("bass"), base_fp.bass),
+                                treble=_finite_str(fdata.get("treble"), base_fp.treble),
+                            )
+                            stereo_width, reverb = clamp_extended_values(
+                                stereo_width=_finite_str(
+                                    fdata.get("stereo_width"), base_fp.stereo_width
+                                ),
+                                reverb=_finite_str(fdata.get("reverb"), base_fp.reverb),
+                            )
                             player.filter_profile = FilterProfile(
                                 key=base_fp.key,
                                 label=base_fp.label,
-                                speed=float(fdata.get("speed", base_fp.speed)),
-                                pitch=float(fdata.get("pitch", base_fp.pitch)),
-                                bass=float(fdata.get("bass", base_fp.bass)),
-                                treble=float(fdata.get("treble", base_fp.treble)),
+                                speed=speed,
+                                pitch=pitch,
+                                bass=bass,
+                                treble=treble,
                                 loudnorm=bool(fdata.get("loudnorm", base_fp.loudnorm)),
                                 compressor=bool(fdata.get("compressor", base_fp.compressor)),
-                                stereo_width=float(fdata.get("stereo_width", base_fp.stereo_width)),
+                                stereo_width=stereo_width,
                                 mono=bool(fdata.get("mono", base_fp.mono)),
                                 vocal_boost=bool(fdata.get("vocal_boost", base_fp.vocal_boost)),
-                                reverb=float(fdata.get("reverb", base_fp.reverb)),
+                                reverb=reverb,
                                 echo=bool(fdata.get("echo", base_fp.echo)),
                                 eq_bands=normalize_eq_bands(
                                     fdata.get("eq_bands") or base_fp.eq_bands
@@ -922,6 +992,25 @@ class Szeckbot(commands.AutoShardedBot):
             cur_json = json.dumps(exported[0]) if player.current is not None and exported else None
             q_rows = exported[1:] if player.current is not None and exported else exported
             filter_payload = serialize_filter_profile(player.filter_profile)
+            podcast_repo = getattr(self, "podcast_repo", None)
+            if (
+                podcast_repo is not None
+                and player.current is not None
+                and player.current.metadata.provider == "podcast"
+                and player.current.metadata.podcast_feed_url
+            ):
+                with contextlib.suppress(Exception):
+                    await podcast_repo.save_progress(
+                        user_id=player.current.requester_id,
+                        feed_url=player.current.metadata.podcast_feed_url,
+                        episode_key=(
+                            player.current.metadata.podcast_episode_guid
+                            or player.current.metadata.track_id
+                        ),
+                        title=player.current.metadata.title,
+                        position_seconds=player.playback_position(),
+                        duration=player.current.metadata.duration,
+                    )
             await self.session_repo.save_session(
                 guild_id=guild_id,
                 bot_index=b_idx,
@@ -1295,6 +1384,18 @@ class Szeckbot(commands.AutoShardedBot):
                     with contextlib.suppress(Exception):
                         self.players.prune_idle(max_idle_seconds=3600.0)
                 await asyncio.sleep(15.0)
+        except asyncio.CancelledError:
+            return
+
+    async def _weekly_recap_loop(self) -> None:
+        from szeckbot.weekly_recap import WEEKLY_RECAP_INTERVAL_SECONDS, send_due_weekly_recaps
+
+        try:
+            await asyncio.sleep(45.0)
+            while not self.is_closed():
+                with contextlib.suppress(Exception):
+                    await send_due_weekly_recaps(self)
+                await asyncio.sleep(WEEKLY_RECAP_INTERVAL_SECONDS)
         except asyncio.CancelledError:
             return
 

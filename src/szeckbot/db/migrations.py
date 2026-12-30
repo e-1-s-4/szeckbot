@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 
 import aiosqlite
 
@@ -31,6 +32,16 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "INTEGER NOT NULL DEFAULT 0 CHECK (tts_enabled IN (0, 1))",
     ),
     (
+        "guild_settings",
+        "weekly_recap_channel_id",
+        "INTEGER",
+    ),
+    (
+        "guild_settings",
+        "weekly_recap_last_week",
+        "TEXT NOT NULL DEFAULT ''",
+    ),
+    (
         "skip_signals",
         "signal_type",
         "TEXT NOT NULL DEFAULT 'skip' CHECK (signal_type IN ('skip', 'dislike'))",
@@ -39,6 +50,11 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "user_preferences",
         "scrobble_enabled",
         "INTEGER NOT NULL DEFAULT 1 CHECK (scrobble_enabled IN (0, 1))",
+    ),
+    (
+        "user_preferences",
+        "listenbrainz_enabled",
+        "INTEGER NOT NULL DEFAULT 1 CHECK (listenbrainz_enabled IN (0, 1))",
     ),
     (
         "lastfm_accounts",
@@ -74,6 +90,65 @@ async def _table_columns(conn: aiosqlite.Connection, table_name: str) -> set[str
     return {str(row[1]) for row in rows}
 
 
+async def _migrate_guild_settings_locale_check(conn: aiosqlite.Connection) -> bool:
+    """Rebuild legacy guild_settings tables whose CHECK only allowed the old 5 locales."""
+    from szeckbot.db.schema import CANONICAL_SCHEMA_SQL
+
+    cur = await conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'guild_settings'"
+    )
+    row = await cur.fetchone()
+    if row is None or not row[0]:
+        return False
+    sql = str(row[0])
+    match = re.search(r"CHECK\s*\(\s*locale\s+IN\s*\(([^)]*)\)", sql, re.IGNORECASE)
+    if match is None:
+        return False
+    try:
+        import ast
+
+        allowed = {
+            str(item) for item in ast.literal_eval(f"[{match.group(1)}]") if isinstance(item, str)
+        }
+    except Exception:
+        return False
+    if {"en", "de", "es", "fr", "pt-BR", "tr", "ja", "ru"} <= allowed:
+        return False
+
+    table_match = re.search(
+        r"CREATE TABLE IF NOT EXISTS guild_settings \(.*?\n\);",
+        CANONICAL_SCHEMA_SQL,
+        re.DOTALL,
+    )
+    if table_match is None:
+        return False
+    new_table = "guild_settings__migrated"
+    new_ddl = (
+        table_match.group(0)
+        .replace(
+            "CREATE TABLE IF NOT EXISTS guild_settings",
+            f"CREATE TABLE {new_table}",
+            1,
+        )
+        .replace(f"CREATE TABLE IF NOT EXISTS {new_table}", f"CREATE TABLE {new_table}")
+    )
+    # Defensive: ensure the replacement actually targeted the new table name.
+    new_ddl = new_ddl.replace("CREATE TABLE guild_settings__migrated", f"CREATE TABLE {new_table}")
+    await conn.execute(f"DROP TABLE IF EXISTS {new_table}")
+    await conn.execute(new_ddl)
+    old_cols = await _table_columns(conn, "guild_settings")
+    new_cols = await _table_columns(conn, new_table)
+    common = [col for col in sorted(new_cols) if col in old_cols]
+    quoted = ", ".join(f'"{col}"' for col in common)
+    await conn.execute(
+        f"INSERT INTO {new_table} ({quoted}) SELECT {quoted} FROM guild_settings"  # noqa: S608
+    )
+    await conn.execute("DROP TABLE guild_settings")
+    await conn.execute(f"ALTER TABLE {new_table} RENAME TO guild_settings")
+    logger.info("Applied SQLite migration: rebuilt guild_settings locale CHECK constraint")
+    return True
+
+
 async def apply_migrations(conn: aiosqlite.Connection) -> list[str]:
     """Safely add newly introduced columns to legacy databases without data loss."""
     applied: list[str] = []
@@ -89,4 +164,6 @@ async def apply_migrations(conn: aiosqlite.Connection) -> list[str]:
         cols.add(column_name)
         applied.append(f"{table_name}.{column_name}")
         logger.info("Applied SQLite migration: added %s.%s", table_name, column_name)
+    if await _migrate_guild_settings_locale_check(conn):
+        applied.append("guild_settings.locale_check")
     return applied

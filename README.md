@@ -254,6 +254,8 @@ Run `/help` inside Discord for the interactive catalog.
 - `/queue`: `view` `remove` `removeuser` `move` `moveuser` `swap` `jump` `search` `sort` `shuffle` `smartshuffle` `reverse` `clear` `dedupe` `leavecleanup` `undo` `lockdown` `snapshot-save` `snapshot-load` `export` `import`
 - `/playlist`: `create` `delete` `rename` `visibility` `list` `view` `add` `addqueue` `remove` `move` `play` `shuffle` `share` `join` `save-queue` `import` `vote` `export`
 - `/favorites`: `add` `remove` `list` `play` `shuffle` · `/history`
+- `/podcast`: `episodes` `play` `latest` `progress` `reset` — RSS/Atom podcast playback with per-user resume positions
+- `/listenbrainz`: `link` `unlink` `status` `scrobbling` — Encrypted ListenBrainz token linking, listener-aware Now Playing & listens
 
 </details>
 
@@ -262,14 +264,14 @@ Run `/help` inside Discord for the interactive catalog.
 
 - `/search` · `/discover` (`recommendations` `radio` `mood` `decade`) · `/radio` · `/dj` · `/notforme` · `/lyrics`
 - `/filter` (`preset` `eq` `custom` `save` `load` `list` `delete`)
-- `/wrapped` · `/leaderboard` · `/quiz` · `/soundboard` · `/lastfm` · `/spotify` · `/privacy`
+- `/wrapped` · `/leaderboard` · `/quiz` · `/soundboard` · `/lastfm` · `/listenbrainz` · `/spotify` · `/privacy`
 
 </details>
 
 <details>
 <summary><b>⚙️ Administration & Diagnostics</b></summary>
 
-- `/language` · `/settings` · `/setup` (`idlefallback` `controls` `tts` `botprofile`)
+- `/language` · `/settings` · `/setup` (`idlefallback` `controls` `tts` `botprofile` `weeklyrecap`) — `weeklyrecap` opts a server into Monday 09:00 UTC recaps in a chosen channel
 - `/instances` · `/lavalink` (`status` `nodes` `drain` `migrate` `reconnect` `clearcooldown`)
 - `/stats` (`bot` `server` `me`) · `/about` · `/ping` · `/diagnostics`
 
@@ -360,6 +362,9 @@ Ready-to-import deployment assets live under [`deploy/`](deploy/):
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Operations, Lavalink, secret rotation, backups |
 | [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md) | OAuth2 & Activity URL mappings |
 | [`docs/FILTER_MATRIX.md`](docs/FILTER_MATRIX.md) | 27 DSP presets & Lavalink mappings |
+| [`docs/podcasts.md`](docs/podcasts.md) | Podcast RSS/Atom feeds, resume positions, limits |
+| [`docs/listenbrainz.md`](docs/listenbrainz.md) | ListenBrainz token linking, listener-aware scrobbling |
+| [`docs/weekly-recap.md`](docs/weekly-recap.md) | Opt-in weekly server recap schedule & privacy |
 | [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) | Full parity & verification matrix |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
 

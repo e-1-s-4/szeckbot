@@ -62,6 +62,8 @@ class TrackMetadata:
     scrobble_eligible: bool | None = None
     fallback_from: str | None = None
     fallback_reason: str | None = None
+    podcast_feed_url: str | None = None
+    podcast_episode_guid: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
