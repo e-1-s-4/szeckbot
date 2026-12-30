@@ -572,6 +572,30 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         async with self.lock:
             settings = await self.sync_defaults()
             await self.ensure_voice_connected(voice_channel)
+            podcast_repo = getattr(self.bot, "podcast_repo", None)
+            if podcast_repo is not None:
+                for track in tracks:
+                    meta = track.metadata
+                    if (
+                        meta.provider == "podcast"
+                        and track.requester_id > 0
+                        and track.pending_resume_position <= 0.0
+                    ):
+                        key = meta.podcast_episode_guid or meta.track_id
+                        try:
+                            record = await podcast_repo.get_progress(track.requester_id, key)
+                        except Exception as exc:
+                            logger.debug("Podcast progress lookup failed: %s", exc)
+                            record = None
+                        if (
+                            record is not None
+                            and record.position_seconds > 0.0
+                            and (
+                                not meta.duration
+                                or record.position_seconds < float(meta.duration) - 5.0
+                            )
+                        ):
+                            track.pending_resume_position = float(record.position_seconds)
             if tracks:
                 self.last_text_channel_id = tracks[0].request_channel_id
                 for t in tracks:
@@ -979,6 +1003,38 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
         self._lavalink_exception_gen = None
         self.transition(PlayerState.IDLE)
 
+    def _record_podcast_progress_locked(self) -> None:
+        """Persist resume position for a playing podcast episode (best-effort, async)."""
+        track = self.current
+        if track is None:
+            return
+        meta = track.metadata
+        if meta.provider != "podcast" or not meta.podcast_feed_url or track.requester_id <= 0:
+            return
+        repo = getattr(self.bot, "podcast_repo", None)
+        if repo is None:
+            return
+        key = meta.podcast_episode_guid or meta.track_id
+        if not key:
+            return
+        position = max(0.0, self.playback_position())
+        if position < 1.0:
+            return
+        try:
+            self.bot.track_task(
+                repo.save_progress(
+                    user_id=track.requester_id,
+                    feed_url=meta.podcast_feed_url,
+                    episode_key=key,
+                    title=meta.title,
+                    position_seconds=position,
+                    duration=meta.duration,
+                ),
+                name=f"podcast_progress:{self.guild_id}",
+            )
+        except Exception as exc:
+            logger.debug("Could not schedule podcast progress save: %s", exc)
+
     def _unpin_cached_track(self) -> None:
         entry = getattr(self, "_pinned_cache_entry", None)
         if entry is None:
@@ -1184,6 +1240,15 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             self._finalize_lastfm_track_locked()
         self._generation += 1
         active_gen = self._generation
+        if start_seconds <= 0.0:
+            pending_resume = float(getattr(track, "pending_resume_position", 0.0) or 0.0)
+            if pending_resume > 0.0:
+                if (
+                    track.metadata.duration
+                    and pending_resume >= float(track.metadata.duration) - 10.0
+                ):
+                    pending_resume = 0.0
+                start_seconds = pending_resume
         self._pending_filter_reapply = False
         self._cancel_inactivity_task()
         self._lavalink_active_encoded = None
@@ -1525,7 +1590,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
 
             if (
                 not used_disk_cache
-                and ready_meta.provider in {"direct", "attachment", "radio"}
+                and ready_meta.provider in {"direct", "attachment", "radio", "podcast"}
                 and playback_input.startswith(("http://", "https://"))
             ):
                 from szeckbot.security.ssrf import SSRFError, validate_http_url_async
@@ -1673,6 +1738,7 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
                 return False
 
         self.current = track
+        track.pending_resume_position = 0.0
         self._consecutive_failures = 0
         self._base_position = start_seconds
         now = time.monotonic()

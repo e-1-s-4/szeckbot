@@ -223,6 +223,20 @@
     "playlist_imported_title": "プレイリストをインポート",
     "playlist_imported_body": "**{name}** に **{count}** 曲をインポートしました。",
     "playlist_import_invalid": "プレイリストファイルを解析できませんでした。有効な JSON または URL テキスト一覧をアップロードしてください。",
-    "playlist_queue_added_body": "キューから **{count}** 曲を **{name}** に追加しました。"
+    "playlist_queue_added_body": "キューから **{count}** 曲を **{name}** に追加しました。",
+    "podcast_error_title": "ポッドキャストエラー",
+    "podcast_episodes_title": "ポッドキャストのエピソード — **{title}**",
+    "podcast_episodes_footer": "再生するには `/podcast play` にフィードURLとエピソード番号を指定してください。\nフィード: `{url}`",
+    "podcast_episode_not_found": "`{selector}` に一致するエピソードがありません。このフィードには **{count}** 件あります。",
+    "podcast_too_long": "このエピソードはサーバーの最大再生時間 **{minutes}** 分を超えています。",
+    "podcast_cooldown": "**{seconds}** 秒後にもう一度お試しください。",
+    "podcast_queued_title": "ポッドキャストをキューに追加しました",
+    "podcast_queued_started": "**{feed}** から **{title}** を再生中です。",
+    "podcast_queued_queued": "**{title}** を **#{position}** に追加しました。",
+    "podcast_resume_note": "-# `{position}` から再開します。",
+    "podcast_progress_title": "ポッドキャストの再生位置",
+    "podcast_progress_empty": "保存されたポッドキャストの再生位置はまだありません。",
+    "podcast_progress_reset_title": "ポッドキャストの進行状況を削除しました",
+    "podcast_progress_cleared": "保存された **{count}** 件のポッドキャスト位置を削除しました。"
   }
 }

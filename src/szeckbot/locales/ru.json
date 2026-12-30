@@ -223,6 +223,20 @@
     "playlist_imported_title": "Плейлист импортирован",
     "playlist_imported_body": "В **{name}** импортировано **{count}** трек(ов).",
     "playlist_import_invalid": "Не удалось прочитать файл плейлиста. Загрузите корректный JSON или список URL в виде текста.",
-    "playlist_queue_added_body": "В **{name}** добавлено **{count}** трек(ов) из очереди."
+    "playlist_queue_added_body": "В **{name}** добавлено **{count}** трек(ов) из очереди.",
+    "podcast_error_title": "Ошибка подкаста",
+    "podcast_episodes_title": "Эпизоды подкаста — **{title}**",
+    "podcast_episodes_footer": "Используйте `/podcast play` с URL ленты и номером эпизода для прослушивания.\nЛента: `{url}`",
+    "podcast_episode_not_found": "Эпизод `{selector}` не найден. В этой ленте **{count}** эпизод(ов).",
+    "podcast_too_long": "Этот эпизод превышает лимит длительности сервера в **{minutes}** мин.",
+    "podcast_cooldown": "Повторите попытку через **{seconds}** с.",
+    "podcast_queued_title": "Эпизод подкаста добавлен в очередь",
+    "podcast_queued_started": "Сейчас играет **{title}** из **{feed}**.",
+    "podcast_queued_queued": "**{title}** добавлен на позицию **#{position}**.",
+    "podcast_resume_note": "-# Продолжение с `{position}`.",
+    "podcast_progress_title": "Позиции подкастов",
+    "podcast_progress_empty": "Сохранённых позиций подкастов пока нет.",
+    "podcast_progress_reset_title": "Прогресс подкастов очищен",
+    "podcast_progress_cleared": "Очищено **{count}** сохранённых позиций подкастов."
   }
 }

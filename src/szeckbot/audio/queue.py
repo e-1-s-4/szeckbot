@@ -34,6 +34,7 @@ class QueuedTrack:
     recovery_attempts: int = 0
     upvotes: set[int] = field(default_factory=set)
     play_next: bool = False
+    pending_resume_position: float = 0.0
 
 
 @dataclass(slots=True)

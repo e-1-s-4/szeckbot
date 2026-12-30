@@ -223,6 +223,20 @@
     "playlist_imported_title": "Playlist importée",
     "playlist_imported_body": "**{count}** titre(s) importé(s) dans **{name}**.",
     "playlist_import_invalid": "Impossible de lire le fichier de playlist. Importez un JSON valide ou une liste d'URLs en texte brut.",
-    "playlist_queue_added_body": "**{count}** titre(s) de la file ajouté(s) à **{name}**."
+    "playlist_queue_added_body": "**{count}** titre(s) de la file ajouté(s) à **{name}**.",
+    "podcast_error_title": "Erreur de podcast",
+    "podcast_episodes_title": "Épisodes du podcast — **{title}**",
+    "podcast_episodes_footer": "Utilise `/podcast play` avec l’URL du flux et le numéro d’épisode pour écouter.\nFlux : `{url}`",
+    "podcast_episode_not_found": "Aucun épisode ne correspond à `{selector}`. Ce flux contient **{count}** épisode(s).",
+    "podcast_too_long": "Cet épisode dépasse la durée maximale du serveur de **{minutes}** minutes.",
+    "podcast_cooldown": "Réessaie dans **{seconds}**s.",
+    "podcast_queued_title": "Épisode du podcast en file",
+    "podcast_queued_started": "Lecture de **{title}** de **{feed}**.",
+    "podcast_queued_queued": "**{title}** ajouté en position **#{position}**.",
+    "podcast_resume_note": "-# Reprise à `{position}`.",
+    "podcast_progress_title": "Positions de reprise des podcasts",
+    "podcast_progress_empty": "Aucune position de podcast enregistrée pour le moment.",
+    "podcast_progress_reset_title": "Progression des podcasts effacée",
+    "podcast_progress_cleared": "**{count}** position(s) de podcast effacée(s)."
   }
 }

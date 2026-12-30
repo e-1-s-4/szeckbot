@@ -223,6 +223,20 @@
     "playlist_imported_title": "Playlist Imported",
     "playlist_imported_body": "Imported **{count}** track(s) into **{name}**.",
     "playlist_import_invalid": "Could not parse playlist file. Upload a valid JSON export or plain-text URL list.",
-    "playlist_queue_added_body": "Added **{count}** queued track(s) to **{name}**."
+    "playlist_queue_added_body": "Added **{count}** queued track(s) to **{name}**.",
+    "podcast_error_title": "Podcast Error",
+    "podcast_episodes_title": "Podcast Episodes — **{title}**",
+    "podcast_episodes_footer": "Use `/podcast play` with the feed URL and episode number to listen.\nFeed: `{url}`",
+    "podcast_episode_not_found": "No episode matched `{selector}`. This feed has **{count}** episode(s).",
+    "podcast_too_long": "This episode exceeds this server's max track duration limit of **{minutes}** minutes.",
+    "podcast_cooldown": "Try again in **{seconds}**s.",
+    "podcast_queued_title": "Podcast Episode Queued",
+    "podcast_queued_started": "Now playing **{title}** from **{feed}**.",
+    "podcast_queued_queued": "Queued **{title}** at position **#{position}**.",
+    "podcast_resume_note": "-# Resuming from `{position}`.",
+    "podcast_progress_title": "Podcast Resume Positions",
+    "podcast_progress_empty": "No saved podcast resume positions yet.",
+    "podcast_progress_reset_title": "Podcast Progress Cleared",
+    "podcast_progress_cleared": "Cleared **{count}** saved podcast position(s)."
   }
 }

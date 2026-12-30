@@ -1689,6 +1689,7 @@ class HelpView(discord.ui.View):
             "`/playlist list|view|add|remove|move|play|shuffle` — Manage & queue playlists (`play` supports `first`/`last`)\n"
             "`/playlist share|join|save-queue|addqueue|import` — Collaborative share codes & imports\n"
             "`/favorites add|remove|list|play|shuffle` — Personal favorites\n"
+            "`/podcast episodes|play|latest|progress|reset` — Play Podcast RSS/Atom feeds with saved per-user resume positions\n"
             "`/history [scope] [page]` — Paginated history with persistent `#ID` replay (`/play #45` or `/play 45 16 15`)\n"
             "`/discover recommendations|radio|mood|decade` — History-seeded discovery & radio\n"
             "`/radio <station>` — Live SomaFM & internet radio stations\n"

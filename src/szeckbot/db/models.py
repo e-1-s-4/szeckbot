@@ -56,6 +56,17 @@ class LastFmAccount:
 
 
 @dataclass(frozen=True, slots=True)
+class PodcastProgressRecord:
+    user_id: int
+    feed_url: str
+    episode_key: str
+    episode_title: str
+    position_seconds: float
+    duration: int | None
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class SpotifyAccount:
     user_id: int
     spotify_user_id: str

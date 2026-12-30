@@ -18,6 +18,7 @@ from szeckbot.db.models import (
     LastFmAccount,
     PlaylistItemRecord,
     PlaylistRecord,
+    PodcastProgressRecord,
     QueueSnapshotRecord,
     QuizScoreRecord,
     RankedEntry,
@@ -109,6 +110,109 @@ class TrackInput:
 def _clip(value: str, max_len: int) -> str:
     cleaned = value.strip()
     return cleaned[:max_len] if len(cleaned) > max_len else cleaned
+
+
+class PodcastRepository:
+    """Per-user podcast episode resume positions."""
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def get_progress(self, user_id: int, episode_key: str) -> PodcastProgressRecord | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM podcast_progress WHERE user_id = ? AND episode_key = ?",
+                (int(user_id), episode_key),
+            )
+            row = await cur.fetchone()
+        return self._row_to_record(row) if row is not None else None
+
+    async def list_progress(self, user_id: int, *, limit: int = 50) -> list[PodcastProgressRecord]:
+        bounded = max(1, min(int(limit), 100))
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM podcast_progress WHERE user_id = ? "
+                "ORDER BY updated_at DESC, episode_key ASC LIMIT ?",
+                (int(user_id), bounded),
+            )
+            rows = await cur.fetchall()
+        return [self._row_to_record(row) for row in rows]
+
+    async def save_progress(
+        self,
+        *,
+        user_id: int,
+        feed_url: str,
+        episode_key: str,
+        title: str,
+        position_seconds: float,
+        duration: int | None = None,
+    ) -> None:
+        feed = _clip(feed_url or "", MAX_URL_LEN)
+        key = _clip(episode_key or "", MAX_TEXT_LEN)
+        if not feed or not key or int(user_id) <= 0:
+            return
+        pos = max(0.0, float(position_seconds or 0.0))
+        dur = int(duration) if isinstance(duration, int) and duration > 0 else None
+        if dur is not None and pos >= max(0.0, dur - 10.0):
+            await self.clear_progress(user_id=int(user_id), episode_key=key)
+            return
+        if pos < 1.0:
+            await self.clear_progress(user_id=int(user_id), episode_key=key)
+            return
+        clean_title = _clip(title or "", 200)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO podcast_progress (
+                    user_id, feed_url, episode_key, episode_title, position_seconds, duration
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, episode_key) DO UPDATE SET
+                    feed_url = excluded.feed_url,
+                    episode_title = excluded.episode_title,
+                    position_seconds = excluded.position_seconds,
+                    duration = excluded.duration,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (int(user_id), feed, key, clean_title, pos, dur),
+            )
+            await self._db.conn.commit()
+
+    async def clear_progress(
+        self,
+        *,
+        user_id: int,
+        feed_url: str | None = None,
+        episode_key: str | None = None,
+    ) -> int:
+        clauses = ["user_id = ?"]
+        params: list[Any] = [int(user_id)]
+        if feed_url:
+            clauses.append("feed_url = ?")
+            params.append(_clip(feed_url, MAX_URL_LEN))
+        if episode_key:
+            clauses.append("episode_key = ?")
+            params.append(_clip(episode_key, MAX_TEXT_LEN))
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                f"DELETE FROM podcast_progress WHERE {' AND '.join(clauses)}",  # noqa: S608
+                tuple(params),
+            )
+            await self._db.conn.commit()
+            return int(cur.rowcount or 0)
+
+    @staticmethod
+    def _row_to_record(row: Any) -> PodcastProgressRecord:
+        raw_duration = row["duration"]
+        return PodcastProgressRecord(
+            user_id=int(row["user_id"]),
+            feed_url=str(row["feed_url"]),
+            episode_key=str(row["episode_key"]),
+            episode_title=str(row["episode_title"] or ""),
+            position_seconds=max(0.0, float(row["position_seconds"] or 0.0)),
+            duration=int(raw_duration) if raw_duration is not None else None,
+            updated_at=str(row["updated_at"] or ""),
+        )
 
 
 class SettingsRepository:
@@ -2158,6 +2262,13 @@ class UserPreferencesRepository:
             )
             spotify_row = await spotify_cur.fetchone()
 
+            podcast_cur = await self._db.conn.execute(
+                "SELECT feed_url, episode_key, episode_title, position_seconds, duration, "
+                "updated_at FROM podcast_progress WHERE user_id = ? ORDER BY updated_at DESC",
+                (user_id,),
+            )
+            podcast_progress = [dict(r) for r in await podcast_cur.fetchall()]
+
         return {
             "user_id": user_id,
             "preferences": {
@@ -2185,6 +2296,7 @@ class UserPreferencesRepository:
             "spotify_needs_relink": (
                 bool(spotify_row["needs_relink"]) if spotify_row is not None else False
             ),
+            "podcast_progress": podcast_progress,
         }
 
     async def delete_user_data(self, user_id: int) -> dict[str, int]:
@@ -2214,6 +2326,7 @@ class UserPreferencesRepository:
                 ("user_preferences", "user_id"),
                 ("lastfm_accounts", "user_id"),
                 ("spotify_accounts", "user_id"),
+                ("podcast_progress", "user_id"),
                 ("web_sessions", "user_id"),
             ):
                 cur = await self._db.conn.execute(

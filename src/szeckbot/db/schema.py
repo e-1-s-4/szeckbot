@@ -254,6 +254,20 @@ CREATE TABLE IF NOT EXISTS spotify_accounts (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS podcast_progress (
+    user_id INTEGER NOT NULL,
+    feed_url TEXT NOT NULL,
+    episode_key TEXT NOT NULL,
+    episode_title TEXT NOT NULL DEFAULT '',
+    position_seconds REAL NOT NULL DEFAULT 0.0 CHECK (position_seconds >= 0.0),
+    duration INTEGER CHECK (duration IS NULL OR duration >= 0),
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, episode_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_podcast_progress_user_updated
+    ON podcast_progress (user_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS web_sessions (
     sid TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,

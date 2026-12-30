@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # Strict legal/policy allowlist for synced browser <audio> playback inside the Activity.
-BROWSER_PLAYABLE_PROVIDERS = frozenset({"radio", "direct", "attachment"})
+BROWSER_PLAYABLE_PROVIDERS = frozenset({"radio", "direct", "attachment", "podcast"})
 MAX_TOTAL_SUBSCRIBERS = 500
 MAX_SUBS_PER_USER = 10
 _WS_SEND_TIMEOUT_SECONDS = 3.0

@@ -254,6 +254,7 @@ Run `/help` inside Discord for the interactive catalog.
 - `/queue`: `view` `remove` `removeuser` `move` `moveuser` `swap` `jump` `search` `sort` `shuffle` `smartshuffle` `reverse` `clear` `dedupe` `leavecleanup` `undo` `lockdown` `snapshot-save` `snapshot-load` `export` `import`
 - `/playlist`: `create` `delete` `rename` `visibility` `list` `view` `add` `addqueue` `remove` `move` `play` `shuffle` `share` `join` `save-queue` `import` `vote` `export`
 - `/favorites`: `add` `remove` `list` `play` `shuffle` · `/history`
+- `/podcast`: `episodes` `play` `latest` `progress` `reset` — RSS/Atom podcast playback with per-user resume positions
 
 </details>
 
@@ -360,6 +361,7 @@ Ready-to-import deployment assets live under [`deploy/`](deploy/):
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Operations, Lavalink, secret rotation, backups |
 | [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md) | OAuth2 & Activity URL mappings |
 | [`docs/FILTER_MATRIX.md`](docs/FILTER_MATRIX.md) | 27 DSP presets & Lavalink mappings |
+| [`docs/podcasts.md`](docs/podcasts.md) | Podcast RSS/Atom feeds, resume positions, limits |
 | [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) | Full parity & verification matrix |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
 

@@ -36,6 +36,7 @@ from szeckbot.db import (
     HistoryRepository,
     LastFmRepository,
     PlaylistRepository,
+    PodcastRepository,
     QueueSnapshotRepository,
     QuizRepository,
     SessionRepository,
@@ -53,6 +54,7 @@ from szeckbot.providers import (
     LrclibClient,
     MediaResolver,
     MetadataResolver,
+    PodcastProvider,
     ProviderRegistry,
     RadioProvider,
     SponsorBlockClient,
@@ -90,6 +92,7 @@ COGS = (
     "szeckbot.cogs.utility",
     "szeckbot.cogs.lastfm",
     "szeckbot.cogs.spotify",
+    "szeckbot.cogs.podcast",
 )
 
 
@@ -135,6 +138,7 @@ class Szeckbot(commands.AutoShardedBot):
         self.session_repo = SessionRepository(self.db)
         self.soundboard_repo = SoundboardRepository(self.db)
         self.quiz_repo = QuizRepository(self.db)
+        self.podcast_repo = PodcastRepository(self.db)
         self.skip_signal_repo = SkipSignalRepository(self.db)
         self.lastfm_repo = LastFmRepository(
             self.db,
@@ -191,6 +195,7 @@ class Szeckbot(commands.AutoShardedBot):
         self.direct_provider = DirectStreamProvider(user_agent=config.user_agent)
         self.metadata_resolver = MetadataResolver(user_agent=config.user_agent)
         self.radio_provider = RadioProvider(user_agent=config.user_agent)
+        self.podcast_provider = PodcastProvider(user_agent=config.user_agent)
         self.lyrics_client = LrclibClient(user_agent=config.user_agent)
         self.sponsorblock_client = SponsorBlockClient(user_agent=config.user_agent)
         self.disk_cache: DiskAudioCache | None = (
@@ -252,6 +257,7 @@ class Szeckbot(commands.AutoShardedBot):
                 metadata=self.metadata_resolver,
                 http_session=self.http_session,
                 radio=self.radio_provider,
+                podcast=self.podcast_provider,
                 registry=self.provider_registry,
                 lavalink=self.lavalink,
                 audio_backend=self.config.audio_backend,
@@ -977,6 +983,25 @@ class Szeckbot(commands.AutoShardedBot):
             cur_json = json.dumps(exported[0]) if player.current is not None and exported else None
             q_rows = exported[1:] if player.current is not None and exported else exported
             filter_payload = serialize_filter_profile(player.filter_profile)
+            podcast_repo = getattr(self, "podcast_repo", None)
+            if (
+                podcast_repo is not None
+                and player.current is not None
+                and player.current.metadata.provider == "podcast"
+                and player.current.metadata.podcast_feed_url
+            ):
+                with contextlib.suppress(Exception):
+                    await podcast_repo.save_progress(
+                        user_id=player.current.requester_id,
+                        feed_url=player.current.metadata.podcast_feed_url,
+                        episode_key=(
+                            player.current.metadata.podcast_episode_guid
+                            or player.current.metadata.track_id
+                        ),
+                        title=player.current.metadata.title,
+                        position_seconds=player.playback_position(),
+                        duration=player.current.metadata.duration,
+                    )
             await self.session_repo.save_session(
                 guild_id=guild_id,
                 bot_index=b_idx,

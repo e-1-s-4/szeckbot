@@ -22,15 +22,20 @@ from szeckbot.providers.metadata_resolver import (
 from szeckbot.providers.models import (
     BotCheckError,
     PlaylistResolution,
+    ProviderError,
     TrackMetadata,
     TrackNotFoundError,
     TrackUnavailableError,
+)
+from szeckbot.providers.podcast_provider import (
+    PodcastProvider,
+    looks_like_podcast_feed_url,
 )
 from szeckbot.providers.radio_provider import RadioProvider
 from szeckbot.providers.registry import ProviderRegistry
 from szeckbot.providers.resilience import extraction_guild_id
 from szeckbot.providers.ytdlp_provider import YtDlpProvider
-from szeckbot.security.ssrf import sanitize_input_text, validate_http_url_async
+from szeckbot.security.ssrf import SSRFError, sanitize_input_text, validate_http_url_async
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +59,7 @@ class MediaResolver:
         metadata: MetadataResolver,
         http_session: aiohttp.ClientSession,
         radio: RadioProvider | None = None,
+        podcast: PodcastProvider | None = None,
         registry: ProviderRegistry | None = None,
         lavalink: object | None = None,
         audio_backend: str = "ffmpeg",
@@ -63,6 +69,7 @@ class MediaResolver:
         self._metadata = metadata
         self._http = http_session
         self._radio = radio
+        self._podcast = podcast or PodcastProvider(user_agent="Szeckbot")
         self._registry = registry or ProviderRegistry()
         self._lavalink = lavalink
         self._audio_backend = audio_backend
@@ -216,6 +223,30 @@ class MediaResolver:
                                 target_duration=meta.duration,
                             )
                         raise
+
+                podcast_candidate = matched_key == "podcast" or (
+                    matched_key == "ytdlp" and looks_like_podcast_feed_url(validated)
+                )
+                podcast_allowed = self._registry.is_source_allowed(
+                    "podcast",
+                    enabled_sources_csv=enabled_sources_csv,
+                    disabled_sources_csv=disabled_sources_csv,
+                )
+                if podcast_candidate and podcast_allowed:
+                    try:
+                        podcast_resolution = await self._podcast.resolve_feed(
+                            self._http,
+                            validated,
+                            max_items=min(max_playlist_items, 100),
+                        )
+                    except (ProviderError, SSRFError, ValueError) as exc:
+                        if matched_key == "podcast":
+                            if isinstance(exc, ProviderError):
+                                raise
+                            raise TrackUnavailableError(str(exc)) from exc
+                        logger.debug("Podcast feed probe skipped for %r: %s", validated[:120], exc)
+                    else:
+                        return podcast_resolution
 
                 if matched_key == "radio" and self._radio is not None:
                     return await self._radio.resolve_radio_url(self._http, validated)
@@ -558,6 +589,22 @@ class MediaResolver:
                 enabled_sources_csv=enabled_sources_csv,
                 disabled_sources_csv=disabled_sources_csv,
             )
+            return track
+        if track.provider == "podcast":
+            self._assert_source_allowed(
+                "podcast",
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
+            if not track.stream_url:
+                raise TrackUnavailableError(
+                    "Podcast episode stream URL is missing. Re-queue it with `/podcast play`."
+                )
+            try:
+                track.stream_url = await validate_http_url_async(track.stream_url)
+            except SSRFError as exc:
+                raise TrackUnavailableError(f"Podcast audio URL rejected: {exc}") from exc
+            track.needs_stream_refresh = False
             return track
         if track.provider in {"direct", "attachment", "radio"} and track.stream_url:
             if track.provider == "radio" and self._radio is not None:

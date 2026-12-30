@@ -192,6 +192,15 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
     ),
     CommandRegistryEntry(
+        command="/podcast episodes / play / latest / progress / reset",
+        category="Playlists & Library",
+        permission="Everyone",
+        description=(
+            "Browse and play episodes from public Podcast RSS/Atom feeds with per-user resume "
+            "positions stored in SQLite; respects server source, moderation, queue and DJ limits."
+        ),
+    ),
+    CommandRegistryEntry(
         command="/favorites add|remove|list|play|shuffle",
         category="Playlists & Library",
         permission="Everyone",

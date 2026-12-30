@@ -160,6 +160,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Vote on shared playlists, export JSON, save active queue, import URLs, or share/clone via SZK code.",
   },
   {
+    command: "/podcast episodes / play / latest / progress / reset",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Browse and play episodes from public Podcast RSS/Atom feeds with per-user resume positions stored in SQLite; respects server source, moderation, queue and DJ limits.",
+  },
+  {
     command: "/favorites add|remove|list|play|shuffle",
     category: "Playlists & Library",
     permission: "Everyone",

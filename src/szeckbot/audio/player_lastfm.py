@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("szeckbot.audio.player")
 
-_NON_SCROBBLABLE_PROVIDERS = frozenset({"radio", "tts", "soundboard", "quiz"})
+_NON_SCROBBLABLE_PROVIDERS = frozenset({"radio", "tts", "soundboard", "quiz", "podcast"})
 
 
 def _scrobble_pair_for_track(track: QueuedTrack) -> tuple[str, str] | None:
@@ -186,6 +186,9 @@ class LastFmMixin:
 
     def _finalize_lastfm_track_locked(self, played_seconds: float | None = None) -> None:
         """Schedule at most one Last.fm scrobble batch for the track that just left playback."""
+        record_progress = getattr(self, "_record_podcast_progress_locked", None)
+        if callable(record_progress):
+            record_progress()
         track = self.current
         if track is None or self._lastfm_scrobbled:
             return
@@ -200,6 +203,10 @@ class LastFmMixin:
         if not is_scrobble_eligible(
             duration_seconds=track.metadata.duration, played_seconds=played
         ):
+            return
+        client = getattr(self.bot, "lastfm_client", None)
+        repo = getattr(self.bot, "lastfm_repo", None)
+        if client is None or repo is None or not getattr(client, "configured", False):
             return
         if _scrobble_pair_for_track(track) is None:
             return
