@@ -237,6 +237,23 @@
     "podcast_progress_title": "Positions de reprise des podcasts",
     "podcast_progress_empty": "Aucune position de podcast enregistrée pour le moment.",
     "podcast_progress_reset_title": "Progression des podcasts effacée",
-    "podcast_progress_cleared": "**{count}** position(s) de podcast effacée(s)."
+    "podcast_progress_cleared": "**{count}** position(s) de podcast effacée(s).",
+    "listenbrainz_link_failed_title": "Échec de la liaison ListenBrainz",
+    "listenbrainz_link_failed_body": "Impossible de lier ton compte ListenBrainz : {message}",
+    "listenbrainz_linked_title": "ListenBrainz lié",
+    "listenbrainz_linked_body": "Compte **{username}** lié. Tu reçois maintenant les mises à jour Now Playing et les écoutes lorsque tu écoute activement (non sourd en vocal). Utilise `/listenbrainz scrobbling` pour mettre en pause à tout moment.",
+    "listenbrainz_account_title": "Compte ListenBrainz",
+    "listenbrainz_status_linked": "**Ton compte :** Lié en tant que **{username}**",
+    "listenbrainz_status_relink": "**Ton compte :** Reliaison nécessaire (**{username}** — clé de chiffrement modifiée). Relance `/listenbrainz link`.",
+    "listenbrainz_status_scrobbling": "**Scrobbling :** {state}",
+    "listenbrainz_status_hint_active": "Les écoutes sont envoyées lorsque tu n’es pas sourd en vocal et que les morceaux respectent les règles de scrobbling.",
+    "listenbrainz_status_not_linked": "**Ton compte :** Non lié",
+    "listenbrainz_status_hint_link": "Lance `/listenbrainz link` pour connecter ton compte avec un jeton utilisateur.",
+    "listenbrainz_scrobbling_updated_title": "Scrobbling ListenBrainz mis à jour",
+    "listenbrainz_scrobbling_on": "Now Playing et écoutes ListenBrainz sont **activés** pour ton compte lorsque tu écoute sans être sourd en vocal.",
+    "listenbrainz_scrobbling_off": "Now Playing et écoutes ListenBrainz sont **en pause** pour ton compte. Ta liaison reste enregistrée.",
+    "listenbrainz_unlinked_title": "ListenBrainz délié",
+    "listenbrainz_unlinked_body": "Ton compte ListenBrainz a été délié et son jeton stocké a été supprimé.",
+    "listenbrainz_not_linked_body": "Aucun compte ListenBrainz n’est lié."
   }
 }

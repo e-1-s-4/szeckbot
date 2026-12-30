@@ -237,6 +237,23 @@
     "podcast_progress_title": "Podcast Resume Positions",
     "podcast_progress_empty": "No saved podcast resume positions yet.",
     "podcast_progress_reset_title": "Podcast Progress Cleared",
-    "podcast_progress_cleared": "Cleared **{count}** saved podcast position(s)."
+    "podcast_progress_cleared": "Cleared **{count}** saved podcast position(s).",
+    "listenbrainz_link_failed_title": "ListenBrainz Link Failed",
+    "listenbrainz_link_failed_body": "Could not link your ListenBrainz account: {message}",
+    "listenbrainz_linked_title": "ListenBrainz Linked",
+    "listenbrainz_linked_body": "Linked to **{username}**. You now get Now Playing updates and listens while actively listening (undeafened in voice). Use `/listenbrainz scrobbling` to pause anytime.",
+    "listenbrainz_account_title": "ListenBrainz Account",
+    "listenbrainz_status_linked": "**Your account:** Linked as **{username}**",
+    "listenbrainz_status_relink": "**Your account:** Needs relink (**{username}** — encryption key changed). Run `/listenbrainz link` again.",
+    "listenbrainz_status_scrobbling": "**Scrobbling:** {state}",
+    "listenbrainz_status_hint_active": "Listens send when you are undeafened in voice and music tracks meet scrobble rules.",
+    "listenbrainz_status_not_linked": "**Your account:** Not linked",
+    "listenbrainz_status_hint_link": "Run `/listenbrainz link` to connect your account with a user token.",
+    "listenbrainz_scrobbling_updated_title": "ListenBrainz Scrobbling Updated",
+    "listenbrainz_scrobbling_on": "ListenBrainz Now Playing and listens are **enabled** for your account while you are listening undeafened in voice.",
+    "listenbrainz_scrobbling_off": "ListenBrainz Now Playing and listens are **paused** for your account. Your link remains saved.",
+    "listenbrainz_unlinked_title": "ListenBrainz Unlinked",
+    "listenbrainz_unlinked_body": "Your ListenBrainz account was unlinked and its stored token was deleted.",
+    "listenbrainz_not_linked_body": "No ListenBrainz account is linked."
   }
 }

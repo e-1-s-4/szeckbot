@@ -237,6 +237,23 @@
     "podcast_progress_title": "Podcast-Wiedergabepositionen",
     "podcast_progress_empty": "Noch keine gespeicherten Podcast-Positionen.",
     "podcast_progress_reset_title": "Podcast-Fortschritt gelöscht",
-    "podcast_progress_cleared": "**{count}** gespeicherte Podcast-Position(en) gelöscht."
+    "podcast_progress_cleared": "**{count}** gespeicherte Podcast-Position(en) gelöscht.",
+    "listenbrainz_link_failed_title": "ListenBrainz-Verknüpfung fehlgeschlagen",
+    "listenbrainz_link_failed_body": "Dein ListenBrainz-Konto konnte nicht verknüpft werden: {message}",
+    "listenbrainz_linked_title": "ListenBrainz verknüpft",
+    "listenbrainz_linked_body": "Mit **{username}** verknüpft. Du erhältst jetzt Now-Playing-Updates und Hörverlauf, während du aktiv zuhörst (nicht taub im Sprachkanal). Nutze `/listenbrainz scrobbling`, um jederzeit zu pausieren.",
+    "listenbrainz_account_title": "ListenBrainz-Konto",
+    "listenbrainz_status_linked": "**Dein Konto:** Verknüpft als **{username}**",
+    "listenbrainz_status_relink": "**Dein Konto:** Neu verknüpfen nötig (**{username}** — Verschlüsselungsschlüssel geändert). Führe `/listenbrainz link` erneut aus.",
+    "listenbrainz_status_scrobbling": "**Scrobbling:** {state}",
+    "listenbrainz_status_hint_active": "Hörverlauf wird gesendet, wenn du nicht taub im Sprachkanal bist und Musikstücke die Scrobble-Regeln erfüllen.",
+    "listenbrainz_status_not_linked": "**Dein Konto:** Nicht verknüpft",
+    "listenbrainz_status_hint_link": "Führe `/listenbrainz link` aus, um dein Konto mit einem Benutzertoken zu verbinden.",
+    "listenbrainz_scrobbling_updated_title": "ListenBrainz-Scrobbling aktualisiert",
+    "listenbrainz_scrobbling_on": "ListenBrainz Now Playing und Hörverlauf sind für dein Konto **aktiviert**, während du nicht taub im Sprachkanal zuhörst.",
+    "listenbrainz_scrobbling_off": "ListenBrainz Now Playing und Hörverlauf sind für dein Konto **pausiert**. Deine Verknüpfung bleibt gespeichert.",
+    "listenbrainz_unlinked_title": "ListenBrainz entknüpft",
+    "listenbrainz_unlinked_body": "Dein ListenBrainz-Konto wurde entknüpft und der gespeicherte Token gelöscht.",
+    "listenbrainz_not_linked_body": "Kein ListenBrainz-Konto ist verknüpft."
   }
 }

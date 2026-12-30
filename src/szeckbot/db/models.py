@@ -67,6 +67,15 @@ class PodcastProgressRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class ListenBrainzAccount:
+    user_id: int
+    username: str
+    token: str = field(repr=False)
+    linked_at: str = ""
+    needs_relink: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class SpotifyAccount:
     user_id: int
     spotify_user_id: str
@@ -191,6 +200,7 @@ class UserPreferences:
     analytics_opt_out: bool = False
     locale: str = ""
     scrobble_enabled: bool = True
+    listenbrainz_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -237,6 +237,23 @@
     "podcast_progress_title": "Podcast Kaldığın Yerler",
     "podcast_progress_empty": "Henüz kayıtlı podcast konumu yok.",
     "podcast_progress_reset_title": "Podcast İlerlemesi Temizlendi",
-    "podcast_progress_cleared": "**{count}** kayıtlı podcast konumu temizlendi."
+    "podcast_progress_cleared": "**{count}** kayıtlı podcast konumu temizlendi.",
+    "listenbrainz_link_failed_title": "ListenBrainz Bağlantısı Başarısız",
+    "listenbrainz_link_failed_body": "ListenBrainz hesabın bağlanamadı: {message}",
+    "listenbrainz_linked_title": "ListenBrainz Bağlandı",
+    "listenbrainz_linked_body": "**{username}** hesabına bağlandı. Artık sesli kanalda aktif dinlerken (sağırlaştırılmamış) Now Playing güncellemeleri ve dinlemeler alırsın. İstediğin zaman duraklatmak için `/listenbrainz scrobbling` kullan.",
+    "listenbrainz_account_title": "ListenBrainz Hesabı",
+    "listenbrainz_status_linked": "**Hesabın:** **{username}** olarak bağlı",
+    "listenbrainz_status_relink": "**Hesabın:** Yeniden bağlantı gerekli (**{username}** — şifreleme anahtarı değişti). `/listenbrainz link` komutunu tekrar çalıştır.",
+    "listenbrainz_status_scrobbling": "**Scrobbling:** {state}",
+    "listenbrainz_status_hint_active": "Sesli kanalda sağırlaştırılmamışken ve parçalar scrobble kurallarını karşıladığında dinlemeler gönderilir.",
+    "listenbrainz_status_not_linked": "**Hesabın:** Bağlı değil",
+    "listenbrainz_status_hint_link": "Hesabını bir kullanıcı belirteciyle bağlamak için `/listenbrainz link` komutunu çalıştır.",
+    "listenbrainz_scrobbling_updated_title": "ListenBrainz Scrobbling Güncellendi",
+    "listenbrainz_scrobbling_on": "Sesli kanalda sağırlaştırılmadan dinlerken ListenBrainz Now Playing ve dinlemeler hesabın için **etkin**.",
+    "listenbrainz_scrobbling_off": "ListenBrainz Now Playing ve dinlemeler hesabın için **duraklatıldı**. Bağlantın kayıtlı kalır.",
+    "listenbrainz_unlinked_title": "ListenBrainz Bağlantısı Kaldırıldı",
+    "listenbrainz_unlinked_body": "ListenBrainz hesabının bağlantısı kaldırıldı ve saklanan belirteç silindi.",
+    "listenbrainz_not_linked_body": "Bağlı ListenBrainz hesabı yok."
   }
 }

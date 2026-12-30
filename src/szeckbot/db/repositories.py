@@ -16,6 +16,7 @@ from szeckbot.db.models import (
     GuildSettings,
     HistoryRecord,
     LastFmAccount,
+    ListenBrainzAccount,
     PlaylistItemRecord,
     PlaylistRecord,
     PodcastProgressRecord,
@@ -1845,6 +1846,105 @@ class LastFmRepository:
             return cur.rowcount > 0
 
 
+class ListenBrainzRepository:
+    """Stores per-user ListenBrainz user tokens encrypted at rest."""
+
+    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+        self._db = db
+        primary = (encryption_secret or "").strip()
+        self._key = (
+            derive_encryption_key(primary, context="szeckbot-listenbrainz-v1") if primary else None
+        )
+
+    @property
+    def can_store(self) -> bool:
+        return self._key is not None
+
+    async def link_account(self, user_id: int, username: str, token: str) -> bool:
+        if self._key is None:
+            raise ValueError(
+                "ListenBrainz token encryption is not configured; set SZECKBOT_SESSION_SECRET."
+            )
+        clean_username = _clip(username, 100)
+        clean_token = (token or "").strip()
+        if not clean_username or not clean_token:
+            raise ValueError("ListenBrainz username and user token are required.")
+        encrypted = encrypt_secret(self._key, clean_token)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO listenbrainz_accounts (
+                    user_id, username, token_encrypted, needs_relink, linked_at
+                )
+                VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    token_encrypted = excluded.token_encrypted,
+                    needs_relink = 0,
+                    linked_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, clean_username, encrypted),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def get_account(self, user_id: int) -> ListenBrainzAccount | None:
+        if self._key is None:
+            return None
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, username, token_encrypted, needs_relink, linked_at "
+                "FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        decrypted = decrypt_secret(self._key, str(row["token_encrypted"]))
+        if decrypted is None:
+            async with self._db.lock:
+                await self._db.conn.execute(
+                    "UPDATE listenbrainz_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (user_id,),
+                )
+                await self._db.conn.commit()
+            return None
+        return ListenBrainzAccount(
+            user_id=int(row["user_id"]),
+            username=str(row["username"]),
+            token=decrypted,
+            linked_at=str(row["linked_at"]),
+            needs_relink=bool(row["needs_relink"]),
+        )
+
+    async def needs_relink(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT needs_relink FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return bool(row["needs_relink"]) if row is not None else False
+
+    async def get_username(self, user_id: int) -> str | None:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT username FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        return str(row["username"]) if row is not None else None
+
+    async def unlink_account(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
 class SpotifyRepository:
     """Stores per-user Spotify OAuth tokens encrypted at rest."""
 
@@ -2132,6 +2232,9 @@ class UserPreferencesRepository:
                 scrobble_enabled=bool(row["scrobble_enabled"])
                 if "scrobble_enabled" in keys
                 else True,
+                listenbrainz_enabled=bool(row["listenbrainz_enabled"])
+                if "listenbrainz_enabled" in keys
+                else True,
             )
 
     async def update_preferences(
@@ -2144,6 +2247,7 @@ class UserPreferencesRepository:
         analytics_opt_out: bool | None = None,
         locale: str | None = None,
         scrobble_enabled: bool | None = None,
+        listenbrainz_enabled: bool | None = None,
     ) -> UserPreferences:
         current = await self.get_preferences(user_id)
         offset = (
@@ -2160,21 +2264,28 @@ class UserPreferencesRepository:
         opt_out = analytics_opt_out if analytics_opt_out is not None else current.analytics_opt_out
         loc = _clip(locale, 12) if locale is not None else current.locale
         scrobble = scrobble_enabled if scrobble_enabled is not None else current.scrobble_enabled
+        listenbrainz_on = (
+            listenbrainz_enabled
+            if listenbrainz_enabled is not None
+            else current.listenbrainz_enabled
+        )
 
         async with self._db.lock:
             await self._db.conn.execute(
                 """
                 INSERT INTO user_preferences (
                     user_id, preferred_lyrics_offset, preferred_source,
-                    compact_mode, analytics_opt_out, scrobble_enabled, locale
+                    compact_mode, analytics_opt_out, scrobble_enabled,
+                    listenbrainz_enabled, locale
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     preferred_lyrics_offset = excluded.preferred_lyrics_offset,
                     preferred_source = excluded.preferred_source,
                     compact_mode = excluded.compact_mode,
                     analytics_opt_out = excluded.analytics_opt_out,
                     scrobble_enabled = excluded.scrobble_enabled,
+                    listenbrainz_enabled = excluded.listenbrainz_enabled,
                     locale = excluded.locale,
                     updated_at = CURRENT_TIMESTAMP
                 """,
@@ -2185,6 +2296,7 @@ class UserPreferencesRepository:
                     1 if compact else 0,
                     1 if opt_out else 0,
                     1 if scrobble else 0,
+                    1 if listenbrainz_on else 0,
                     loc,
                 ),
             )
@@ -2197,6 +2309,7 @@ class UserPreferencesRepository:
             analytics_opt_out=opt_out,
             locale=loc,
             scrobble_enabled=scrobble,
+            listenbrainz_enabled=listenbrainz_on,
         )
 
     async def export_user_data(self, user_id: int) -> dict[str, Any]:
@@ -2269,6 +2382,12 @@ class UserPreferencesRepository:
             )
             podcast_progress = [dict(r) for r in await podcast_cur.fetchall()]
 
+            listenbrainz_cur = await self._db.conn.execute(
+                "SELECT username, needs_relink FROM listenbrainz_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            listenbrainz_row = await listenbrainz_cur.fetchone()
+
         return {
             "user_id": user_id,
             "preferences": {
@@ -2277,6 +2396,7 @@ class UserPreferencesRepository:
                 "compact_mode": prefs.compact_mode,
                 "analytics_opt_out": prefs.analytics_opt_out,
                 "scrobble_enabled": prefs.scrobble_enabled,
+                "listenbrainz_enabled": prefs.listenbrainz_enabled,
                 "locale": prefs.locale,
             },
             "favorites": favs,
@@ -2297,6 +2417,12 @@ class UserPreferencesRepository:
                 bool(spotify_row["needs_relink"]) if spotify_row is not None else False
             ),
             "podcast_progress": podcast_progress,
+            "listenbrainz_username": (
+                str(listenbrainz_row["username"]) if listenbrainz_row is not None else None
+            ),
+            "listenbrainz_needs_relink": (
+                bool(listenbrainz_row["needs_relink"]) if listenbrainz_row is not None else False
+            ),
         }
 
     async def delete_user_data(self, user_id: int) -> dict[str, int]:
@@ -2326,6 +2452,7 @@ class UserPreferencesRepository:
                 ("user_preferences", "user_id"),
                 ("lastfm_accounts", "user_id"),
                 ("spotify_accounts", "user_id"),
+                ("listenbrainz_accounts", "user_id"),
                 ("podcast_progress", "user_id"),
                 ("web_sessions", "user_id"),
             ):

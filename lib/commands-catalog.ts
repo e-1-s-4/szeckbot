@@ -196,6 +196,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Link your Last.fm account (one-time code confirmation) with encrypted session-key storage for listener-aware Now Playing updates, scrobbling, and per-user opt-out.",
   },
   {
+    command: "/listenbrainz link|unlink|status|scrobbling",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Link your ListenBrainz account with an encrypted user token for listener-aware Now Playing updates, listen submission, and per-user pause without unlinking.",
+  },
+  {
     command: "/spotify link|unlink|status|playlists|play",
     category: "Playlists & Library",
     permission: "Everyone",

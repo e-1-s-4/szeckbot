@@ -1,6 +1,7 @@
 """Audio providers, lyrics, resilience, radio, registry, and metadata resolvers for Szeckbot."""
 
 from szeckbot.providers.direct_provider import DirectStreamProvider, is_supported_audio_attachment
+from szeckbot.providers.listenbrainz import ListenBrainzClient, ListenBrainzResult
 from szeckbot.providers.lyrics import LrclibClient, parse_lrc_lines
 from szeckbot.providers.metadata_resolver import (
     MetadataCollection,
@@ -51,6 +52,8 @@ __all__ = [
     "CircuitBreaker",
     "CircuitOpenError",
     "DirectStreamProvider",
+    "ListenBrainzClient",
+    "ListenBrainzResult",
     "LrclibClient",
     "LyricLine",
     "LyricsResult",

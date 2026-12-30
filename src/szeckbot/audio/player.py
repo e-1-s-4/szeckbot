@@ -25,6 +25,7 @@ from szeckbot.audio.ffmpeg import (
 from szeckbot.audio.filters import FILTER_PRESETS, FilterProfile
 from szeckbot.audio.lavalink import LavalinkVoiceClient
 from szeckbot.audio.player_lastfm import LastFmMixin
+from szeckbot.audio.player_listenbrainz import ListenBrainzMixin
 from szeckbot.audio.player_voice import VoiceDiagnosticsMixin
 from szeckbot.audio.queue import GuildQueue, LoopMode, QueuedTrack
 from szeckbot.audio.state import ALLOWED_TRANSITIONS, PlayerState, PlayerStateError
@@ -176,7 +177,7 @@ def install_audio_player_pacing_patch() -> bool:
     return True
 
 
-class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
+class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
     """Isolated per-guild playback controller guarded by an async lock."""
 
     def __init__(self, bot: Szeckbot, guild_id: int, *, bot_index: int = 0) -> None:
@@ -1810,6 +1811,10 @@ class GuildPlayer(LastFmMixin, VoiceDiagnosticsMixin):
             self.bot.track_task(
                 self._send_lastfm_now_playing(track),
                 name=f"lastfm_now_playing:{self.guild_id}",
+            )
+            self.bot.track_task(
+                self._send_listenbrainz_now_playing(track),
+                name=f"listenbrainz_now_playing:{self.guild_id}",
             )
 
         if settings.sponsorblock and self.bot.config.sponsorblock_enabled:

@@ -42,6 +42,11 @@ _COLUMN_MIGRATIONS: tuple[tuple[str, str, str], ...] = (
         "INTEGER NOT NULL DEFAULT 1 CHECK (scrobble_enabled IN (0, 1))",
     ),
     (
+        "user_preferences",
+        "listenbrainz_enabled",
+        "INTEGER NOT NULL DEFAULT 1 CHECK (listenbrainz_enabled IN (0, 1))",
+    ),
+    (
         "lastfm_accounts",
         "needs_relink",
         "INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1))",

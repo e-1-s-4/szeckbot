@@ -200,6 +200,9 @@ class LastFmMixin:
         self._lastfm_scrobbled = True
         self._lastfm_play_key = None
         self._lastfm_started_unix = None
+        finalize_lb = getattr(self, "_finalize_listenbrainz_track_locked", None)
+        if callable(finalize_lb):
+            finalize_lb(track, played, started_unix)
         if not is_scrobble_eligible(
             duration_seconds=track.metadata.duration, played_seconds=played
         ):

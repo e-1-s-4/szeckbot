@@ -1697,6 +1697,7 @@ class HelpView(discord.ui.View):
             "`/quiz` / `/soundboard` — Guess the Song game & built-in audio cues\n"
             "`/wrapped` / `/leaderboard` — Listening cards & top guild listeners\n"
             "`/lastfm link|unlink|status|scrobbling` — Code-confirmed Last.fm linking & listener-aware scrobbling\n"
+            "`/listenbrainz link|unlink|status|scrobbling` — Encrypted-token ListenBrainz linking & listener-aware listens\n"
             "`/spotify link|unlink|status|playlists|play` — Code-confirmed own-Spotify playlist linking (metadata-only)",
         ),
         "audio": (

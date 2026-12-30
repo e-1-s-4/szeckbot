@@ -35,6 +35,7 @@ from szeckbot.db import (
     FilterPresetRepository,
     HistoryRepository,
     LastFmRepository,
+    ListenBrainzRepository,
     PlaylistRepository,
     PodcastRepository,
     QueueSnapshotRepository,
@@ -62,6 +63,7 @@ from szeckbot.providers import (
     YtDlpProvider,
 )
 from szeckbot.providers.lastfm import LastFmClient
+from szeckbot.providers.listenbrainz import ListenBrainzClient
 from szeckbot.providers.resilience import BreakerRegistry
 from szeckbot.providers.spotify import SpotifyClient
 from szeckbot.providers.ytdlp_updater import YtDlpUpdater
@@ -93,6 +95,7 @@ COGS = (
     "szeckbot.cogs.lastfm",
     "szeckbot.cogs.spotify",
     "szeckbot.cogs.podcast",
+    "szeckbot.cogs.listenbrainz",
 )
 
 
@@ -149,6 +152,10 @@ class Szeckbot(commands.AutoShardedBot):
             self.db,
             encryption_secret=config.session_secret,
             legacy_secret=config.discord_token,
+        )
+        self.listenbrainz_repo = ListenBrainzRepository(
+            self.db,
+            encryption_secret=config.session_secret,
         )
         self.pending_links: PendingLinkStore[dict[str, Any]] = PendingLinkStore()
 
@@ -210,6 +217,7 @@ class Szeckbot(commands.AutoShardedBot):
             api_key=config.lastfm_api_key,
             api_secret=config.lastfm_api_secret,
         )
+        self.listenbrainz_client = ListenBrainzClient()
         self.spotify_client = SpotifyClient(
             client_id=config.spotify_client_id,
             client_secret=config.spotify_client_secret,

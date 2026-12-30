@@ -255,6 +255,7 @@ Run `/help` inside Discord for the interactive catalog.
 - `/playlist`: `create` `delete` `rename` `visibility` `list` `view` `add` `addqueue` `remove` `move` `play` `shuffle` `share` `join` `save-queue` `import` `vote` `export`
 - `/favorites`: `add` `remove` `list` `play` `shuffle` · `/history`
 - `/podcast`: `episodes` `play` `latest` `progress` `reset` — RSS/Atom podcast playback with per-user resume positions
+- `/listenbrainz`: `link` `unlink` `status` `scrobbling` — Encrypted ListenBrainz token linking, listener-aware Now Playing & listens
 
 </details>
 
@@ -263,7 +264,7 @@ Run `/help` inside Discord for the interactive catalog.
 
 - `/search` · `/discover` (`recommendations` `radio` `mood` `decade`) · `/radio` · `/dj` · `/notforme` · `/lyrics`
 - `/filter` (`preset` `eq` `custom` `save` `load` `list` `delete`)
-- `/wrapped` · `/leaderboard` · `/quiz` · `/soundboard` · `/lastfm` · `/spotify` · `/privacy`
+- `/wrapped` · `/leaderboard` · `/quiz` · `/soundboard` · `/lastfm` · `/listenbrainz` · `/spotify` · `/privacy`
 
 </details>
 
@@ -362,6 +363,7 @@ Ready-to-import deployment assets live under [`deploy/`](deploy/):
 | [`docs/ACTIVITY_SETUP.md`](docs/ACTIVITY_SETUP.md) | OAuth2 & Activity URL mappings |
 | [`docs/FILTER_MATRIX.md`](docs/FILTER_MATRIX.md) | 27 DSP presets & Lavalink mappings |
 | [`docs/podcasts.md`](docs/podcasts.md) | Podcast RSS/Atom feeds, resume positions, limits |
+| [`docs/listenbrainz.md`](docs/listenbrainz.md) | ListenBrainz token linking, listener-aware scrobbling |
 | [`FEATURE_MATRIX.md`](FEATURE_MATRIX.md) | Full parity & verification matrix |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history |
 

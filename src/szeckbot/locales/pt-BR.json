@@ -237,6 +237,23 @@
     "podcast_progress_title": "Posições de retomada de podcast",
     "podcast_progress_empty": "Nenhuma posição de podcast salva ainda.",
     "podcast_progress_reset_title": "Progresso de podcast apagado",
-    "podcast_progress_cleared": "**{count}** posição(ões) de podcast apagada(s)."
+    "podcast_progress_cleared": "**{count}** posição(ões) de podcast apagada(s).",
+    "listenbrainz_link_failed_title": "Falha ao vincular ListenBrainz",
+    "listenbrainz_link_failed_body": "Não foi possível vincular sua conta do ListenBrainz: {message}",
+    "listenbrainz_linked_title": "ListenBrainz vinculado",
+    "listenbrainz_linked_body": "Vinculado a **{username}**. Agora você recebe atualizações de Now Playing e scrobbles enquanto ouve ativamente (sem ensurdecimento na voz). Use `/listenbrainz scrobbling` para pausar quando quiser.",
+    "listenbrainz_account_title": "Conta do ListenBrainz",
+    "listenbrainz_status_linked": "**Sua conta:** Vinculada como **{username}**",
+    "listenbrainz_status_relink": "**Sua conta:** Precisa ser vinculada novamente (**{username}** — chave de criptografia alterada). Execute `/listenbrainz link` de novo.",
+    "listenbrainz_status_scrobbling": "**Scrobbling:** {state}",
+    "listenbrainz_status_hint_active": "Os scrobbles são enviados quando você está sem ensurdecimento na voz e as músicas atendem às regras de scrobbling.",
+    "listenbrainz_status_not_linked": "**Sua conta:** Não vinculada",
+    "listenbrainz_status_hint_link": "Execute `/listenbrainz link` para conectar sua conta com um token de usuário.",
+    "listenbrainz_scrobbling_updated_title": "Scrobbling do ListenBrainz atualizado",
+    "listenbrainz_scrobbling_on": "Now Playing e scrobbles do ListenBrainz estão **ativados** para sua conta enquanto você ouve sem ensurdecimento na voz.",
+    "listenbrainz_scrobbling_off": "Now Playing e scrobbles do ListenBrainz estão **pausados** para sua conta. Seu vínculo continua salvo.",
+    "listenbrainz_unlinked_title": "ListenBrainz desvinculado",
+    "listenbrainz_unlinked_body": "Sua conta do ListenBrainz foi desvinculada e o token armazenado foi excluído.",
+    "listenbrainz_not_linked_body": "Nenhuma conta do ListenBrainz está vinculada."
   }
 }

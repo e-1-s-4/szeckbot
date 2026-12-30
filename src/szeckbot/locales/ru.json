@@ -237,6 +237,23 @@
     "podcast_progress_title": "Позиции подкастов",
     "podcast_progress_empty": "Сохранённых позиций подкастов пока нет.",
     "podcast_progress_reset_title": "Прогресс подкастов очищен",
-    "podcast_progress_cleared": "Очищено **{count}** сохранённых позиций подкастов."
+    "podcast_progress_cleared": "Очищено **{count}** сохранённых позиций подкастов.",
+    "listenbrainz_link_failed_title": "Не удалось привязать ListenBrainz",
+    "listenbrainz_link_failed_body": "Не удалось привязать аккаунт ListenBrainz: {message}",
+    "listenbrainz_linked_title": "ListenBrainz привязан",
+    "listenbrainz_linked_body": "Привязано к **{username}**. Теперь вы получаете обновления Now Playing и записи прослушиваний, пока активно слушаете (без заглушения в голосовом канале). Используйте `/listenbrainz scrobbling`, чтобы приостановить в любой момент.",
+    "listenbrainz_account_title": "Аккаунт ListenBrainz",
+    "listenbrainz_status_linked": "**Ваш аккаунт:** Привязан как **{username}**",
+    "listenbrainz_status_relink": "**Ваш аккаунт:** Требуется повторная привязка (**{username}** — ключ шифрования изменён). Снова выполните `/listenbrainz link`.",
+    "listenbrainz_status_scrobbling": "**Скробблинг:** {state}",
+    "listenbrainz_status_hint_active": "Записи отправляются, когда вы не заглушены в голосовом канале и треки соответствуют правилам скробблинга.",
+    "listenbrainz_status_not_linked": "**Ваш аккаунт:** Не привязан",
+    "listenbrainz_status_hint_link": "Выполните `/listenbrainz link`, чтобы подключить аккаунт с помощью пользовательского токена.",
+    "listenbrainz_scrobbling_updated_title": "Скробблинг ListenBrainz обновлён",
+    "listenbrainz_scrobbling_on": "Now Playing и записи ListenBrainz **включены** для вашего аккаунта, пока вы слушаете без заглушения в голосовом канале.",
+    "listenbrainz_scrobbling_off": "Now Playing и записи ListenBrainz **приостановлены** для вашего аккаунта. Привязка сохранена.",
+    "listenbrainz_unlinked_title": "ListenBrainz отвязан",
+    "listenbrainz_unlinked_body": "Аккаунт ListenBrainz отвязан, сохранённый токен удалён.",
+    "listenbrainz_not_linked_body": "Аккаунт ListenBrainz не привязан."
   }
 }

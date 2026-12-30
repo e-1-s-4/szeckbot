@@ -237,6 +237,23 @@
     "podcast_progress_title": "ポッドキャストの再生位置",
     "podcast_progress_empty": "保存されたポッドキャストの再生位置はまだありません。",
     "podcast_progress_reset_title": "ポッドキャストの進行状況を削除しました",
-    "podcast_progress_cleared": "保存された **{count}** 件のポッドキャスト位置を削除しました。"
+    "podcast_progress_cleared": "保存された **{count}** 件のポッドキャスト位置を削除しました。",
+    "listenbrainz_link_failed_title": "ListenBrainz のリンクに失敗しました",
+    "listenbrainz_link_failed_body": "ListenBrainz アカウントをリンクできませんでした: {message}",
+    "listenbrainz_linked_title": "ListenBrainz をリンクしました",
+    "listenbrainz_linked_body": "**{username}** にリンクしました。ボイスチャンネルでミュートせずに聴いている間、Now Playing 更新とリスニング記録が送信されます。いつでも一時停止するには `/listenbrainz scrobbling` を使ってください。",
+    "listenbrainz_account_title": "ListenBrainz アカウント",
+    "listenbrainz_status_linked": "**あなたのアカウント:** **{username}** としてリンク済み",
+    "listenbrainz_status_relink": "**あなたのアカウント:** 再リンクが必要です（**{username}** — 暗号化キーが変更されました）。`/listenbrainz link` を再実行してください。",
+    "listenbrainz_status_scrobbling": "**Scrobbling:** {state}",
+    "listenbrainz_status_hint_active": "ボイスチャンネルでミュートせず、曲が scrobble 条件を満たしているときにリスニング記録が送信されます。",
+    "listenbrainz_status_not_linked": "**あなたのアカウント:** 未リンク",
+    "listenbrainz_status_hint_link": "ユーザートークンでアカウントを接続するには `/listenbrainz link` を実行してください。",
+    "listenbrainz_scrobbling_updated_title": "ListenBrainz の Scrobbling を更新しました",
+    "listenbrainz_scrobbling_on": "ボイスチャンネルでミュートせずに聴いている間、ListenBrainz の Now Playing とリスニング記録がアカウントで **有効** になります。",
+    "listenbrainz_scrobbling_off": "ListenBrainz の Now Playing とリスニング記録はアカウントで **一時停止** されました。リンクは保存されています。",
+    "listenbrainz_unlinked_title": "ListenBrainz のリンクを解除しました",
+    "listenbrainz_unlinked_body": "ListenBrainz アカウントのリンクを解除し、保存されたトークンを削除しました。",
+    "listenbrainz_not_linked_body": "ListenBrainz アカウントはリンクされていません。"
   }
 }
