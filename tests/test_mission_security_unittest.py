@@ -1,7 +1,7 @@
 """Regression tests for mission security and reliability fixes (stdlib unittest).
 
 Covers:
-1. DirectStreamProvider SSRF protection (no GET retry after SSRFError; attachment wraps SSRFError).
+1. DirectStreamProvider SSRF protection (no GET retry after SSRFError; attachment propagates SSRFError).
 2. RadioProvider malformed bitrate tolerance and SSRFError wrapping.
 3. LavalinkRoutesMixin._lavalink_payload redacts sensitive node internals for non-owners.
 4. /metrics loopback guard rejects forwarding headers and enforces bot-owner check remotely.
@@ -138,7 +138,7 @@ class TestDirectProviderHardening(unittest.TestCase):
             asyncio.run(provider._probe_audio_headers(_FakeSession(), "https://example.com/stream"))
         self.assertEqual(calls, ["HEAD"])
 
-    def test_from_attachment_wraps_ssrf_error(self) -> None:
+    def test_from_attachment_propagates_ssrf_error(self) -> None:
         async def _validate(_url: str) -> str:
             raise _FakeSSRFError("Blocked internal host")
 
@@ -149,9 +149,8 @@ class TestDirectProviderHardening(unittest.TestCase):
             stubs,
         )
         provider = mod.DirectStreamProvider(user_agent="SzeckbotTest/1.0")
-        TrackUnavailableError = stubs["szeckbot.providers.models"].TrackUnavailableError
 
-        with self.assertRaises(TrackUnavailableError):
+        with self.assertRaises(_FakeSSRFError):
             asyncio.run(
                 provider.from_attachment(
                     attachment_id=123,
@@ -167,7 +166,9 @@ class TestRadioProviderHardening(unittest.TestCase):
         async def _validate(url: str) -> str:
             return url
 
-        async def _fake_fetch_json(*_args: object, **_kwargs: object) -> tuple[int, list[dict[str, object]]]:
+        async def _fake_fetch_json(
+            *_args: object, **_kwargs: object
+        ) -> tuple[int, list[dict[str, object]]]:
             return 200, [
                 {
                     "stationuuid": "uuid-bad-bitrate",

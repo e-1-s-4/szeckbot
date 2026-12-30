@@ -55,10 +55,7 @@ class DirectStreamProvider:
             raise TrackUnavailableError(
                 f"Unsupported audio attachment '{filename}'. Supported: mp3, flac, wav, ogg, m4a, opus."
             )
-        try:
-            validated = await validate_http_url_async(url)
-        except SSRFError as exc:
-            raise TrackUnavailableError(str(exc)) from exc
+        validated = await validate_http_url_async(url)
         clean_title = sanitize_input_text(PurePosixPath(filename).stem or filename, max_length=200)
         return TrackMetadata(
             track_id=f"attachment:{attachment_id}",

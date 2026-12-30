@@ -394,7 +394,9 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
         sess = self._require_session(request)
         if not await is_bot_owner_async(self.bot, sess.user_id):
             raise web.HTTPForbidden(
-                text=json.dumps({"error": "Bot application owner permission required for metrics."}),
+                text=json.dumps(
+                    {"error": "Bot application owner permission required for metrics."}
+                ),
                 content_type="application/json",
             )
 
