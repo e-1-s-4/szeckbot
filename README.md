@@ -40,6 +40,14 @@ DAVE E2EE voice · 27 DSP presets · 10-band EQ · Synced lyrics · Web console 
 
 ---
 
+<div align="center">
+
+<img width="88%" alt="Szeckbot Discord Activity and music playback demo" src="public/assets/aistudio/finnalgh_411e5b10.gif" />
+
+</div>
+
+---
+
 ## Why Szeckbot?
 
 Every feature commercial bots lock behind paywalls or vote-walls ships **100% free and MIT licensed**. Self-host with zero setup on plain FFmpeg, or scale horizontally with Lavalink v4.3 and Multi-Bot Orchestra workers.
