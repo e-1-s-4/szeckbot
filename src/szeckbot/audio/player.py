@@ -32,6 +32,7 @@ from szeckbot.audio.state import ALLOWED_TRANSITIONS, PlayerState, PlayerStateEr
 from szeckbot.db.models import GuildSettings
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.providers.sponsorblock import extract_youtube_video_id
+from szeckbot.utils.permissions import compute_vote_skip_threshold, prune_vote_skips
 
 if TYPE_CHECKING:
     from szeckbot.bot import Szeckbot
@@ -224,6 +225,7 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
         self._active_opus_passthrough: bool = False
         self._current_history_id: int | None = None
         self._voice_generation: int = 0
+        self._sleep_generation: int = 0
         self._lavalink_active_encoded: str | None = None
         self._lavalink_active_provider: str | None = None
         self._lavalink_ended_encoded: str | None = None
@@ -666,12 +668,15 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
                 self._pending_filter_reapply = False
                 settings = await self.sync_defaults()
                 self._cancel_inactivity_task()
-                return await self._start_track_locked(
+                started = await self._start_track_locked(
                     self.current,
                     start_seconds=self._base_position,
                     settings=settings,
                     record_history=False,
                 )
+                if not started:
+                    self._pending_filter_reapply = True
+                return started
 
             if self._active_backend == "lavalink":
                 ll = self._lavalink_manager()
@@ -693,39 +698,73 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
             await self._refresh_panel_soon(force=True)
             return True
 
+    def _record_skip_side_effects_locked(self, skipped: QueuedTrack | None) -> None:
+        if skipped is None:
+            return
+        pos = self.playback_position()
+        if self.session_log and self.session_log[-1].get("url") == (
+            skipped.metadata.webpage_url or skipped.metadata.track_id
+        ):
+            self.session_log[-1]["status"] = "skipped"
+        hist_id = self._current_history_id
+        self._current_history_id = None
+        history_repo = getattr(self.bot, "history_repo", None)
+        mark_status_fn = getattr(history_repo, "mark_status", None) if history_repo else None
+        if hist_id and callable(mark_status_fn):
+            self.bot.track_task(
+                mark_status_fn(hist_id, "skipped"),
+                name=f"history_skip:{self.guild_id}",
+            )
+        skip_repo = getattr(self.bot, "skip_signal_repo", None)
+        record_skip_fn = getattr(skip_repo, "record_early_skip", None) if skip_repo else None
+        if pos < 35.0 and callable(record_skip_fn):
+            self.bot.track_task(
+                record_skip_fn(
+                    guild_id=self.guild_id,
+                    track_key=skipped.metadata.webpage_url or skipped.metadata.track_id,
+                    artist=skipped.metadata.artist,
+                    skipped_at_seconds=pos,
+                ),
+                name=f"skip_signal:{self.guild_id}",
+            )
+
     async def skip(self) -> QueuedTrack | None:
         async with self.lock:
             self._touch_activity()
             skipped = self.current
             if skipped is None and self.state == PlayerState.IDLE:
                 return None
-            if skipped is not None:
-                pos = self.playback_position()
-                if self.session_log and self.session_log[-1].get("url") == (
-                    skipped.metadata.webpage_url or skipped.metadata.track_id
-                ):
-                    self.session_log[-1]["status"] = "skipped"
-                hist_id = self._current_history_id
-                self._current_history_id = None
-                mark_status_fn = getattr(self.bot.history_repo, "mark_status", None)
-                if hist_id and callable(mark_status_fn):
-                    self.bot.track_task(
-                        mark_status_fn(hist_id, "skipped"),
-                        name=f"history_skip:{self.guild_id}",
-                    )
-                skip_repo = getattr(self.bot, "skip_signal_repo", None)
-                if pos < 35.0 and skip_repo is not None:
-                    self.bot.track_task(
-                        skip_repo.record_early_skip(
-                            guild_id=self.guild_id,
-                            track_key=skipped.metadata.webpage_url or skipped.metadata.track_id,
-                            artist=skipped.metadata.artist,
-                            skipped_at_seconds=pos,
-                        ),
-                        name=f"skip_signal:{self.guild_id}",
-                    )
+            self._record_skip_side_effects_locked(skipped)
             await self._advance_locked(reason="skip")
             return skipped
+
+    async def vote_skip(
+        self,
+        user_id: int,
+        vc_channel: Any,
+        ratio: float,
+        *,
+        expected_track_gen: int | None = None,
+    ) -> tuple[bool, int, int, QueuedTrack | None]:
+        """Atomically record a vote-skip under player.lock and advance at most once."""
+        async with self.lock:
+            self._touch_activity()
+            if self.current is None and self.state == PlayerState.IDLE:
+                return False, 0, 1, None
+            if expected_track_gen is not None and self._generation != expected_track_gen:
+                threshold = compute_vote_skip_threshold(vc_channel, ratio)
+                return False, len(self.vote_skips), threshold, self.current
+            threshold = compute_vote_skip_threshold(vc_channel, ratio)
+            prune_vote_skips(self, vc_channel)
+            self.vote_skips.add(user_id)
+            votes = len(self.vote_skips)
+            if votes >= threshold:
+                skipped = self.current
+                self.vote_skips.clear()
+                self._record_skip_side_effects_locked(skipped)
+                await self._advance_locked(reason="skip")
+                return True, votes, threshold, skipped
+            return False, votes, threshold, self.current
 
     async def previous(self) -> QueuedTrack | None:
         async with self.lock:
@@ -928,6 +967,9 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
                 self.sleep_after_current = False
                 self._pending_filter_reapply = False
                 self._cancel_sleep_task()
+                self._sleep_generation += 1
+                self._preresolved_bridge_encoded.clear()
+                self._current_history_id = None
                 self._auto_paused_empty_vc = False
                 settings = await self.sync_defaults()
                 self._schedule_inactivity_check_locked(settings)
@@ -938,6 +980,7 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
     ) -> None:
         async with self.lock:
             self._cancel_sleep_task()
+            self._sleep_generation += 1
             if end_of_track:
                 self.sleep_after_current = True
                 self.sleep_deadline = None
@@ -948,22 +991,27 @@ class GuildPlayer(LastFmMixin, ListenBrainzMixin, VoiceDiagnosticsMixin):
                 return
             self.sleep_after_current = False
             delay = minutes * 60.0
+            gen = self._sleep_generation
             self.sleep_deadline = time.monotonic() + delay
             self._sleep_task = self.bot.track_task(
-                self._sleep_timer_worker(delay),
+                self._sleep_timer_worker(delay, gen),
                 name=f"sleep:{self.guild_id}",
             )
 
-    async def _sleep_timer_worker(self, delay: float) -> None:
+    async def _sleep_timer_worker(self, delay: float, generation: int | None = None) -> None:
         try:
             await asyncio.sleep(delay)
-            # Clear our own handle before stop() cancels timers, otherwise stop()
-            # would cancel the very task that is awaiting vc.disconnect().
-            if self._sleep_task is asyncio.current_task():
-                self._sleep_task = None
-            if self.sleep_deadline is None:
-                return
-            self.sleep_deadline = None
+            async with self.lock:
+                # Clear our own handle before stop() cancels timers, otherwise stop()
+                # would cancel the very task that is awaiting vc.disconnect().
+                if self._sleep_task is asyncio.current_task():
+                    self._sleep_task = None
+                if (
+                    generation is not None and generation != self._sleep_generation
+                ) or self.sleep_deadline is None:
+                    return
+                self.sleep_deadline = None
+                self._sleep_generation += 1
             await self.stop(disconnect=True)
             await self._send_notice(
                 "Sleep Timer",

@@ -404,3 +404,314 @@ async def safe_fetch_json(
     if not body:
         return status, None
     return status, json.loads(body.decode("utf-8"))
+
+
+_CLOUD_METADATA_HOSTNAMES = frozenset(
+    {
+        "metadata.google.internal",
+        "metadata.goog",
+        "instance-data.ec2.internal",
+    }
+)
+_CLOUD_METADATA_IPS = frozenset(
+    {
+        ipaddress.ip_address("169.254.169.254"),
+        ipaddress.ip_address("169.254.170.2"),
+        ipaddress.ip_address("100.100.100.200"),
+        ipaddress.ip_address("fd00:ec2::254"),
+    }
+)
+
+
+def _is_cloud_metadata_ip(raw_ip: str) -> bool:
+    host_ip = raw_ip.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(host_ip)
+    except ValueError:
+        return True
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr in _CLOUD_METADATA_IPS or addr.is_link_local or addr.is_unspecified
+
+
+def _normalize_exact_allowlist(hosts: tuple[str, ...] | set[str] | list[str]) -> frozenset[str]:
+    return frozenset(
+        h.strip().lower().strip("[]").rstrip(".") for h in hosts if isinstance(h, str) and h.strip()
+    )
+
+
+def _is_exact_lan_host(hostname: str, allowlisted_lan_hosts: frozenset[str]) -> bool:
+    normalized = hostname.strip().lower().strip("[]").rstrip(".")
+    return bool(normalized and normalized in allowlisted_lan_hosts)
+
+
+def _validate_media_server_syntax(
+    url: str, *, allowlisted_lan_hosts: frozenset[str]
+) -> tuple[str, str, int, bool]:
+    cleaned = sanitize_input_text(url, max_length=2048)
+    if not cleaned:
+        raise SSRFError("Media server URL must not be empty.")
+    if cleaned.startswith("-"):
+        raise SSRFError("Media server URL must not start with '-'.")
+
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        raise SSRFError(f"Unsupported URL scheme {scheme!r}; only http and https are allowed.")
+    if parsed.username or parsed.password:
+        raise SSRFError("URLs containing embedded credentials are not allowed.")
+
+    hostname = (parsed.hostname or "").strip().lower().strip("[]").rstrip(".")
+    if not hostname:
+        raise SSRFError("Media server URL must contain a valid hostname.")
+    if hostname in _CLOUD_METADATA_HOSTNAMES:
+        raise SSRFError(f"Blocked cloud metadata hostname: {hostname!r}")
+
+    is_lan_allowed = _is_exact_lan_host(hostname, allowlisted_lan_hosts)
+    if not is_lan_allowed and (
+        hostname in _BLOCKED_HOSTNAMES or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES)
+    ):
+        raise SSRFError(
+            f"Blocked internal hostname {hostname!r}; add exact host to SZECKBOT_ALLOWLISTED_LAN_HOSTS to allow LAN access."
+        )
+
+    try:
+        port = parsed.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise SSRFError("Media server URL contains an invalid port.") from exc
+    return cleaned, hostname, port, is_lan_allowed
+
+
+async def validate_media_server_url_async(
+    url: str,
+    *,
+    allowlisted_lan_hosts: tuple[str, ...] | set[str] | list[str] = (),
+    resolver: ResolverFn | None = None,
+) -> str:
+    """Validate a personal media server URL (Navidrome/Subsonic/Jellyfin).
+
+    Global SSRF protections remain intact. Private/LAN/loopback addresses are permitted
+    *only* when the exact hostname or IP literal appears in ``allowlisted_lan_hosts``.
+    Cloud metadata endpoints and link-local addresses are always blocked.
+    """
+    allowlist = _normalize_exact_allowlist(allowlisted_lan_hosts)
+    cleaned, hostname, port, is_lan_allowed = _validate_media_server_syntax(
+        url, allowlisted_lan_hosts=allowlist
+    )
+
+    host_bare = hostname.split("%", 1)[0]
+    literal_ip: str | None = None
+    try:
+        literal_ip = str(ipaddress.ip_address(host_bare))
+    except ValueError:
+        try:
+            packed = socket.inet_aton(host_bare)
+        except OSError:
+            literal_ip = None
+        else:
+            literal_ip = socket.inet_ntoa(packed)
+
+    if literal_ip is not None:
+        if _is_cloud_metadata_ip(literal_ip):
+            raise SSRFError(f"Blocked metadata or link-local IP address: {hostname}")
+        if not is_lan_allowed and is_disallowed_ip(literal_ip):
+            raise SSRFError(
+                f"Blocked private IP {hostname}; add exact host to SZECKBOT_ALLOWLISTED_LAN_HOSTS to allow LAN access."
+            )
+        return cleaned
+
+    resolve_fn = resolver or _default_async_resolver
+    try:
+        ips = await resolve_fn(hostname, port)
+    except OSError as exc:
+        raise SSRFError(f"Could not resolve media server hostname {hostname!r}.") from exc
+
+    if not ips:
+        raise SSRFError(f"Media server hostname {hostname!r} resolved to no addresses.")
+    for ip_str in ips:
+        if _is_cloud_metadata_ip(ip_str):
+            raise SSRFError(
+                f"Media server hostname {hostname!r} resolved to blocked metadata IP {ip_str}."
+            )
+        if not is_lan_allowed and is_disallowed_ip(ip_str):
+            raise SSRFError(
+                f"Media server hostname {hostname!r} resolved to private IP {ip_str}; "
+                "add exact host to SZECKBOT_ALLOWLISTED_LAN_HOSTS to allow LAN access."
+            )
+    return cleaned
+
+
+class MediaServerIPResolver(aiohttp.abc.AbstractResolver):
+    """aiohttp resolver permitting private IPs only for exact allowlisted LAN hosts."""
+
+    def __init__(
+        self, *, allowlisted_lan_hosts: tuple[str, ...] | set[str] | list[str] = ()
+    ) -> None:
+        self._allowlist = _normalize_exact_allowlist(allowlisted_lan_hosts)
+
+    async def resolve(
+        self,
+        host: str,
+        port: int = 0,
+        family: socket.AddressFamily = socket.AF_UNSPEC,
+    ) -> list[aiohttp.abc.ResolveResult]:
+        hostname = host.strip().lower().strip("[]").rstrip(".")
+        if not hostname:
+            raise SSRFError("URL must contain a valid hostname.")
+        if hostname in _CLOUD_METADATA_HOSTNAMES:
+            raise SSRFError(f"Blocked cloud metadata hostname: {hostname!r}")
+        is_lan_allowed = _is_exact_lan_host(hostname, self._allowlist)
+        if not is_lan_allowed and (
+            hostname in _BLOCKED_HOSTNAMES
+            or any(hostname.endswith(sfx) for sfx in _BLOCKED_SUFFIXES)
+        ):
+            raise SSRFError(f"Blocked internal or local hostname: {hostname!r}")
+
+        try:
+            addr = ipaddress.ip_address(hostname.split("%", 1)[0])
+        except ValueError:
+            loop = asyncio.get_running_loop()
+            infos = await loop.getaddrinfo(hostname, port, family=family, type=socket.SOCK_STREAM)
+            results: list[aiohttp.abc.ResolveResult] = []
+            for fam, _typ, proto, _canon, sockaddr in infos:
+                ip_str = str(sockaddr[0])
+                if _is_cloud_metadata_ip(ip_str):
+                    raise SSRFError(
+                        f"Hostname {hostname!r} resolved to blocked metadata IP {ip_str}."
+                    ) from None
+                if not is_lan_allowed and is_disallowed_ip(ip_str):
+                    raise SSRFError(
+                        f"Hostname {hostname!r} resolved to disallowed IP {ip_str}."
+                    ) from None
+                results.append(
+                    {
+                        "hostname": host,
+                        "host": ip_str,
+                        "port": port,
+                        "family": fam,
+                        "proto": proto,
+                        "flags": socket.AI_NUMERICHOST,
+                    }
+                )
+            if not results:
+                raise SSRFError(f"Hostname {hostname!r} resolved to no addresses.") from None
+            return results
+
+        ip_str = str(addr)
+        if _is_cloud_metadata_ip(ip_str):
+            raise SSRFError(f"Blocked metadata or link-local IP address: {hostname}")
+        if not is_lan_allowed and is_disallowed_ip(ip_str):
+            raise SSRFError(f"Blocked private or non-routable IP address: {hostname}")
+        fam = socket.AF_INET6 if isinstance(addr, ipaddress.IPv6Address) else socket.AF_INET
+        return [
+            {
+                "hostname": host,
+                "host": ip_str,
+                "port": port,
+                "family": fam,
+                "proto": socket.IPPROTO_TCP,
+                "flags": socket.AI_NUMERICHOST,
+            }
+        ]
+
+    async def close(self) -> None:
+        return None
+
+
+def make_media_server_session(
+    *,
+    allowlisted_lan_hosts: tuple[str, ...] | set[str] | list[str] = (),
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 12.0,
+) -> aiohttp.ClientSession:
+    """Create a short-lived aiohttp session scoped to personal media server requests."""
+    connector = aiohttp.TCPConnector(
+        resolver=MediaServerIPResolver(allowlisted_lan_hosts=allowlisted_lan_hosts),
+        ttl_dns_cache=60,
+    )
+    return aiohttp.ClientSession(
+        connector=connector,
+        headers=headers,
+        timeout=aiohttp.ClientTimeout(total=timeout_seconds),
+    )
+
+
+async def media_server_fetch_json(
+    session: aiohttp.ClientSession,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout_seconds: float = 10.0,
+    max_bytes: int = 2 * 1024 * 1024,
+    max_redirects: int = 3,
+    allowlisted_lan_hosts: tuple[str, ...] | set[str] | list[str] = (),
+    resolver: ResolverFn | None = None,
+) -> tuple[int, Any]:
+    """Fetch JSON from a validated personal media server URL with strict redirect checks."""
+    import json
+
+    current_url = await validate_media_server_url_async(
+        url, allowlisted_lan_hosts=allowlisted_lan_hosts, resolver=resolver
+    )
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+    req_headers: dict[str, str] | None = dict(headers) if headers is not None else None
+
+    for _ in range(max_redirects + 1):
+        async with session.get(
+            current_url,
+            headers=req_headers,
+            timeout=timeout,
+            allow_redirects=False,
+        ) as resp:
+            if resp.status in {301, 302, 303, 307, 308}:
+                location = resp.headers.get("Location")
+                if not location:
+                    raise SSRFError("Redirect response missing Location header.")
+                prev_parsed = urlparse(current_url)
+                next_url = urljoin(current_url, location)
+                current_url = await validate_media_server_url_async(
+                    next_url, allowlisted_lan_hosts=allowlisted_lan_hosts, resolver=resolver
+                )
+                next_parsed = urlparse(current_url)
+                if req_headers and (
+                    prev_parsed.scheme.lower() != next_parsed.scheme.lower()
+                    or (prev_parsed.hostname or "").lower() != (next_parsed.hostname or "").lower()
+                    or prev_parsed.port != next_parsed.port
+                ):
+                    req_headers = {
+                        k: v
+                        for k, v in req_headers.items()
+                        if k.lower()
+                        not in {
+                            "authorization",
+                            "proxy-authorization",
+                            "cookie",
+                            "x-api-key",
+                            "x-emby-token",
+                            "x-mediabrowser-token",
+                        }
+                    }
+                continue
+
+            raw_cl = resp.headers.get("Content-Length")
+            if raw_cl:
+                try:
+                    cl_val = int(raw_cl)
+                except (TypeError, ValueError):
+                    cl_val = -1
+                if cl_val > max_bytes:
+                    raise ValueError(f"Response exceeded {max_bytes} bytes limit.")
+
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.content.iter_chunked(16384):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"Response exceeded {max_bytes} bytes limit.")
+                chunks.append(chunk)
+            body = b"".join(chunks)
+            if not body:
+                return resp.status, None
+            return resp.status, json.loads(body.decode("utf-8"))
+
+    raise SSRFError(f"Exceeded maximum redirects ({max_redirects}).")

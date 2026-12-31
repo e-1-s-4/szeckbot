@@ -32,10 +32,8 @@ from szeckbot.utils.formatting import (
 )
 from szeckbot.utils.permissions import (
     can_control_track,
-    compute_vote_skip_threshold,
     ensure_same_voice,
     is_dj_or_admin,
-    prune_vote_skips,
 )
 
 if TYPE_CHECKING:
@@ -1140,14 +1138,12 @@ if supports_components_v2():
                 return
             vc = player.get_voice_client()
             vc_channel = getattr(vc, "channel", None) if vc is not None else None
-            threshold = compute_vote_skip_threshold(vc_channel, settings.vote_skip_ratio)
-            prune_vote_skips(player, vc_channel)
-            player.vote_skips.add(member.id)
-            votes = len(player.vote_skips)
-            if votes >= threshold:
-                await interaction.response.defer()
-                skipped = await player.skip()
-                title = skipped.metadata.title if skipped else "Track"
+            await interaction.response.defer(ephemeral=True)
+            passed, votes, threshold, target = await player.vote_skip(
+                member.id, vc_channel, settings.vote_skip_ratio
+            )
+            title = target.metadata.title if target else "Track"
+            if passed:
                 await interaction.followup.send(
                     embed=info_embed(
                         "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
@@ -1155,10 +1151,10 @@ if supports_components_v2():
                     ephemeral=True,
                 )
             else:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     embed=info_embed(
                         "Vote Skip Recorded",
-                        f"{votes}/{threshold} votes to skip **{_sanitize_text(player.current.metadata.title, max_len=80)}**.",
+                        f"{votes}/{threshold} votes to skip **{_sanitize_text(title, max_len=80)}**.",
                     ),
                     ephemeral=True,
                 )

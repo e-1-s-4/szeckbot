@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -109,7 +110,10 @@ def parse_podcast_duration(raw: Any) -> int | None:
         return None
     try:
         if ":" not in text:
-            value = int(float(text))
+            parsed = float(text)
+            if not math.isfinite(parsed):
+                return None
+            value = int(parsed)
         else:
             parts = text.split(":")
             if len(parts) == 2:
@@ -118,7 +122,7 @@ def parse_podcast_duration(raw: Any) -> int | None:
                 value = int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
             else:
                 return None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if value <= 0:
         return None

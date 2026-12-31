@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 from collections import OrderedDict
 from difflib import SequenceMatcher
@@ -246,7 +247,12 @@ class LrclibClient:
                 raw_retry = resp_headers.get("Retry-After") or resp_headers.get("retry-after")
                 if raw_retry:
                     try:
-                        wait = max(0.5, min(5.0, float(raw_retry.strip())))
+                        parsed_wait = float(raw_retry.strip())
+                        wait = (
+                            max(0.5, min(5.0, parsed_wait))
+                            if math.isfinite(parsed_wait)
+                            else delays[attempt]
+                        )
                     except ValueError:
                         wait = delays[attempt]
                 await asyncio.sleep(wait)

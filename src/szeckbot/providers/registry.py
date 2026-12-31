@@ -163,6 +163,13 @@ DEFAULT_PROVIDERS: dict[str, ProviderDescriptor] = {
         browser_playable=True,
         description="SSRF-validated RSS/Atom podcast episode feeds",
     ),
+    "library": ProviderDescriptor(
+        key="library",
+        name="Personal Media Library",
+        kind="direct",
+        browser_playable=False,
+        description="User-linked Navidrome/Subsonic & Jellyfin personal music libraries",
+    ),
     "test_tone": ProviderDescriptor(
         key="test_tone",
         name="Diagnostic Test Tone",
@@ -208,6 +215,8 @@ class ProviderRegistry:
         raw = url.strip()
         if raw.lower().startswith("tone:"):
             return "test_tone"
+        if raw.lower().startswith("library://"):
+            return "library"
         meta_provider = is_metadata_only_url(raw)
         if meta_provider:
             return meta_provider

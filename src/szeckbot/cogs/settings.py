@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 from typing import TYPE_CHECKING
 
 import discord
@@ -376,7 +377,18 @@ class SettingsCog(
     ) -> None:
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
-        rounded = round(float(seconds), 1)
+        if not math.isfinite(float(seconds)):
+            settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+            loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
+            await interaction.response.send_message(
+                embed=error_embed(
+                    translate("invalid_value_title", locale=loc),
+                    translate("finite_number_required", locale=loc),
+                ),
+                ephemeral=True,
+            )
+            return
+        rounded = max(0.0, min(5.0, round(float(seconds), 1)))
         await self.bot.settings_repo.update_settings(
             interaction.guild.id, crossfade_seconds=rounded
         )

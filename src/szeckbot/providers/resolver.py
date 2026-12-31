@@ -63,6 +63,8 @@ class MediaResolver:
         registry: ProviderRegistry | None = None,
         lavalink: object | None = None,
         audio_backend: str = "ffmpeg",
+        library_repo: Any = None,
+        allowlisted_lan_hosts: tuple[str, ...] = (),
     ) -> None:
         self._ytdlp = ytdlp
         self._direct = direct
@@ -73,6 +75,8 @@ class MediaResolver:
         self._registry = registry or ProviderRegistry()
         self._lavalink = lavalink
         self._audio_backend = audio_backend
+        self._library_repo = library_repo
+        self._allowlisted_lan_hosts = tuple(allowlisted_lan_hosts)
 
     def _lavalink_ready(self) -> bool:
         return (
@@ -606,6 +610,22 @@ class MediaResolver:
                 raise TrackUnavailableError(f"Podcast audio URL rejected: {exc}") from exc
             track.needs_stream_refresh = False
             return track
+        if track.provider == "library" or track.webpage_url.startswith("library://"):
+            self._assert_source_allowed(
+                "library",
+                enabled_sources_csv=enabled_sources_csv,
+                disabled_sources_csv=disabled_sources_csv,
+            )
+            from szeckbot.providers.media_library import MediaLibraryError, resolve_library_stream
+
+            try:
+                return await resolve_library_stream(
+                    track,
+                    library_repo=self._library_repo,
+                    allowlisted_lan_hosts=self._allowlisted_lan_hosts,
+                )
+            except (MediaLibraryError, SSRFError) as exc:
+                raise TrackUnavailableError(f"Personal library track unavailable: {exc}") from exc
         if track.provider in {"direct", "attachment", "radio"} and track.stream_url:
             if track.provider == "radio" and self._radio is not None:
                 icy_name, stream_title = await self._radio.probe_icy_metadata(

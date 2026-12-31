@@ -327,11 +327,13 @@ async def test_api_guild_play_and_player_controls(bot_config: BotConfig) -> None
         player.skip = AsyncMock(return_value=_track(1))  # type: ignore[method-assign]
         skip = await client.post("/api/guilds/4200/player/skip", headers=admin)
         assert (await skip.json())["skipped"] is True
-        # Listener vote-skip from same voice channel.
+        # Listener vote-skip from same voice channel (atomic vote_skip advances empty queue).
         player.vote_skips.clear()
-        # The FakeMember id is 1001 and session user is 1001; adjust current requester to admin.
         vote = await client.post("/api/guilds/4200/player/skip", headers=listener)
         assert vote.status == 200
+        vote_body = await vote.json()
+        assert vote_body["skipped"] is True and vote_body["votes"] >= 1
+        player.current = _track(1)
         player.previous = AsyncMock(return_value=_track(2))  # type: ignore[method-assign]
         assert (await client.post("/api/guilds/4200/player/previous", headers=admin)).status == 200
         player.stop = AsyncMock()  # type: ignore[method-assign]

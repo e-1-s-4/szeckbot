@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import TYPE_CHECKING
 
 import discord
@@ -202,7 +203,20 @@ class DiscoveryCog(commands.Cog):
 
         await interaction.response.defer()
         if offset is not None:
-            effective_offset = float(offset)
+            if not math.isfinite(float(offset)):
+                guild_settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
+                loc = await resolve_user_locale(
+                    self.bot, interaction.user.id, guild_settings.locale
+                )
+                await interaction.followup.send(
+                    embed=error_embed(
+                        translate("invalid_offset_title", locale=loc),
+                        translate("finite_number_required", locale=loc),
+                    ),
+                    ephemeral=True,
+                )
+                return
+            effective_offset = max(-30.0, min(30.0, float(offset)))
             await self.bot.user_prefs_repo.update_preferences(
                 interaction.user.id, preferred_lyrics_offset=effective_offset
             )

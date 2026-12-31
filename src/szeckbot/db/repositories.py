@@ -17,12 +17,14 @@ from szeckbot.db.models import (
     HistoryRecord,
     LastFmAccount,
     ListenBrainzAccount,
+    MediaLibraryAccount,
     PlaylistItemRecord,
     PlaylistRecord,
     PodcastProgressRecord,
     QueueSnapshotRecord,
     QuizScoreRecord,
     RankedEntry,
+    ScheduledPlayback,
     SoundboardClipRecord,
     SpotifyAccount,
     UserPreferences,
@@ -2427,6 +2429,21 @@ class UserPreferencesRepository:
             )
             listenbrainz_row = await listenbrainz_cur.fetchone()
 
+            library_cur = await self._db.conn.execute(
+                "SELECT service, server_url, username, needs_relink, linked_at "
+                "FROM media_library_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            library_row = await library_cur.fetchone()
+
+            schedules_cur = await self._db.conn.execute(
+                "SELECT guild_id, name, voice_channel_id, text_channel_id, query, "
+                "days_of_week, time_hhmm, timezone, busy_policy, enabled, next_run_utc, "
+                "last_run_utc, last_status FROM scheduled_playbacks WHERE created_by = ?",
+                (user_id,),
+            )
+            schedules = [dict(r) for r in await schedules_cur.fetchall()]
+
         return {
             "user_id": user_id,
             "preferences": {
@@ -2462,6 +2479,18 @@ class UserPreferencesRepository:
             "listenbrainz_needs_relink": (
                 bool(listenbrainz_row["needs_relink"]) if listenbrainz_row is not None else False
             ),
+            "media_library": (
+                {
+                    "service": str(library_row["service"]),
+                    "server_url": str(library_row["server_url"]),
+                    "username": str(library_row["username"]),
+                    "needs_relink": bool(library_row["needs_relink"]),
+                    "linked_at": str(library_row["linked_at"]),
+                }
+                if library_row is not None
+                else None
+            ),
+            "scheduled_playbacks": schedules,
         }
 
     async def delete_user_data(self, user_id: int) -> dict[str, int]:
@@ -2495,6 +2524,8 @@ class UserPreferencesRepository:
                 ("lastfm_accounts", "user_id"),
                 ("spotify_accounts", "user_id"),
                 ("listenbrainz_accounts", "user_id"),
+                ("media_library_accounts", "user_id"),
+                ("scheduled_playbacks", "created_by"),
                 ("podcast_progress", "user_id"),
                 ("web_sessions", "user_id"),
             ):
@@ -3008,3 +3039,324 @@ def _row_to_soundboard_clip(row: Any) -> SoundboardClipRecord:
         added_by=int(row["added_by"]),
         created_at=str(row["created_at"]),
     )
+
+
+def _row_to_scheduled_playback(row: Any) -> ScheduledPlayback:
+    return ScheduledPlayback(
+        id=int(row["id"]),
+        guild_id=int(row["guild_id"]),
+        name=str(row["name"]),
+        voice_channel_id=int(row["voice_channel_id"]),
+        text_channel_id=int(row["text_channel_id"]) if row["text_channel_id"] is not None else None,
+        query=str(row["query"]),
+        days_of_week=str(row["days_of_week"]),
+        time_hhmm=str(row["time_hhmm"]),
+        timezone=str(row["timezone"]),
+        busy_policy=str(row["busy_policy"]),
+        enabled=bool(row["enabled"]),
+        next_run_utc=str(row["next_run_utc"]) if row["next_run_utc"] else None,
+        last_run_utc=str(row["last_run_utc"]) if row["last_run_utc"] else None,
+        last_status=str(row["last_status"] or ""),
+        created_by=int(row["created_by"]),
+        created_at=str(row["created_at"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+class MediaLibraryRepository:
+    """Stores per-user Navidrome/Subsonic & Jellyfin server links with encrypted secrets."""
+
+    def __init__(self, db: DatabaseManager, *, encryption_secret: str) -> None:
+        self._db = db
+        primary = (encryption_secret or "").strip()
+        self._key = (
+            derive_encryption_key(primary, context="szeckbot-library-v1") if primary else None
+        )
+
+    @property
+    def can_store(self) -> bool:
+        return self._key is not None
+
+    async def link_account(
+        self,
+        user_id: int,
+        *,
+        service: str,
+        server_url: str,
+        username: str,
+        secret: str,
+    ) -> bool:
+        if self._key is None:
+            raise ValueError(
+                "Media library credential encryption is not configured; set SZECKBOT_SESSION_SECRET."
+            )
+        clean_service = (service or "").strip().lower()
+        if clean_service not in {"subsonic", "jellyfin"}:
+            raise ValueError("Service must be 'subsonic' or 'jellyfin'.")
+        clean_url = _clip(server_url, MAX_URL_LEN).rstrip("/")
+        clean_user = _clip(username, 128)
+        clean_secret = (secret or "").strip()
+        if not clean_url or not clean_secret:
+            raise ValueError("Server URL and password/API key are required.")
+        if clean_service == "subsonic" and not clean_user:
+            raise ValueError("Username is required for Subsonic/Navidrome accounts.")
+        encrypted = encrypt_secret(self._key, clean_secret)
+        async with self._db.lock:
+            await self._db.conn.execute(
+                """
+                INSERT INTO media_library_accounts (
+                    user_id, service, server_url, username, secret_encrypted,
+                    needs_relink, linked_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    service = excluded.service,
+                    server_url = excluded.server_url,
+                    username = excluded.username,
+                    secret_encrypted = excluded.secret_encrypted,
+                    needs_relink = 0,
+                    linked_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (user_id, clean_service, clean_url, clean_user, encrypted),
+            )
+            await self._db.conn.commit()
+        return True
+
+    async def get_account(self, user_id: int) -> MediaLibraryAccount | None:
+        if self._key is None:
+            return None
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT user_id, service, server_url, username, secret_encrypted, "
+                "needs_relink, linked_at, updated_at FROM media_library_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        decrypted = decrypt_secret(self._key, str(row["secret_encrypted"]))
+        if decrypted is None:
+            async with self._db.lock:
+                await self._db.conn.execute(
+                    "UPDATE media_library_accounts SET needs_relink = 1 WHERE user_id = ?",
+                    (user_id,),
+                )
+                await self._db.conn.commit()
+            return None
+        return MediaLibraryAccount(
+            user_id=int(row["user_id"]),
+            service=str(row["service"]),
+            server_url=str(row["server_url"]),
+            username=str(row["username"]),
+            secret=decrypted,
+            linked_at=str(row["linked_at"]),
+            updated_at=str(row["updated_at"]),
+            needs_relink=bool(row["needs_relink"]),
+        )
+
+    async def get_metadata(self, user_id: int) -> dict[str, Any] | None:
+        """Return safe non-secret link metadata for status commands and exports."""
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT service, server_url, username, needs_relink, linked_at, updated_at "
+                "FROM media_library_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return {
+            "service": str(row["service"]),
+            "server_url": str(row["server_url"]),
+            "username": str(row["username"]),
+            "needs_relink": bool(row["needs_relink"]),
+            "linked_at": str(row["linked_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    async def unlink_account(self, user_id: int) -> bool:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM media_library_accounts WHERE user_id = ?",
+                (user_id,),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+
+class ScheduleRepository:
+    """Persistent guild-scoped scheduled playback jobs."""
+
+    MAX_SCHEDULES_PER_GUILD = 25
+
+    def __init__(self, db: DatabaseManager) -> None:
+        self._db = db
+
+    async def create(
+        self,
+        *,
+        guild_id: int,
+        name: str,
+        voice_channel_id: int,
+        text_channel_id: int | None,
+        query: str,
+        days_of_week: str,
+        time_hhmm: str,
+        timezone: str,
+        busy_policy: str,
+        next_run_utc: str,
+        created_by: int,
+    ) -> ScheduledPlayback:
+        clean_name = _clip(name, 64)
+        clean_query = _clip(query, 512)
+        clean_policy = (busy_policy or "skip").strip().lower()
+        if not clean_name or not clean_query:
+            raise ValueError("Schedule name and query are required.")
+        if clean_policy not in {"skip", "queue", "replace"}:
+            raise ValueError("busy_policy must be 'skip', 'queue', or 'replace'.")
+        async with self._db.lock:
+            cnt_cur = await self._db.conn.execute(
+                "SELECT COUNT(*) FROM scheduled_playbacks WHERE guild_id = ?",
+                (guild_id,),
+            )
+            cnt_row = await cnt_cur.fetchone()
+            if cnt_row is not None and int(cnt_row[0]) >= self.MAX_SCHEDULES_PER_GUILD:
+                raise ValueError(
+                    f"This server already has the maximum of {self.MAX_SCHEDULES_PER_GUILD} schedules."
+                )
+            dup_cur = await self._db.conn.execute(
+                "SELECT 1 FROM scheduled_playbacks WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                (guild_id, clean_name),
+            )
+            if await dup_cur.fetchone() is not None:
+                raise ValueError(f"A schedule named '{clean_name}' already exists.")
+            cur = await self._db.conn.execute(
+                """
+                INSERT INTO scheduled_playbacks (
+                    guild_id, name, voice_channel_id, text_channel_id, query,
+                    days_of_week, time_hhmm, timezone, busy_policy, enabled,
+                    next_run_utc, last_status, created_by
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '', ?)
+                """,
+                (
+                    guild_id,
+                    clean_name,
+                    voice_channel_id,
+                    text_channel_id,
+                    clean_query,
+                    days_of_week,
+                    time_hhmm,
+                    timezone,
+                    clean_policy,
+                    next_run_utc,
+                    created_by,
+                ),
+            )
+            await self._db.conn.commit()
+            row_id = int(cur.lastrowid or 0)
+            fetch = await self._db.conn.execute(
+                "SELECT * FROM scheduled_playbacks WHERE id = ?", (row_id,)
+            )
+            row = await fetch.fetchone()
+        if row is None:
+            raise RuntimeError("Failed to read created schedule row.")
+        return _row_to_scheduled_playback(row)
+
+    async def list_for_guild(self, guild_id: int) -> list[ScheduledPlayback]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM scheduled_playbacks WHERE guild_id = ? ORDER BY LOWER(name) ASC",
+                (guild_id,),
+            )
+            rows = await cur.fetchall()
+        return [_row_to_scheduled_playback(r) for r in rows]
+
+    async def get_by_name(self, guild_id: int, name: str) -> ScheduledPlayback | None:
+        clean_name = _clip(name, 64)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM scheduled_playbacks WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                (guild_id, clean_name),
+            )
+            row = await cur.fetchone()
+        return _row_to_scheduled_playback(row) if row is not None else None
+
+    async def set_enabled(
+        self,
+        guild_id: int,
+        name: str,
+        *,
+        enabled: bool,
+        next_run_utc: str | None = None,
+    ) -> ScheduledPlayback | None:
+        clean_name = _clip(name, 64)
+        async with self._db.lock:
+            if next_run_utc is not None:
+                await self._db.conn.execute(
+                    "UPDATE scheduled_playbacks SET enabled = ?, next_run_utc = ?, "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                    (1 if enabled else 0, next_run_utc, guild_id, clean_name),
+                )
+            else:
+                await self._db.conn.execute(
+                    "UPDATE scheduled_playbacks SET enabled = ?, updated_at = CURRENT_TIMESTAMP "
+                    "WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                    (1 if enabled else 0, guild_id, clean_name),
+                )
+            await self._db.conn.commit()
+            cur = await self._db.conn.execute(
+                "SELECT * FROM scheduled_playbacks WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                (guild_id, clean_name),
+            )
+            row = await cur.fetchone()
+        return _row_to_scheduled_playback(row) if row is not None else None
+
+    async def delete(self, guild_id: int, name: str) -> bool:
+        clean_name = _clip(name, 64)
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM scheduled_playbacks WHERE guild_id = ? AND LOWER(name) = LOWER(?)",
+                (guild_id, clean_name),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount > 0
+
+    async def list_due(self, now_utc_iso: str) -> list[ScheduledPlayback]:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "SELECT * FROM scheduled_playbacks "
+                "WHERE enabled = 1 AND next_run_utc IS NOT NULL AND next_run_utc <= ? "
+                "ORDER BY next_run_utc ASC LIMIT 50",
+                (now_utc_iso,),
+            )
+            rows = await cur.fetchall()
+        return [_row_to_scheduled_playback(r) for r in rows]
+
+    async def mark_run(
+        self,
+        schedule_id: int,
+        *,
+        last_run_utc: str,
+        last_status: str,
+        next_run_utc: str,
+    ) -> None:
+        async with self._db.lock:
+            await self._db.conn.execute(
+                "UPDATE scheduled_playbacks "
+                "SET last_run_utc = ?, last_status = ?, next_run_utc = ?, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (last_run_utc, _clip(last_status, 120), next_run_utc, schedule_id),
+            )
+            await self._db.conn.commit()
+
+    async def delete_for_user(self, user_id: int) -> int:
+        async with self._db.lock:
+            cur = await self._db.conn.execute(
+                "DELETE FROM scheduled_playbacks WHERE created_by = ?",
+                (user_id,),
+            )
+            await self._db.conn.commit()
+            return cur.rowcount

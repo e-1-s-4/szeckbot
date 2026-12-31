@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -94,8 +95,8 @@ def probe_audio_duration_sync(file_path: Path) -> float:
         )
         raw = (proc.stdout or "").strip()
         dur = float(raw)
-        if dur <= 0:
-            raise ValueError("Audio clip has zero duration.")
+        if not math.isfinite(dur) or dur <= 0:
+            raise ValueError("Audio clip has invalid or zero duration.")
         return dur
     except ValueError:
         raise

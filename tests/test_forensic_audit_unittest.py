@@ -440,11 +440,13 @@ class TestAuditSourceContracts(unittest.TestCase):
 
     def test_routes_and_ws_expose_undo_and_sanitization(self) -> None:
         routes_src = (ROOT / "src" / "szeckbot" / "web" / "routes.py").read_text(encoding="utf-8")
+        player_src = (ROOT / "src" / "szeckbot" / "audio" / "player.py").read_text(encoding="utf-8")
         ws_src = (ROOT / "src" / "szeckbot" / "web" / "ws.py").read_text(encoding="utf-8")
         self.assertIn('"/api/guilds/{guild_id}/queue/undo"', routes_src)
         self.assertIn("async def queue_undo(", routes_src)
         self.assertIn("def _select_player_for_vc(", routes_src)
-        self.assertIn("prune_vote_skips(", routes_src)
+        self.assertIn("vote_skip(", routes_src)
+        self.assertIn("prune_vote_skips(", player_src)
         self.assertIn("toggle_favorite(", routes_src)
         self.assertIn('"canUndo"', ws_src)
         self.assertIn('"lastUndoLabel"', ws_src)

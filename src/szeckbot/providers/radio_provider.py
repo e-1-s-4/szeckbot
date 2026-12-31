@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import dataclass
 from urllib.parse import quote, urljoin
@@ -215,8 +216,9 @@ class RadioProvider:
                 except SSRFError:
                     continue
                 try:
-                    bitrate = int(float(row.get("bitrate") or 128))
-                except (TypeError, ValueError):
+                    raw_br = float(row.get("bitrate") or 128)
+                    bitrate = int(raw_br) if math.isfinite(raw_br) else 128
+                except (TypeError, ValueError, OverflowError):
                     bitrate = 128
                 results.append(
                     RadioStation(

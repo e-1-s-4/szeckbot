@@ -39,10 +39,8 @@ from szeckbot.utils.formatting import (
 )
 from szeckbot.utils.permissions import (
     can_control_track,
-    compute_vote_skip_threshold,
     ensure_same_voice,
     is_dj_or_admin,
-    prune_vote_skips,
 )
 
 if TYPE_CHECKING:
@@ -747,14 +745,12 @@ class PlaybackCog(commands.Cog):
             )
             return
 
-        threshold = compute_vote_skip_threshold(vc, settings.vote_skip_ratio)
-        prune_vote_skips(player, vc)
-        player.vote_skips.add(interaction.user.id)
-        votes = len(player.vote_skips)
-        if votes >= threshold:
-            await interaction.response.defer()
-            skipped = await player.skip()
-            title = skipped.metadata.title if skipped else "Track"
+        await interaction.response.defer()
+        passed, votes, threshold, target = await player.vote_skip(
+            interaction.user.id, vc, settings.vote_skip_ratio
+        )
+        title = target.metadata.title if target else "Track"
+        if passed:
             await interaction.followup.send(
                 embed=info_embed(
                     "Vote Skip Passed",
@@ -770,7 +766,7 @@ class PlaybackCog(commands.Cog):
             await self.bot.refresh_now_playing_panel(
                 interaction.guild.id, bot_index=player.bot_index
             )
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=info_embed(
                     "Vote Skip Recorded",
                     translate(
@@ -778,7 +774,7 @@ class PlaybackCog(commands.Cog):
                         locale=loc,
                         votes=votes,
                         threshold=threshold,
-                        title=escape_discord_md(player.current.metadata.title, fallback="Track"),
+                        title=escape_discord_md(title, fallback="Track"),
                     ),
                 )
             )

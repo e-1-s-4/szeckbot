@@ -238,3 +238,36 @@ class QuizScoreRecord:
     wins: int
     games_played: int
     updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class MediaLibraryAccount:
+    user_id: int
+    service: str  # "subsonic" | "jellyfin"
+    server_url: str
+    username: str
+    secret: str = field(repr=False)
+    linked_at: str = ""
+    updated_at: str = ""
+    needs_relink: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledPlayback:
+    id: int
+    guild_id: int
+    name: str
+    voice_channel_id: int
+    text_channel_id: int | None
+    query: str
+    days_of_week: str
+    time_hhmm: str
+    timezone: str
+    busy_policy: str
+    enabled: bool
+    next_run_utc: str | None
+    last_run_utc: str | None
+    last_status: str
+    created_by: int
+    created_at: str = ""
+    updated_at: str = ""

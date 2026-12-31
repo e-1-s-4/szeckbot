@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import random
 import time
 from collections.abc import Awaitable, Callable, Coroutine
@@ -1029,7 +1030,12 @@ class LavalinkManager:
         ts = st.filters.get("timescale") if isinstance(st.filters, dict) else None
         if isinstance(ts, dict):
             raw_speed = ts.get("speed")
-            if isinstance(raw_speed, (int, float)) and raw_speed > 0:
+            if (
+                isinstance(raw_speed, (int, float))
+                and not isinstance(raw_speed, bool)
+                and math.isfinite(raw_speed)
+                and raw_speed > 0
+            ):
                 return max(0.5, min(2.0, float(raw_speed)))
         return 1.0
 

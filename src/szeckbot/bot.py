@@ -36,10 +36,12 @@ from szeckbot.db import (
     HistoryRepository,
     LastFmRepository,
     ListenBrainzRepository,
+    MediaLibraryRepository,
     PlaylistRepository,
     PodcastRepository,
     QueueSnapshotRepository,
     QuizRepository,
+    ScheduleRepository,
     SessionRepository,
     SettingsRepository,
     SkipSignalRepository,
@@ -97,6 +99,8 @@ COGS = (
     "szeckbot.cogs.spotify",
     "szeckbot.cogs.podcast",
     "szeckbot.cogs.listenbrainz",
+    "szeckbot.cogs.library",
+    "szeckbot.cogs.schedule",
 )
 
 
@@ -158,6 +162,11 @@ class Szeckbot(commands.AutoShardedBot):
             self.db,
             encryption_secret=config.session_secret,
         )
+        self.media_library_repo = MediaLibraryRepository(
+            self.db,
+            encryption_secret=config.session_secret,
+        )
+        self.schedule_repo = ScheduleRepository(self.db)
         self.pending_links: PendingLinkStore[dict[str, Any]] = PendingLinkStore()
 
         self.cooldowns = UserCooldownLimiter(max_calls=6, window_seconds=10.0)
@@ -271,6 +280,8 @@ class Szeckbot(commands.AutoShardedBot):
                 registry=self.provider_registry,
                 lavalink=self.lavalink,
                 audio_backend=self.config.audio_backend,
+                library_repo=self.media_library_repo,
+                allowlisted_lan_hosts=self.config.allowlisted_lan_hosts,
             )
         return self._media_resolver
 
@@ -616,6 +627,7 @@ class Szeckbot(commands.AutoShardedBot):
         self.track_task(self._heartbeat_loop(), name="szeckbot:heartbeat")
         self.track_task(self._presence_loop(), name="szeckbot:presence")
         self.track_task(self._weekly_recap_loop(), name="szeckbot:weekly_recap")
+        self.track_task(self._schedule_loop(), name="szeckbot:scheduler")
         if self.config.ytdlp_autoupdate:
             self.track_task(self._ytdlp_autoupdate_loop(), name="szeckbot:ytdlp_autoupdate")
 
@@ -1408,6 +1420,18 @@ class Szeckbot(commands.AutoShardedBot):
                 with contextlib.suppress(Exception):
                     await send_due_weekly_recaps(self)
                 await asyncio.sleep(WEEKLY_RECAP_INTERVAL_SECONDS)
+        except asyncio.CancelledError:
+            return
+
+    async def _schedule_loop(self) -> None:
+        from szeckbot.scheduler import SCHEDULE_POLL_INTERVAL_SECONDS, run_due_schedules
+
+        try:
+            await asyncio.sleep(20.0)
+            while not self.is_closed():
+                with contextlib.suppress(Exception):
+                    await run_due_schedules(self)
+                await asyncio.sleep(SCHEDULE_POLL_INTERVAL_SECONDS)
         except asyncio.CancelledError:
             return
 

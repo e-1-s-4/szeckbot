@@ -295,4 +295,42 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 
 CREATE INDEX IF NOT EXISTS idx_web_sessions_expires
     ON web_sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS media_library_accounts (
+    user_id INTEGER PRIMARY KEY,
+    service TEXT NOT NULL CHECK (service IN ('subsonic', 'jellyfin')),
+    server_url TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    secret_encrypted TEXT NOT NULL,
+    needs_relink INTEGER NOT NULL DEFAULT 0 CHECK (needs_relink IN (0, 1)),
+    linked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_playbacks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    voice_channel_id INTEGER NOT NULL,
+    text_channel_id INTEGER,
+    query TEXT NOT NULL,
+    days_of_week TEXT NOT NULL DEFAULT '0,1,2,3,4,5,6',
+    time_hhmm TEXT NOT NULL,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    busy_policy TEXT NOT NULL DEFAULT 'skip' CHECK (busy_policy IN ('skip', 'queue', 'replace')),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    next_run_utc TEXT,
+    last_run_utc TEXT,
+    last_status TEXT NOT NULL DEFAULT '',
+    created_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (guild_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_playbacks_due
+    ON scheduled_playbacks (enabled, next_run_utc);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_playbacks_guild
+    ON scheduled_playbacks (guild_id, name);
 """

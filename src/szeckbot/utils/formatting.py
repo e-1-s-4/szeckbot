@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -218,44 +219,72 @@ def format_progress_bar(elapsed: float, total: int | None, width: int = 16) -> s
     return f"`{bar}` `{format_duration(elapsed)} / {format_duration(total)}`"
 
 
+def _parse_timecode_seconds(text: str) -> float:
+    """Parse non-negative seconds, mm:ss, or hh:mm:ss (with optional decimals) into finite seconds."""
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        val = float(text)
+        if not math.isfinite(val):
+            raise ValueError("Timestamp must be a finite number.")
+        return val
+
+    parts = text.split(":")
+    if len(parts) not in {2, 3}:
+        raise ValueError("Use seconds (e.g. `90`), `mm:ss`, `hh:mm:ss`, or relative `+15` / `-15`.")
+    if not all(p.isdigit() for p in parts[:-1]):
+        raise ValueError("Use seconds (e.g. `90`), `mm:ss`, `hh:mm:ss`, or relative `+15` / `-15`.")
+    if not re.fullmatch(r"\d+(?:\.\d+)?", parts[-1]):
+        raise ValueError("Use seconds (e.g. `90`), `mm:ss`, `hh:mm:ss`, or relative `+15` / `-15`.")
+
+    secs = float(parts[-1])
+    if not math.isfinite(secs) or secs >= 60:
+        raise ValueError("Seconds component must be finite and less than 60.")
+
+    if len(parts) == 2:
+        minutes = int(parts[0])
+        total_sec = float(minutes * 60) + secs
+    else:
+        hours = int(parts[0])
+        minutes = int(parts[1])
+        if minutes >= 60:
+            raise ValueError("Minutes and seconds components must be less than 60.")
+        total_sec = float(hours * 3600 + minutes * 60) + secs
+
+    if not math.isfinite(total_sec):
+        raise ValueError("Timestamp must be a finite number.")
+    return total_sec
+
+
 def parse_seek_timestamp(raw: str, current_pos: float, duration: int | None) -> float:
-    """Parse mm:ss, hh:mm:ss, seconds, or relative +15/-15 offsets into seconds."""
+    """Parse mm:ss, hh:mm:ss, seconds, or relative +15/-15/+1:30/-1:30 offsets into seconds."""
+    if not math.isfinite(current_pos):
+        raise ValueError("Current playback position is not finite.")
     text = raw.strip()
     if not text:
         raise ValueError("Timestamp cannot be empty.")
 
     if text.startswith(("+", "-")):
-        try:
-            delta = float(text)
-        except ValueError as exc:
-            raise ValueError(f"Invalid relative offset: {raw!r}") from exc
+        sign = -1.0 if text[0] == "-" else 1.0
+        body = text[1:]
+        if not body:
+            raise ValueError(f"Invalid relative offset: {raw!r}")
+        if ":" in body:
+            try:
+                magnitude = _parse_timecode_seconds(body)
+            except ValueError as exc:
+                raise ValueError(f"Invalid relative offset: {raw!r}") from exc
+            delta = sign * magnitude
+        else:
+            if not re.fullmatch(r"\d+(?:\.\d+)?", body):
+                raise ValueError(f"Invalid relative offset: {raw!r}")
+            delta = sign * float(body)
+        if not math.isfinite(delta):
+            raise ValueError(f"Invalid relative offset: {raw!r}")
         target = max(0.0, current_pos + delta)
         if duration and target >= duration:
             target = max(0.0, float(duration - 1))
         return target
 
-    if re.fullmatch(r"\d+(?:\.\d+)?", text):
-        val = float(text)
-        if duration and val >= duration:
-            return max(0.0, float(duration - 1))
-        return max(0.0, val)
-
-    parts = text.split(":")
-    if len(parts) not in {2, 3} or not all(p.isdigit() for p in parts):
-        raise ValueError("Use seconds (e.g. `90`), `mm:ss`, `hh:mm:ss`, or relative `+15` / `-15`.")
-
-    nums = [int(p) for p in parts]
-    if len(nums) == 2:
-        minutes, secs = nums
-        if secs >= 60:
-            raise ValueError("Seconds component must be less than 60.")
-        total_sec = float(minutes * 60 + secs)
-    else:
-        hours, minutes, secs = nums
-        if minutes >= 60 or secs >= 60:
-            raise ValueError("Minutes and seconds components must be less than 60.")
-        total_sec = float(hours * 3600 + minutes * 60 + secs)
-
+    total_sec = _parse_timecode_seconds(text)
     if duration and total_sec >= duration:
         return max(0.0, float(duration - 1))
     return total_sec

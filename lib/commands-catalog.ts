@@ -208,6 +208,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     description: "Optionally link your own Spotify account (subject to Spotify developer-app limits) to browse and queue your playlists as metadata-matched open tracks.",
   },
   {
+    command: "/library link|status|unlink|search|play|album|playlists|play_playlist",
+    category: "Playlists & Library",
+    permission: "Everyone",
+    description: "Connect your Navidrome/Subsonic or Jellyfin server with encrypted credentials to search and play your personal music library.",
+  },
+  {
     command: "/dj <prompt> [apply_filter]",
     category: "Discovery & Radio",
     permission: "Everyone",
@@ -290,6 +296,12 @@ export const COMMAND_CATALOG: CommandEntry[] = [
     category: "Settings & Diagnostics",
     permission: "Manage Server",
     description: "Configure idle fallback, custom Now-Playing buttons, optional TTS, per-server bot nickname/avatar/banner/bio, and opt-in weekly server recaps.",
+  },
+  {
+    command: "/schedule create|list|toggle|delete|run",
+    category: "Settings & Diagnostics",
+    permission: "DJ / Manage Server",
+    description: "Create persistent timezone-aware recurring playback schedules with DST safety, missed-run handling, and busy-channel policies.",
   },
   {
     command: "/notforme [skip] [undo]",

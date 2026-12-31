@@ -65,9 +65,11 @@ class PodcastCog(
         limit: app_commands.Range[int, 1, 25] = 10,
     ) -> None:
         if interaction.guild is None:
+            loc = await self._loc(interaction, str(getattr(interaction, "locale", "en")))
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Server Only", "Run `/podcast episodes` inside a Discord server."
+                    translate("server_only_title", locale=loc),
+                    translate("server_only_podcast", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -214,7 +216,7 @@ class PodcastCog(
         if not cd.allowed:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Slow Down",
+                    translate("slow_down_title", locale=loc),
                     translate("podcast_cooldown", locale=loc, seconds=f"{cd.retry_after:.1f}"),
                 ),
                 ephemeral=True,
@@ -223,8 +225,8 @@ class PodcastCog(
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Full",
-                    f"The server queue has reached its limit of **{settings.max_queue_size}** tracks.",
+                    translate("queue_full_title", locale=loc),
+                    translate("queue_full_desc", locale=loc, limit=settings.max_queue_size),
                 ),
                 ephemeral=True,
             )
@@ -236,8 +238,8 @@ class PodcastCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Limit Reached",
-                    f"You already have **{settings.max_user_queue_items}** tracks queued.",
+                    translate("queue_limit_title", locale=loc),
+                    translate("queue_limit_desc", locale=loc, limit=settings.max_user_queue_items),
                 ),
                 ephemeral=True,
             )

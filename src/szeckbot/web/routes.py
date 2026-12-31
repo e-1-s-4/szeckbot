@@ -48,10 +48,8 @@ from szeckbot.security.ssrf import (
 )
 from szeckbot.utils.permissions import (
     can_control_track,
-    compute_vote_skip_threshold,
     is_bot_owner_async,
     is_dj_or_admin,
-    prune_vote_skips,
 )
 from szeckbot.web.auth import (
     OAUTH_STATE_COOKIE_NAME,
@@ -1784,20 +1782,15 @@ class ApiRouter(LavalinkRoutesMixin, SettingsQuizRoutesMixin):
                 text=json.dumps({"error": "Join the bot's voice channel to cast a vote-skip."}),
                 content_type="application/json",
             )
-        threshold = compute_vote_skip_threshold(vc_chan, settings.vote_skip_ratio)
-        prune_vote_skips(player, vc_chan)
-        player.vote_skips.add(member.id)
-        if len(player.vote_skips) >= threshold:
-            await player.skip()
-            skipped = True
-        else:
-            skipped = False
+        skipped, votes, threshold, _ = await player.vote_skip(
+            member.id, vc_chan, settings.vote_skip_ratio
+        )
         await self.ws_hub.broadcast_state(gid, bot_index=bidx)
         return web.json_response(
             {
                 "ok": True,
                 "skipped": skipped,
-                "votes": len(player.vote_skips),
+                "votes": votes,
                 "threshold": threshold,
                 "state": await serialize_player_state(self.bot, gid, bot_index=bidx, member=member),
             }

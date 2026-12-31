@@ -453,7 +453,7 @@ async def test_transport_commands_success_and_permission_paths(db_manager: Datab
     await bot.settings_repo.update_settings(80, vote_skip_ratio=1.0)
     vote1 = FakeInteraction(user=listener, guild=guild, channel=ch, client=bot)
     await cog.skip_cmd.callback(cog, vote1)  # type: ignore[arg-type]
-    assert "Vote Skip Recorded" in vote1.response.sent[0]["embed"].title
+    assert "Vote Skip Recorded" in vote1.followup.sent[0]["embed"].title
     vote2 = FakeInteraction(user=other, guild=guild, channel=ch, client=bot)
     await cog.skip_cmd.callback(cog, vote2)  # type: ignore[arg-type]
     assert "Vote Skip Passed" in vote2.followup.sent[0]["embed"].title

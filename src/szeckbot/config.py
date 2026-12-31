@@ -63,6 +63,19 @@ def _parse_worker_tokens(
     return tuple(unique)
 
 
+def _parse_allowlisted_hosts(raw: str | None) -> tuple[str, ...]:
+    if not raw or not raw.strip():
+        return ()
+    seen: set[str] = set()
+    hosts: list[str] = []
+    for part in re.split(r"[\s,;]+", raw.strip()):
+        cleaned = part.strip().lower().strip("[]").rstrip(".")
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            hosts.append(cleaned)
+    return tuple(hosts)
+
+
 @dataclass(frozen=True, slots=True)
 class BotConfig:
     """Immutable runtime configuration loaded from environment variables."""
@@ -127,6 +140,7 @@ class BotConfig:
     auto_sync_emojis: bool = True
     disable_youtube: bool = False
     message_content_intent: bool = False
+    allowlisted_lan_hosts: tuple[str, ...] = ()
     version: str = __version__
     repo_url: str = DEFAULT_REPO_URL
 
@@ -292,6 +306,9 @@ class BotConfig:
         auto_sync_emojis = _parse_bool(os.getenv("SZECKBOT_AUTO_SYNC_EMOJIS"), True)
         disable_youtube = _parse_bool(os.getenv("SZECKBOT_DISABLE_YOUTUBE"), False)
         message_content_intent = _parse_bool(os.getenv("SZECKBOT_MESSAGE_CONTENT_INTENT"), False)
+        allowlisted_lan_hosts = _parse_allowlisted_hosts(
+            os.getenv("SZECKBOT_ALLOWLISTED_LAN_HOSTS")
+        )
         if disable_youtube:
             default_search_source = "soundcloud"
             if lavalink_search_prefix.lower().startswith(("ytsearch:", "ytmsearch:")):
@@ -358,4 +375,5 @@ class BotConfig:
             auto_sync_emojis=auto_sync_emojis,
             disable_youtube=disable_youtube,
             message_content_intent=message_content_intent,
+            allowlisted_lan_hosts=allowlisted_lan_hosts,
         )

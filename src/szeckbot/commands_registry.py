@@ -243,6 +243,12 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         description="Optionally link your own Spotify account (subject to Spotify developer-app limits) to browse and queue your playlists as metadata-matched open tracks.",
     ),
     CommandRegistryEntry(
+        command="/library link|status|unlink|search|play|album|playlists|play_playlist",
+        category="Playlists & Library",
+        permission="Everyone",
+        description="Connect your Navidrome/Subsonic or Jellyfin server with encrypted credentials to search and play your personal music library.",
+    ),
+    CommandRegistryEntry(
         command="/dj <prompt> [apply_filter]",
         category="Discovery & Radio",
         permission="Everyone",
@@ -325,6 +331,12 @@ COMMAND_REGISTRY: tuple[CommandRegistryEntry, ...] = (
         category="Settings & Diagnostics",
         permission="Manage Server",
         description="Configure idle fallback, custom Now-Playing buttons, optional TTS, per-server bot nickname/avatar/banner/bio, and opt-in weekly server recaps.",
+    ),
+    CommandRegistryEntry(
+        command="/schedule create|list|toggle|delete|run",
+        category="Settings & Diagnostics",
+        permission="DJ / Manage Server",
+        description="Create persistent timezone-aware recurring playback schedules with DST safety, missed-run handling, and busy-channel policies.",
     ),
     CommandRegistryEntry(
         command="/notforme [skip] [undo]",

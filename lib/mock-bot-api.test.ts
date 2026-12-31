@@ -62,3 +62,73 @@ test("mock backend serves auth/me, guilds, and player state cleanly", async () =
   );
   assert.equal((resumed.body as { state: { state: string } }).state.state, "playing");
 });
+
+test("mock backend enforces seek, volume, loop, autoplay, and queue parity", async () => {
+  const gid = "900000000000000101";
+  const badSeek = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "seek"],
+    new URLSearchParams(),
+    JSON.stringify({ position: "nan" }),
+  );
+  assert.equal(badSeek.status, 400);
+
+  const goodSeek = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "seek"],
+    new URLSearchParams(),
+    JSON.stringify({ position: 42 }),
+  );
+  assert.equal(goodSeek.status, 200);
+  assert.equal((goodSeek.body as { state: { positionSeconds: number } }).state.positionSeconds, 42);
+
+  const badVol = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "volume"],
+    new URLSearchParams(),
+    JSON.stringify({ volume: 12.5 }),
+  );
+  assert.equal(badVol.status, 400);
+
+  const badLoop = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "loop"],
+    new URLSearchParams(),
+    JSON.stringify({ mode: "bogus" }),
+  );
+  assert.equal(badLoop.status, 400);
+
+  const goodLoop = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "loop"],
+    new URLSearchParams(),
+    JSON.stringify({ mode: "queue" }),
+  );
+  assert.equal(goodLoop.status, 200);
+  assert.equal((goodLoop.body as { state: { loopMode: string } }).state.loopMode, "queue");
+
+  const skip = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "skip"],
+    new URLSearchParams(),
+  );
+  assert.equal(skip.status, 200);
+  const skipBody = skip.body as { votes: number; threshold: number };
+  assert.equal(skipBody.votes, 1);
+  assert.equal(skipBody.threshold, 1);
+
+  const badAutoplay = await handleMockBotRequest(
+    "POST",
+    ["guilds", gid, "player", "autoplay"],
+    new URLSearchParams(),
+    JSON.stringify({ mode: "invalid" }),
+  );
+  assert.equal(badAutoplay.status, 400);
+
+  const badRemove = await handleMockBotRequest(
+    "DELETE",
+    ["guilds", gid, "queue", "999"],
+    new URLSearchParams(),
+  );
+  assert.equal(badRemove.status, 400);
+});

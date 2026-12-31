@@ -28,10 +28,8 @@ from szeckbot.ui.embeds import (
 from szeckbot.utils.formatting import format_duration
 from szeckbot.utils.permissions import (
     can_control_track,
-    compute_vote_skip_threshold,
     ensure_same_voice,
     is_dj_or_admin,
-    prune_vote_skips,
 )
 
 if TYPE_CHECKING:
@@ -383,14 +381,12 @@ class NowPlayingView(discord.ui.View):
 
         vc = player.get_voice_client()
         vc_channel = getattr(vc, "channel", None) if vc is not None else None
-        threshold = compute_vote_skip_threshold(vc_channel, settings.vote_skip_ratio)
-        prune_vote_skips(player, vc_channel)
-        player.vote_skips.add(member.id)
-        votes = len(player.vote_skips)
-        if votes >= threshold:
-            await interaction.response.defer()
-            skipped = await player.skip()
-            title = skipped.metadata.title if skipped else "Track"
+        await interaction.response.defer(ephemeral=True)
+        passed, votes, threshold, target = await player.vote_skip(
+            member.id, vc_channel, settings.vote_skip_ratio
+        )
+        title = target.metadata.title if target else "Track"
+        if passed:
             await interaction.followup.send(
                 embed=info_embed(
                     "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
@@ -398,10 +394,10 @@ class NowPlayingView(discord.ui.View):
                 ephemeral=True,
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=info_embed(
                     "Vote Skip Recorded",
-                    f"{votes}/{threshold} votes to skip **{player.current.metadata.title}**.",
+                    f"{votes}/{threshold} votes to skip **{title}**.",
                 ),
                 ephemeral=True,
             )
@@ -1698,7 +1694,8 @@ class HelpView(discord.ui.View):
             "`/wrapped` / `/leaderboard` — Listening cards & top guild listeners\n"
             "`/lastfm link|unlink|status|scrobbling` — Code-confirmed Last.fm linking & listener-aware scrobbling\n"
             "`/listenbrainz link|unlink|status|scrobbling` — Encrypted-token ListenBrainz linking & listener-aware listens\n"
-            "`/spotify link|unlink|status|playlists|play` — Code-confirmed own-Spotify playlist linking (metadata-only)",
+            "`/spotify link|unlink|status|playlists|play` — Code-confirmed own-Spotify playlist linking (metadata-only)\n"
+            "`/library link|status|unlink|search|play|album|playlists|play_playlist` — Connect & play your Navidrome/Subsonic or Jellyfin library",
         ),
         "audio": (
             "Search, Lyrics, EQ & Filters",
@@ -1726,6 +1723,7 @@ class HelpView(discord.ui.View):
             "`/settings sources|blocklist|command_channels|audit_channel|soundboard|language|player_style` — "
             "Provider policy, moderation, audit log, locale & modern/classic player card\n"
             "`/setup idlefallback|controls|tts|botprofile|weeklyrecap` — Idle fallback, custom Now-Playing buttons, optional TTS, per-server bot profile & weekly recap\n"
+            "`/schedule create|list|toggle|delete|run` — Persistent timezone-aware scheduled playback\n"
             "`/lavalink status|nodes|drain|migrate|reconnect|clearcooldown` — Lavalink v4.2+ node pool health & owner ops\n"
             "`/instances` / `/activity` — Multi-bot orchestra status & Discord Activity launcher\n"
             "`/privacy optout|export|delete` / `/stats bot|server|me` — Privacy controls, playtime & server stats\n"

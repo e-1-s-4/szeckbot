@@ -397,12 +397,64 @@ export async function handleMockBotRequest(
     return { status: 200, body: { ok: true, state: bumpSeq() } };
   }
 
+  if (/^guilds\/[^/]+\/player\/seek$/.test(path) && method === "POST") {
+    const rawPos = "position" in parsed ? parsed.position : parsed.seconds;
+    if (rawPos === undefined) {
+      return { status: 400, body: { error: "Missing seek position." } };
+    }
+    if (typeof rawPos === "boolean") {
+      return { status: 400, body: { error: "Invalid seek position." } };
+    }
+    const pos = Number(rawPos);
+    if (!Number.isFinite(pos)) {
+      return { status: 400, body: { error: "seek position must be a finite number." } };
+    }
+    if (!runtime.player.current) {
+      return { status: 400, body: { error: "Nothing is playing." } };
+    }
+    const dur = runtime.player.current.duration;
+    const clamped =
+      typeof dur === "number" && dur > 0 ? Math.max(0, Math.min(dur - 1, pos)) : Math.max(0, pos);
+    runtime.player.positionSeconds = clamped;
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
+  }
+
   if (/^guilds\/[^/]+\/player\/volume$/.test(path) && method === "POST") {
-    const vol = Number(parsed.volume);
-    if (Number.isFinite(vol)) {
-      runtime.player.volume = Math.max(0, Math.min(200, Math.round(vol)));
-      runtime.player.opusPassthrough =
-        runtime.player.volume === 100 && runtime.player.filterProfile.key === "off";
+    const rawVol = parsed.volume;
+    if (typeof rawVol === "boolean" || rawVol === null) {
+      return { status: 400, body: { error: "Invalid volume." } };
+    }
+    const vol = rawVol === undefined ? 80 : Number(rawVol);
+    if (!Number.isFinite(vol) || !Number.isInteger(vol)) {
+      return { status: 400, body: { error: "Invalid volume." } };
+    }
+    runtime.player.volume = Math.max(0, Math.min(200, vol));
+    runtime.player.opusPassthrough =
+      runtime.player.volume === 100 && runtime.player.filterProfile.key === "off";
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
+  }
+
+  if (/^guilds\/[^/]+\/player\/loop$/.test(path) && method === "POST") {
+    const mode = String(parsed.mode ?? "off").trim().toLowerCase();
+    if (mode !== "off" && mode !== "track" && mode !== "queue") {
+      return { status: 400, body: { error: "Loop mode must be off, track, or queue." } };
+    }
+    runtime.player.loopMode = mode;
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
+  }
+
+  if (/^guilds\/[^/]+\/player\/autoplay$/.test(path) && method === "POST") {
+    if ("mode" in parsed) {
+      const mode = String(parsed.mode ?? "").trim().toLowerCase();
+      if (!["balanced", "discovery", "artist", "chill"].includes(mode)) {
+        return { status: 400, body: { error: "Invalid autoplay mode." } };
+      }
+      runtime.settings = { ...runtime.settings, autoplayMode: mode };
+    }
+    if (typeof parsed.enabled === "boolean") {
+      runtime.player.autoplay = parsed.enabled;
+    } else if (!("mode" in parsed)) {
+      runtime.player.autoplay = !runtime.player.autoplay;
     }
     return { status: 200, body: { ok: true, state: bumpSeq() } };
   }
@@ -443,7 +495,43 @@ export async function handleMockBotRequest(
       runtime.player.positionSeconds = 0;
       runtime.player.state = "playing";
     }
-    return { status: 200, body: { ok: true, skipped: true, state: bumpSeq() } };
+    return {
+      status: 200,
+      body: { ok: true, skipped: true, votes: 1, threshold: 1, state: bumpSeq() },
+    };
+  }
+
+  if (/^guilds\/[^/]+\/queue\/clear$/.test(path) && method === "POST") {
+    runtime.player.queue = [];
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
+  }
+
+  if (/^guilds\/[^/]+\/queue\/reverse$/.test(path) && method === "POST") {
+    runtime.player.queue = [...runtime.player.queue]
+      .reverse()
+      .map((q, idx) => ({ ...q, position: idx + 1 }));
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
+  }
+
+  if (/^guilds\/[^/]+\/queue\/shuffle$/.test(path) && method === "POST") {
+    const items = [...runtime.player.queue];
+    for (let i = items.length - 1; i > 0; i -= 1) {
+      const j = (i * 7 + 3) % (i + 1);
+      [items[i], items[j]] = [items[j], items[i]];
+    }
+    runtime.player.queue = items.map((q, idx) => ({ ...q, position: idx + 1 }));
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
+  }
+
+  const queueRemoveMatch = /^guilds\/[^/]+\/queue\/(\d+)$/.exec(path);
+  if (queueRemoveMatch && method === "DELETE") {
+    const pos = Number(queueRemoveMatch[1]);
+    if (pos < 1 || pos > runtime.player.queue.length) {
+      return { status: 400, body: { error: "Queue position out of range." } };
+    }
+    runtime.player.queue.splice(pos - 1, 1);
+    runtime.player.queue = runtime.player.queue.map((q, idx) => ({ ...q, position: idx + 1 }));
+    return { status: 200, body: { ok: true, state: bumpSeq() } };
   }
 
   if (/^guilds\/[^/]+\/player\/filter$/.test(path) && method === "POST") {

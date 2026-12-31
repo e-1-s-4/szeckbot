@@ -323,12 +323,36 @@ def main() -> int:
     # 5. Guard against hardcoded English strings in migrated i18n targets
     i18n_guard_targets: tuple[tuple[str, str | None], ...] = (
         ("src/szeckbot/cogs/lastfm.py", None),
+        ("src/szeckbot/cogs/library.py", None),
+        ("src/szeckbot/cogs/listenbrainz.py", None),
+        ("src/szeckbot/cogs/podcast.py", None),
+        ("src/szeckbot/cogs/schedule.py", None),
         ("src/szeckbot/cogs/spotify.py", None),
         ("src/szeckbot/cogs/settings.py", "SetupCog"),
         ("src/szeckbot/cogs/social.py", "PrivacyCog"),
         ("src/szeckbot/cogs/social.py", "PrivacyDeleteConfirmView"),
     )
     embed_helpers = {"error_embed", "info_embed", "success_embed"}
+
+    def _collect_hardcoded_embeds(root: ast.AST, rel_path: str) -> list[str]:
+        hits: list[str] = []
+        for node in ast.walk(root):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in embed_helpers
+            ):
+                for arg in node.args[:2]:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        hits.append(
+                            f"{rel_path}:{getattr(node, 'lineno', '?')} {node.func.id}({arg.value!r})"
+                        )
+                    elif isinstance(arg, ast.JoinedStr):
+                        hits.append(
+                            f"{rel_path}:{getattr(node, 'lineno', '?')} {node.func.id}(f-string)"
+                        )
+        return hits
+
     hardcoded_hits: list[str] = []
     for rel_path, cls_name in i18n_guard_targets:
         text = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
@@ -341,24 +365,37 @@ def main() -> int:
                 if isinstance(node, ast.ClassDef) and node.name == cls_name:
                     roots.append(node)
         for root in roots:
-            for node in ast.walk(root):
-                if (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id in embed_helpers
-                ):
-                    for arg in node.args[:2]:
-                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                            hardcoded_hits.append(
-                                f"{rel_path}:{getattr(node, 'lineno', '?')} {node.func.id}({arg.value!r})"
-                            )
-                        elif isinstance(arg, ast.JoinedStr):
-                            hardcoded_hits.append(
-                                f"{rel_path}:{getattr(node, 'lineno', '?')} {node.func.id}(f-string)"
-                            )
+            hardcoded_hits.extend(_collect_hardcoded_embeds(root, rel_path))
     print(f"i18n cog guard: scanned {len(i18n_guard_targets)} migrated target(s)")
     if hardcoded_hits:
         issues.append(f"Hardcoded embed strings in migrated i18n targets: {hardcoded_hits}")
+
+    # Ratchet ceilings for unmigrated cogs/UI: counts may decrease, never increase.
+    # Any new cog/UI file defaults to ceiling 0 so all new code must be localized.
+    i18n_ratchet_ceilings: dict[str, int] = {
+        "src/szeckbot/cogs/discovery.py": 85,
+        "src/szeckbot/cogs/playback.py": 106,
+        "src/szeckbot/cogs/playlists.py": 124,
+        "src/szeckbot/cogs/queue.py": 82,
+        "src/szeckbot/cogs/settings.py": 69,
+        "src/szeckbot/cogs/social.py": 56,
+        "src/szeckbot/cogs/utility.py": 66,
+        "src/szeckbot/ui/player_card.py": 87,
+        "src/szeckbot/ui/views.py": 119,
+    }
+    ratchet_regressions: list[str] = []
+    for folder in ("src/szeckbot/cogs", "src/szeckbot/ui"):
+        for py_path in sorted((REPO_ROOT / folder).glob("*.py")):
+            if py_path.name == "__init__.py":
+                continue
+            rel = py_path.relative_to(REPO_ROOT).as_posix()
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=rel)
+            count = len(_collect_hardcoded_embeds(tree, rel))
+            ceiling = i18n_ratchet_ceilings.get(rel, 0)
+            if count > ceiling:
+                ratchet_regressions.append(f"{rel}: {count} > ceiling {ceiling}")
+    if ratchet_regressions:
+        issues.append(f"i18n hardcoded embed ratchet exceeded: {ratchet_regressions}")
 
     if issues:
         print("\nDRIFT DETECTED:", file=sys.stderr)

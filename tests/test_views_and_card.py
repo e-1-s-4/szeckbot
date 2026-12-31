@@ -256,18 +256,19 @@ async def test_now_playing_view_sync_and_controls(db_manager: DatabaseManager) -
     await view.pause_resume_btn.callback(inter20)  # type: ignore[arg-type]
     assert "Permission" in inter20.response.sent[0]["embed"].title
 
-    # Vote-skip via button: recorded then passed.
+    # Vote-skip via button: recorded then passed (deferred before atomic vote_skip).
     player.current = _track(1, requester_id=999)
-    player.skip = AsyncMock(return_value=_track(1))  # type: ignore[method-assign]
+    player._advance_locked = AsyncMock()  # type: ignore[method-assign]
     await bot.settings_repo.update_settings(150, vote_skip_ratio=1.0)
     player.vote_skips.clear()
     vote = FakeInteraction(user=other, guild=guild, channel=ch, client=bot)
     await view.skip_btn.callback(vote)  # type: ignore[arg-type]
-    assert "Vote Skip Recorded" in vote.response.sent[0]["embed"].title
+    assert "Vote Skip Recorded" in vote.followup.sent[0]["embed"].title
     player.vote_skips.add(admin.id)
     passed = FakeInteraction(user=other, guild=guild, channel=ch, client=bot)
     await view.skip_btn.callback(passed)  # type: ignore[arg-type]
-    assert passed.followup.sent
+    assert "Vote Skip Passed" in passed.followup.sent[0]["embed"].title
+    player._advance_locked.assert_awaited_once()
 
 
 async def test_queue_pagination_and_jump_modal(db_manager: DatabaseManager) -> None:
