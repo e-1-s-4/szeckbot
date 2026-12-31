@@ -13,7 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import LoopMode, QueuedTrack
-from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import (
     AgeRestrictedError,
     BotCheckError,
@@ -260,7 +260,8 @@ class PlaybackCog(commands.Cog):
             and not is_text_channel_allowed(channel_id, settings)
         ):
             return error_embed(
-                "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                translate("disc_channel_restricted_f69032", locale=loc),
+                translate("channel_not_allowed", locale=loc),
             ), False
 
         if settings.dj_only_queue and not is_dj:
@@ -282,8 +283,10 @@ class PlaybackCog(commands.Cog):
 
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             return error_embed(
-                "Queue Full",
-                f"The queue has reached the server limit of **{settings.max_queue_size}** tracks.",
+                translate("queue_full_title", locale=loc),
+                translate(
+                    "play_the_queue_has_reached_the_c6eff2", locale=loc, v0=settings.max_queue_size
+                ),
             ), False
 
         user_queued = player.queue.count_for_requester(member.id)
@@ -293,8 +296,13 @@ class PlaybackCog(commands.Cog):
             and user_queued >= settings.max_user_queue_items
         ):
             return error_embed(
-                "Personal Queue Limit",
-                f"You already have **{user_queued}/{settings.max_user_queue_items}** tracks queued.",
+                translate("play_personal_queue_limit_68a19a", locale=loc),
+                translate(
+                    "play_you_already_have_tracks_queued_d19d21",
+                    locale=loc,
+                    user_queued=user_queued,
+                    v1=settings.max_user_queue_items,
+                ),
             ), False
 
         tracks_meta: list[TrackMetadata] = []
@@ -315,8 +323,12 @@ class PlaybackCog(commands.Cog):
                 hist_records = await self.bot.history_repo.get_by_ids(guild.id, history_ids)
                 if not hist_records:
                     return error_embed(
-                        "History Track Not Found",
-                        f"No saved history entries matched: {', '.join(f'#{i}' for i in history_ids)}.",
+                        translate("play_history_track_not_found_7b20fd", locale=loc),
+                        translate(
+                            "play_no_saved_history_entries_matched_5f48b0",
+                            locale=loc,
+                            v0=", ".join(f"#{i}" for i in history_ids),
+                        ),
                     ), False
                 registry = getattr(self.bot, "provider_registry", None)
                 allowed_records = []
@@ -330,8 +342,8 @@ class PlaybackCog(commands.Cog):
                     allowed_records.append(rec)
                 if not allowed_records:
                     return error_embed(
-                        "Source Disabled",
-                        "None of the selected history tracks come from an enabled source.",
+                        translate("play_source_disabled_ea7572", locale=loc),
+                        translate("play_none_of_the_selected_history_5fd99b", locale=loc),
                     ), False
                 for rec in allowed_records:
                     tracks_meta.append(
@@ -370,7 +382,8 @@ class PlaybackCog(commands.Cog):
                     tracks_meta.append(resolved)
         else:
             return error_embed(
-                "Missing Input", "Provide a song name, URL, or audio attachment."
+                translate("play_missing_input_c7a058", locale=loc),
+                translate("play_provide_a_song_name_url_c31645", locale=loc),
             ), False
 
         accepted: list[QueuedTrack] = []
@@ -424,23 +437,31 @@ class PlaybackCog(commands.Cog):
         if not accepted:
             if blocked_count > 0 and rejected_count == 0 and user_limit_capped == 0:
                 return error_embed(
-                    "Blocked Content",
-                    "All matching tracks contained blocked keywords configured for this server.",
+                    translate("play_blocked_content_7ca2d5", locale=loc),
+                    translate("play_all_matching_tracks_contained_blocked_0698cb", locale=loc),
                 ), False
             if queue_full_capped > 0 and rejected_count == 0 and user_limit_capped == 0:
                 return error_embed(
-                    "Queue Full",
-                    f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
+                    translate("queue_full_title", locale=loc),
+                    translate(
+                        "disc_the_server_queue_has_reached_3c3fee",
+                        locale=loc,
+                        v0=settings.max_queue_size,
+                    ),
                 ), False
             if user_limit_capped > 0 and rejected_count == 0:
                 return error_embed(
-                    "Queue Limit Reached",
-                    f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
+                    translate("queue_limit_title", locale=loc),
+                    translate(
+                        "disc_you_have_reached_your_per_20e373",
+                        locale=loc,
+                        v0=settings.max_user_queue_items,
+                    ),
                 ), False
             max_mins = settings.max_track_duration // 60
             return error_embed(
-                "Track Duration Limit",
-                f"Track exceeds the server's max duration limit ({max_mins} min).",
+                translate("play_track_duration_limit_defc0d", locale=loc),
+                translate("play_track_exceeds_the_server_s_a7862f", locale=loc, max_mins=max_mins),
             ), False
 
         started_now, positions = await player.enqueue_and_play(
@@ -477,9 +498,14 @@ class PlaybackCog(commands.Cog):
             embed = success_embed(
                 translate("playing_now", locale=loc),
                 (
-                    f"### {title_link}\n"
-                    f"**{safe_artist}**\n"
-                    f"-# Added by <@{member.id}>  ·  `{dur_label}`"
+                    translate(
+                        "play_added_by_9392c8",
+                        locale=loc,
+                        title_link=title_link,
+                        safe_artist=safe_artist,
+                        v2=member.id,
+                        dur_label=dur_label,
+                    )
                 ),
             )
             if first.thumbnail_url:
@@ -543,6 +569,7 @@ class PlaybackCog(commands.Cog):
         query: str | None = None,
         attachment: discord.Attachment | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -554,7 +581,10 @@ class PlaybackCog(commands.Cog):
         cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "play")
         if not cd.allowed:
             await interaction.response.send_message(
-                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
+                embed=error_embed(
+                    translate("slow_down_title", locale=loc),
+                    translate("disc_try_again_in_s_65bd5e", locale=loc, v0=f"{cd.retry_after:.1f}"),
+                ),
                 ephemeral=True,
             )
             return
@@ -599,6 +629,7 @@ class PlaybackCog(commands.Cog):
     @app_commands.describe(query="Song title or URL")
     @app_commands.autocomplete(query=_play_query_autocomplete)
     async def playnext_cmd(self, interaction: discord.Interaction, query: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -609,7 +640,10 @@ class PlaybackCog(commands.Cog):
         cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "play")
         if not cd.allowed:
             await interaction.response.send_message(
-                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
+                embed=error_embed(
+                    translate("slow_down_title", locale=loc),
+                    translate("disc_try_again_in_s_65bd5e", locale=loc, v0=f"{cd.retry_after:.1f}"),
+                ),
                 ephemeral=True,
             )
             return
@@ -671,11 +705,16 @@ class PlaybackCog(commands.Cog):
             return
         if await player.pause():
             await interaction.response.send_message(
-                embed=info_embed("Paused", translate("paused", locale=loc))
+                embed=info_embed(
+                    translate("state_paused", locale=loc), translate("paused", locale=loc)
+                )
             )
         else:
             await interaction.response.send_message(
-                embed=error_embed("Not Playing", "No audio is currently playing."),
+                embed=error_embed(
+                    translate("play_not_playing_d5496a", locale=loc),
+                    translate("play_no_audio_is_currently_playing_4a4e76", locale=loc),
+                ),
                 ephemeral=True,
             )
 
@@ -702,11 +741,16 @@ class PlaybackCog(commands.Cog):
             return
         if await player.resume():
             await interaction.response.send_message(
-                embed=success_embed("Resumed", translate("resumed", locale=loc))
+                embed=success_embed(
+                    translate("play_resumed_1da9d3", locale=loc), translate("resumed", locale=loc)
+                )
             )
         else:
             await interaction.response.send_message(
-                embed=error_embed("Not Paused", "Playback is not paused."),
+                embed=error_embed(
+                    translate("play_not_paused_943a34", locale=loc),
+                    translate("play_playback_is_not_paused_b672e0", locale=loc),
+                ),
                 ephemeral=True,
             )
 
@@ -724,7 +768,10 @@ class PlaybackCog(commands.Cog):
         loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", translate("idle", locale=loc)),
+                embed=error_embed(
+                    translate("play_nothing_playing_a40a00", locale=loc),
+                    translate("idle", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -735,7 +782,7 @@ class PlaybackCog(commands.Cog):
             title = skipped.metadata.title if skipped else "Track"
             await interaction.followup.send(
                 embed=info_embed(
-                    "Skipped",
+                    translate("play_skipped_5a000a", locale=loc),
                     translate(
                         "skipped",
                         locale=loc,
@@ -753,7 +800,7 @@ class PlaybackCog(commands.Cog):
         if passed:
             await interaction.followup.send(
                 embed=info_embed(
-                    "Vote Skip Passed",
+                    translate("play_vote_skip_passed_e652b0", locale=loc),
                     translate(
                         "skipped",
                         locale=loc,
@@ -768,7 +815,7 @@ class PlaybackCog(commands.Cog):
             )
             await interaction.followup.send(
                 embed=info_embed(
-                    "Vote Skip Recorded",
+                    translate("play_vote_skip_recorded_1b84c9", locale=loc),
                     translate(
                         "vote_skip_recorded",
                         locale=loc,
@@ -804,7 +851,10 @@ class PlaybackCog(commands.Cog):
             return
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", translate("idle", locale=loc)),
+                embed=error_embed(
+                    translate("play_nothing_playing_a40a00", locale=loc),
+                    translate("idle", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -820,7 +870,7 @@ class PlaybackCog(commands.Cog):
         )
         await interaction.followup.send(
             embed=info_embed(
-                "Force Skipped",
+                translate("play_force_skipped_218275", locale=loc),
                 translate(
                     "skipped",
                     locale=loc,
@@ -854,16 +904,23 @@ class PlaybackCog(commands.Cog):
         prev = await player.previous()
         if prev is None:
             await interaction.followup.send(
-                embed=error_embed("No Previous Track", translate("no_history", locale=loc)),
+                embed=error_embed(
+                    translate("play_no_previous_track_f134b5", locale=loc),
+                    translate("no_history", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.followup.send(
-            embed=success_embed("Playing Previous", f"**{prev.metadata.title}**")
+            embed=success_embed(
+                translate("play_playing_previous_dd08e1", locale=loc),
+                translate("play_msg_8cc03b", locale=loc, v0=prev.metadata.title),
+            )
         )
 
     @app_commands.command(name="stop", description="Stop playback and clear the queue")
     async def stop_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -876,7 +933,8 @@ class PlaybackCog(commands.Cog):
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or solo listener can stop playback."
+                    translate("permission_required", locale=loc),
+                    translate("play_only_a_dj_or_solo_448c1b", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -893,13 +951,16 @@ class PlaybackCog(commands.Cog):
             actor_id=interaction.user.id,
         )
         await interaction.followup.send(
-            embed=info_embed("Stopped", translate("stopped", locale=loc))
+            embed=info_embed(
+                translate("play_stopped_51e911", locale=loc), translate("stopped", locale=loc)
+            )
         )
 
     @app_commands.command(
         name="leave", description="Stop playback and disconnect Szeckbot from voice"
     )
     async def leave_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -912,7 +973,8 @@ class PlaybackCog(commands.Cog):
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or solo listener can disconnect Szeckbot."
+                    translate("permission_required", locale=loc),
+                    translate("play_only_a_dj_or_solo_2596c0", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -929,7 +991,10 @@ class PlaybackCog(commands.Cog):
             actor_id=interaction.user.id,
         )
         await interaction.followup.send(
-            embed=info_embed("Disconnected", translate("disconnected", locale=loc))
+            embed=info_embed(
+                translate("play_disconnected_771e05", locale=loc),
+                translate("disconnected", locale=loc),
+            )
         )
 
     @app_commands.command(name="volume", description="Set playback volume (0 to 200%)")
@@ -959,7 +1024,7 @@ class PlaybackCog(commands.Cog):
         new_vol = await player.set_volume(level)
         await interaction.response.send_message(
             embed=success_embed(
-                "Volume Updated",
+                translate("play_volume_updated_cd9e3b", locale=loc),
                 translate("volume_updated", locale=loc, volume=new_vol),
             )
         )
@@ -1003,7 +1068,10 @@ class PlaybackCog(commands.Cog):
             LoopMode.QUEUE: "loop_queue",
         }[chosen]
         await interaction.response.send_message(
-            embed=success_embed("Loop Mode Updated", translate(loop_key, locale=loc))
+            embed=success_embed(
+                translate("play_loop_mode_updated_482943", locale=loc),
+                translate(loop_key, locale=loc),
+            )
         )
 
     @app_commands.command(
@@ -1036,7 +1104,7 @@ class PlaybackCog(commands.Cog):
         state = await player.set_autoplay(target_state)
         await interaction.response.send_message(
             embed=success_embed(
-                "Autoplay Radio",
+                translate("play_autoplay_radio_572224", locale=loc),
                 translate("autoplay_on" if state else "autoplay_off", locale=loc),
             )
         )
@@ -1059,7 +1127,10 @@ class PlaybackCog(commands.Cog):
         loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", translate("idle", locale=loc)),
+                embed=error_embed(
+                    translate("play_nothing_playing_a40a00", locale=loc),
+                    translate("idle", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1087,7 +1158,7 @@ class PlaybackCog(commands.Cog):
             except ValueError as exc:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Invalid Timestamp",
+                        translate("play_invalid_timestamp_fa9c02", locale=loc),
                         translate("seek_invalid", locale=loc) + f" ({exc})",
                     ),
                     ephemeral=True,
@@ -1099,7 +1170,7 @@ class PlaybackCog(commands.Cog):
             landed = await player.seek(target_seconds)
             await interaction.followup.send(
                 embed=success_embed(
-                    "Seeked",
+                    translate("play_seeked_3c9d1b", locale=loc),
                     translate(
                         "seeked",
                         locale=loc,
@@ -1112,13 +1183,14 @@ class PlaybackCog(commands.Cog):
             key = "seek_live_unavailable" if "live" in message.lower() else None
             await interaction.followup.send(
                 embed=error_embed(
-                    "Seek Failed",
+                    translate("play_seek_failed_976c3f", locale=loc),
                     translate(key, locale=loc) if key else message,
                 ),
                 ephemeral=True,
             )
 
     async def _run_restart(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -1130,18 +1202,27 @@ class PlaybackCog(commands.Cog):
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "Only a DJ or requester can restart."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("play_only_a_dj_or_requester_9af2ae", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.response.defer()
         if await player.restart():
             await interaction.followup.send(
-                embed=success_embed("Restarted", "Restarted current track from `00:00`.")
+                embed=success_embed(
+                    translate("play_restarted_80801e", locale=loc),
+                    translate("play_restarted_current_track_from_00_ec749f", locale=loc),
+                )
             )
         else:
             await interaction.followup.send(
-                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                embed=error_embed(
+                    translate("play_nothing_playing_a40a00", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
 
@@ -1161,6 +1242,7 @@ class PlaybackCog(commands.Cog):
         name="join", description="Summon Szeckbot into your current voice channel"
     )
     async def join_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc_chan = await ensure_same_voice(interaction)
         if vc_chan is None or interaction.guild is None:
             return
@@ -1171,14 +1253,19 @@ class PlaybackCog(commands.Cog):
                 await player.ensure_voice_connected(vc_chan)
             await interaction.followup.send(
                 embed=success_embed(
-                    "Connected",
-                    f"Joined **{vc_chan.name}** (backend: `{player.active_backend}`).",
+                    translate("play_connected_c2f9b7", locale=loc),
+                    translate(
+                        "play_joined_backend_9c9099",
+                        locale=loc,
+                        v0=vc_chan.name,
+                        v1=player.active_backend,
+                    ),
                 ),
                 ephemeral=True,
             )
         except Exception as exc:
             await interaction.followup.send(
-                embed=error_embed("Join Failed", str(exc)),
+                embed=error_embed(translate("play_join_failed_b12761", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -1186,12 +1273,16 @@ class PlaybackCog(commands.Cog):
         name="grab", description="Save the currently playing track details privately"
     )
     async def grab_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                embed=error_embed(
+                    translate("play_nothing_playing_a40a00", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1206,11 +1297,18 @@ class PlaybackCog(commands.Cog):
             else safe_title
         )
         embed = info_embed(
-            "Track Saved",
+            translate("play_track_saved_70a2e8", locale=loc),
             (
-                f"### {title_link}\n"
-                f"**{safe_artist}**\n"
-                f"-# `{pos} / {dur}`  ·  Source `{meta.provider}`  ·  Backend `{player.active_backend}`"
+                translate(
+                    "play_source_backend_f49c6d",
+                    locale=loc,
+                    title_link=title_link,
+                    safe_artist=safe_artist,
+                    pos=pos,
+                    dur=dur,
+                    v4=meta.provider,
+                    v5=player.active_backend,
+                )
             ),
         )
         if meta.thumbnail_url:
@@ -1227,6 +1325,7 @@ class PlaybackCog(commands.Cog):
         interaction: discord.Interaction,
         position: app_commands.Range[int, 1, 500],
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -1239,7 +1338,8 @@ class PlaybackCog(commands.Cog):
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can skip to a position."
+                    translate("permission_required", locale=loc),
+                    translate("play_only_a_dj_or_requester_cff16d", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1249,13 +1349,18 @@ class PlaybackCog(commands.Cog):
             target = await player.jump(position)
             await interaction.followup.send(
                 embed=success_embed(
-                    "Jumped",
-                    f"Now playing **{target.metadata.title}** (from queue position `#{position}`).",
+                    translate("play_jumped_158850", locale=loc),
+                    translate(
+                        "play_now_playing_from_queue_position_87d146",
+                        locale=loc,
+                        v0=target.metadata.title,
+                        position=position,
+                    ),
                 )
             )
         except Exception as exc:
             await interaction.followup.send(
-                embed=error_embed("Skip To Failed", str(exc)),
+                embed=error_embed(translate("play_skip_to_failed_5b9ebe", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -1288,12 +1393,16 @@ class PlaybackCog(commands.Cog):
         name="chapters", description="View chapters for the currently playing track"
     )
     async def chapters_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing Playing", "No track is currently playing."),
+                embed=error_embed(
+                    translate("play_nothing_playing_a40a00", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1301,7 +1410,12 @@ class PlaybackCog(commands.Cog):
         if not chapters:
             await interaction.response.send_message(
                 embed=info_embed(
-                    "No Chapters", f"**{player.current.metadata.title}** has no chapter markers."
+                    translate("play_no_chapters_d19c5e", locale=loc),
+                    translate(
+                        "play_has_no_chapter_markers_f78ce9",
+                        locale=loc,
+                        v0=player.current.metadata.title,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1312,7 +1426,7 @@ class PlaybackCog(commands.Cog):
         ]
         await interaction.response.send_message(
             embed=info_embed(
-                f"Chapters — {player.current.metadata.title}",
+                translate("play_chapters_2cf26e", locale=loc, v0=player.current.metadata.title),
                 "\n".join(lines) + "\n\nUse `/seek` to jump directly to a chapter.",
             )
         )
@@ -1354,21 +1468,27 @@ class PlaybackCog(commands.Cog):
         if end_of_track:
             await player.set_sleep_timer(end_of_track=True)
             await interaction.response.send_message(
-                embed=success_embed("Sleep Timer Set", translate("sleep_after_track", locale=loc))
+                embed=success_embed(
+                    translate("play_sleep_timer_set_84925a", locale=loc),
+                    translate("sleep_after_track", locale=loc),
+                )
             )
             return
 
         if minutes is None or minutes == 0:
             await player.set_sleep_timer(minutes=0)
             await interaction.response.send_message(
-                embed=info_embed("Sleep Timer Cancelled", translate("sleep_off", locale=loc))
+                embed=info_embed(
+                    translate("play_sleep_timer_cancelled_de19a6", locale=loc),
+                    translate("sleep_off", locale=loc),
+                )
             )
             return
 
         await player.set_sleep_timer(minutes=minutes)
         await interaction.response.send_message(
             embed=success_embed(
-                "Sleep Timer Set",
+                translate("play_sleep_timer_set_84925a", locale=loc),
                 translate("sleep_minutes", locale=loc, minutes=minutes),
             )
         )
@@ -1388,11 +1508,17 @@ class PlaybackCog(commands.Cog):
         settings = await self.bot.settings_repo.get_settings(message.guild.id)
         if settings.request_channel_id != message.channel.id:
             return
+        loc = await resolve_user_locale(self.bot, message.author.id, settings.locale)
 
         cooldown = self.bot.cooldowns.check(message.guild.id, message.author.id, "play")
         if not cooldown.allowed:
             notice = await message.channel.send(
-                embed=error_embed("Slow Down", f"Try again in {cooldown.retry_after:.1f}s.")
+                embed=error_embed(
+                    translate("slow_down_title", locale=loc),
+                    translate(
+                        "disc_try_again_in_s_65bd5e", locale=loc, v0=f"{cooldown.retry_after:.1f}"
+                    ),
+                )
             )
             with contextlib.suppress(Exception):
                 await message.delete()
@@ -1408,7 +1534,8 @@ class PlaybackCog(commands.Cog):
         if not isinstance(member, discord.Member) or not member.voice or not member.voice.channel:
             notice = await message.channel.send(
                 embed=error_embed(
-                    "Join Voice", f"{member.mention}, join a voice channel to request music."
+                    translate("play_join_voice_bf4a5e", locale=loc),
+                    translate("play_join_a_voice_channel_to_679ec9", locale=loc, v0=member.mention),
                 )
             )
             with contextlib.suppress(Exception):
@@ -1429,7 +1556,9 @@ class PlaybackCog(commands.Cog):
             with contextlib.suppress(Exception):
                 await reply.delete(delay=8)
         except Exception as exc:
-            err_msg = await message.channel.send(embed=error_embed("Request Failed", str(exc)))
+            err_msg = await message.channel.send(
+                embed=error_embed(translate("play_request_failed_f01a81", locale=loc), str(exc))
+            )
             with contextlib.suppress(Exception):
                 await err_msg.delete(delay=8)
         finally:
@@ -1451,6 +1580,7 @@ class PlaybackCog(commands.Cog):
     )
     @app_commands.describe(text="Message to speak (up to 200 characters)")
     async def tts_cmd(self, interaction: discord.Interaction, text: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=False)
         if (
             vc is None
@@ -1463,7 +1593,7 @@ class PlaybackCog(commands.Cog):
             loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "TTS Disabled",
+                    translate("play_tts_disabled_b2f6d2", locale=loc),
                     translate("tts_disabled", locale=loc)
                     + " Use `/setup tts enabled:True` to enable it.",
                 ),
@@ -1473,14 +1603,18 @@ class PlaybackCog(commands.Cog):
         clean = " ".join((text or "").split())
         if not clean:
             await interaction.response.send_message(
-                embed=error_embed("Empty Message", "Enter a short message to speak."),
+                embed=error_embed(
+                    translate("play_empty_message_6de188", locale=loc),
+                    translate("play_enter_a_short_message_to_d0e846", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if len(clean) > 200:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Message Too Long", "TTS messages are limited to 200 characters."
+                    translate("play_message_too_long_ff23b7", locale=loc),
+                    translate("play_tts_messages_are_limited_to_7b6c2e", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1489,7 +1623,8 @@ class PlaybackCog(commands.Cog):
             check_blocked_content(clean, settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Message Blocked", str(exc)), ephemeral=True
+                embed=error_embed(translate("play_message_blocked_6e20cb", locale=loc), str(exc)),
+                ephemeral=True,
             )
             return
 
@@ -1497,8 +1632,8 @@ class PlaybackCog(commands.Cog):
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required",
-                    "Only a DJ, server admin, or solo listener can use `/tts`.",
+                    translate("permission_required", locale=loc),
+                    translate("play_only_a_dj_server_admin_17578e", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1521,8 +1656,8 @@ class PlaybackCog(commands.Cog):
         if synth_bin is None:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "TTS Engine Missing",
-                    "No local speech synthesizer is installed on this host. Install `espeak-ng` or `pico2wave` to use `/tts`.",
+                    translate("play_tts_engine_missing_029099", locale=loc),
+                    translate("play_no_local_speech_synthesizer_is_9ba355", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1539,7 +1674,10 @@ class PlaybackCog(commands.Cog):
             await player.play_soundboard_clip(str(cached_audio), vc)
             await interaction.followup.send(
                 embed=success_embed(
-                    "TTS Played", f"Spoke: *{escape_discord_md(clean, max_len=140)}*"
+                    translate("play_tts_played_ceed3b", locale=loc),
+                    translate(
+                        "play_spoke_ad91b8", locale=loc, v0=escape_discord_md(clean, max_len=140)
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1567,7 +1705,10 @@ class PlaybackCog(commands.Cog):
                 with contextlib.suppress(Exception):
                     await proc.wait()
                 await interaction.followup.send(
-                    embed=error_embed("TTS Timeout", "Speech synthesis took too long."),
+                    embed=error_embed(
+                        translate("play_tts_timeout_62b246", locale=loc),
+                        translate("play_speech_synthesis_took_too_long_fd4d8d", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1578,8 +1719,12 @@ class PlaybackCog(commands.Cog):
                 detail = stderr_bytes.decode("utf-8", errors="ignore").strip()[:140]
                 await interaction.followup.send(
                     embed=error_embed(
-                        "TTS Failed",
-                        f"Could not synthesize speech{f': {detail}' if detail else '.'}",
+                        translate("play_tts_failed_cb0080", locale=loc),
+                        translate(
+                            "play_could_not_synthesize_speech_3d0b9b",
+                            locale=loc,
+                            v0=f": {detail}" if detail else ".",
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -1595,13 +1740,16 @@ class PlaybackCog(commands.Cog):
             await player.play_soundboard_clip(play_path, vc)
             await interaction.followup.send(
                 embed=success_embed(
-                    "TTS Played", f"Spoke: *{escape_discord_md(clean, max_len=140)}*"
+                    translate("play_tts_played_ceed3b", locale=loc),
+                    translate(
+                        "play_spoke_ad91b8", locale=loc, v0=escape_discord_md(clean, max_len=140)
+                    ),
                 ),
                 ephemeral=True,
             )
         except Exception as exc:
             await interaction.followup.send(
-                embed=error_embed("TTS Failed", str(exc)[:180]),
+                embed=error_embed(translate("play_tts_failed_cb0080", locale=loc), str(exc)[:180]),
                 ephemeral=True,
             )
         finally:
@@ -1671,14 +1819,18 @@ async def add_to_queue_context_menu(
     interaction: discord.Interaction, message: discord.Message
 ) -> None:
     """Right-click a Discord message containing a song title, link, or audio file to queue it."""
+    bot: Szeckbot = interaction.client  # type: ignore[assignment]
+    loc = await resolve_interaction_locale(bot, interaction)
     vc = await ensure_same_voice(interaction)
     if vc is None or interaction.guild is None or not isinstance(interaction.user, discord.Member):
         return
-    bot: Szeckbot = interaction.client  # type: ignore[assignment]
     cog = bot.get_cog("PlaybackCog")
     if not isinstance(cog, PlaybackCog):
         await interaction.response.send_message(
-            embed=error_embed("Unavailable", "Playback cog is not loaded."),
+            embed=error_embed(
+                translate("disc_unavailable_2c9c1f", locale=loc),
+                translate("play_playback_cog_is_not_loaded_3d022b", locale=loc),
+            ),
             ephemeral=True,
         )
         return
@@ -1692,8 +1844,8 @@ async def add_to_queue_context_menu(
     if not query and audio_att is None:
         await interaction.response.send_message(
             embed=error_embed(
-                "No Media Found",
-                "This message does not contain a song title, link, or audio attachment.",
+                translate("play_no_media_found_b260c7", locale=loc),
+                translate("play_this_message_does_not_contain_ff53b5", locale=loc),
             ),
             ephemeral=True,
         )

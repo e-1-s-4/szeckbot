@@ -15,6 +15,7 @@ from szeckbot.audio.queue import LoopMode
 from szeckbot.audio.state import PlayerState
 from szeckbot.db.models import GuildSettings
 from szeckbot.db.repositories import TrackInput
+from szeckbot.i18n import resolve_interaction_locale, translate
 from szeckbot.providers.models import LyricsResult
 from szeckbot.ui.assets import get_ui_emojis
 from szeckbot.ui.embeds import (
@@ -466,6 +467,7 @@ class EffectsModal(discord.ui.Modal):
             self.add_item(txt)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await _guard_same_voice(interaction)
         if guarded is None:
             return
@@ -475,7 +477,8 @@ class EffectsModal(discord.ui.Modal):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or track requester can change effects."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_track_e90c6d", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -491,7 +494,10 @@ class EffectsModal(discord.ui.Modal):
         profile = FILTER_PRESETS.get(chosen_key)
         if profile is None:
             await interaction.response.send_message(
-                embed=error_embed("Unknown Effect", f"No audio effect named `{chosen_key}`."),
+                embed=error_embed(
+                    translate("ui_unknown_effect_c74a2a", locale=loc),
+                    translate("ui_no_audio_effect_named_1773bc", locale=loc, chosen_key=chosen_key),
+                ),
                 ephemeral=True,
             )
             return
@@ -504,7 +510,10 @@ class EffectsModal(discord.ui.Modal):
             if profile.is_active
             else "Cleared all audio effects (**Off**)."
         )
-        await interaction.followup.send(embed=success_embed("Effects Updated", msg), ephemeral=True)
+        await interaction.followup.send(
+            embed=success_embed(translate("ui_effects_updated_698b55", locale=loc), msg),
+            ephemeral=True,
+        )
 
 
 class VolumeModal(discord.ui.Modal):
@@ -526,6 +535,7 @@ class VolumeModal(discord.ui.Modal):
         self.add_item(self.volume_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await _guard_same_voice(interaction)
         if guarded is None:
             return
@@ -535,7 +545,8 @@ class VolumeModal(discord.ui.Modal):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or track requester can adjust volume."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_track_b7ba56", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -543,7 +554,10 @@ class VolumeModal(discord.ui.Modal):
         raw = self.volume_input.value.strip().rstrip("%")
         if not raw.isdigit():
             await interaction.response.send_message(
-                embed=error_embed("Invalid Volume", "Enter a number between `0` and `200`."),
+                embed=error_embed(
+                    translate("ui_invalid_volume_31763a", locale=loc),
+                    translate("volume_invalid", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -551,7 +565,10 @@ class VolumeModal(discord.ui.Modal):
         await player.set_volume(new_vol)
         await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
         await interaction.response.send_message(
-            embed=success_embed("Volume Updated", f"Volume set to **{new_vol}%**."),
+            embed=success_embed(
+                translate("play_volume_updated_cd9e3b", locale=loc),
+                translate("ui_volume_set_to_d59906", locale=loc, new_vol=new_vol),
+            ),
             ephemeral=True,
         )
 
@@ -576,6 +593,7 @@ class SeekModal(discord.ui.Modal):
         self.add_item(self.timestamp_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await _guard_same_voice(interaction)
         if guarded is None:
             return
@@ -584,13 +602,19 @@ class SeekModal(discord.ui.Modal):
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "Only a DJ or track requester can seek."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_track_39e939", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if player.current is None or player.current.metadata.is_live:
             await interaction.response.send_message(
-                embed=error_embed("Cannot Seek", "Seeking is unavailable for live streams."),
+                embed=error_embed(
+                    translate("ui_cannot_seek_b2cd0d", locale=loc),
+                    translate("seek_live_unavailable", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -602,7 +626,7 @@ class SeekModal(discord.ui.Modal):
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Invalid Timestamp", str(exc)),
+                embed=error_embed(translate("play_invalid_timestamp_fa9c02", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -610,7 +634,10 @@ class SeekModal(discord.ui.Modal):
         await player.seek(target)
         await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
         await interaction.followup.send(
-            embed=success_embed("Seeked", f"Jumped to **{format_compact_duration(target)}**."),
+            embed=success_embed(
+                translate("play_seeked_3c9d1b", locale=loc),
+                translate("ui_jumped_to_452c4c", locale=loc, v0=format_compact_duration(target)),
+            ),
             ephemeral=True,
         )
 
@@ -652,6 +679,7 @@ class SleepTimerModal(discord.ui.Modal):
             self.add_item(txt)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await _guard_same_voice(interaction)
         if guarded is None:
             return
@@ -661,7 +689,8 @@ class SleepTimerModal(discord.ui.Modal):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or track requester can set a sleep timer."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_track_957702", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -688,14 +717,17 @@ class SleepTimerModal(discord.ui.Modal):
             msg = f"Sleep timer set for **{minutes} minutes**."
         else:
             await interaction.response.send_message(
-                embed=error_embed("Invalid Timer", "Choose a preset or enter minutes (1-720)."),
+                embed=error_embed(
+                    translate("ui_invalid_timer_0ffb77", locale=loc),
+                    translate("ui_choose_a_preset_or_enter_351c93", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
 
         await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
         await interaction.response.send_message(
-            embed=success_embed("Sleep Timer Updated", msg),
+            embed=success_embed(translate("ui_sleep_timer_updated_702a93", locale=loc), msg),
             ephemeral=True,
         )
 
@@ -795,6 +827,7 @@ if supports_components_v2():
             await self._apply_key(interaction, values[0])
 
         async def _apply_key(self, interaction: discord.Interaction, chosen_key: str) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -804,7 +837,8 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "Only a DJ or track requester can change effects."
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_track_e90c6d", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -812,7 +846,12 @@ if supports_components_v2():
             profile = FILTER_PRESETS.get(chosen_key)
             if profile is None:
                 await interaction.response.send_message(
-                    embed=error_embed("Unknown Effect", f"No audio effect named `{chosen_key}`."),
+                    embed=error_embed(
+                        translate("ui_unknown_effect_c74a2a", locale=loc),
+                        translate(
+                            "ui_no_audio_effect_named_1773bc", locale=loc, chosen_key=chosen_key
+                        ),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1014,6 +1053,7 @@ if supports_components_v2():
             self.add_item(_container_with_accent(container_items, accent_int))
 
         async def _on_shuffle(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1024,7 +1064,10 @@ if supports_components_v2():
                 member, player, settings
             ):
                 await interaction.response.send_message(
-                    embed=error_embed("Permission Required", "DJ role required to shuffle."),
+                    embed=error_embed(
+                        translate("permission_required", locale=loc),
+                        translate("ui_dj_role_required_to_shuffle_9cefe2", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1032,7 +1075,8 @@ if supports_components_v2():
                 if len(player.queue) < 2:
                     await interaction.response.send_message(
                         embed=error_embed(
-                            "Nothing to Shuffle", "Need at least 2 queued tracks to shuffle."
+                            translate("queu_nothing_to_shuffle_5bed0a", locale=loc),
+                            translate("ui_need_at_least_2_queued_92368b", locale=loc),
                         ),
                         ephemeral=True,
                     )
@@ -1041,37 +1085,15 @@ if supports_components_v2():
                 player.schedule_preresolve()
             await self.bot.refresh_now_playing_panel(guild_id, bot_index=player.bot_index)
             await interaction.response.send_message(
-                embed=success_embed("Queue Shuffled", f"Shuffled **{len(player.queue)}** tracks."),
+                embed=success_embed(
+                    translate("queu_queue_shuffled_e7fa85", locale=loc),
+                    translate("ui_shuffled_tracks_816396", locale=loc, v0=len(player.queue)),
+                ),
                 ephemeral=True,
             )
 
         async def _on_prev(self, interaction: discord.Interaction) -> None:
-            guarded = await _guard_same_voice(interaction)
-            if guarded is None:
-                return
-            member, guild_id = guarded
-            player = _resolve_player(self.bot, interaction, guild_id)
-            settings = await self.bot.settings_repo.get_settings(guild_id)
-            if not can_control_track(member, player, settings):
-                await interaction.response.send_message(
-                    embed=error_embed("Permission Required", "Only a DJ or requester can go back."),
-                    ephemeral=True,
-                )
-                return
-            await interaction.response.defer()
-            prev = await player.previous()
-            if prev is None:
-                await interaction.followup.send(
-                    embed=error_embed("No History", "No previous track in history."),
-                    ephemeral=True,
-                )
-                return
-            await interaction.followup.send(
-                embed=success_embed("Playing Previous", f"Played **{prev.metadata.title}**."),
-                ephemeral=True,
-            )
-
-        async def _on_pause_resume(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1081,7 +1103,44 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "Only a DJ or the track requester can pause/resume."
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_requester_801e04", locale=loc),
+                    ),
+                    ephemeral=True,
+                )
+                return
+            await interaction.response.defer()
+            prev = await player.previous()
+            if prev is None:
+                await interaction.followup.send(
+                    embed=error_embed(
+                        translate("ui_no_history_2dd054", locale=loc),
+                        translate("no_history", locale=loc),
+                    ),
+                    ephemeral=True,
+                )
+                return
+            await interaction.followup.send(
+                embed=success_embed(
+                    translate("play_playing_previous_dd08e1", locale=loc),
+                    translate("ui_played_8a33e4", locale=loc, v0=prev.metadata.title),
+                ),
+                ephemeral=True,
+            )
+
+        async def _on_pause_resume(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
+            guarded = await _guard_same_voice(interaction)
+            if guarded is None:
+                return
+            member, guild_id = guarded
+            player = _resolve_player(self.bot, interaction, guild_id)
+            settings = await self.bot.settings_repo.get_settings(guild_id)
+            if not can_control_track(member, player, settings):
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_the_59e34f", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -1091,7 +1150,10 @@ if supports_components_v2():
                 changed = await player.pause()
                 if not changed:
                     await interaction.response.send_message(
-                        embed=error_embed("Not Playing", "Could not pause right now."),
+                        embed=error_embed(
+                            translate("play_not_playing_d5496a", locale=loc),
+                            translate("ui_could_not_pause_right_now_467523", locale=loc),
+                        ),
                         ephemeral=True,
                     )
                     return
@@ -1099,13 +1161,18 @@ if supports_components_v2():
                 changed = await player.resume()
                 if not changed:
                     await interaction.response.send_message(
-                        embed=error_embed("Not Paused", "Could not resume right now."),
+                        embed=error_embed(
+                            translate("play_not_paused_943a34", locale=loc),
+                            translate("ui_could_not_resume_right_now_b2e4c0", locale=loc),
+                        ),
                         ephemeral=True,
                     )
                     return
             else:
                 await interaction.response.send_message(
-                    embed=error_embed("Idle", "Nothing is currently playing."),
+                    embed=error_embed(
+                        translate("disc_idle_cc1ebd", locale=loc), translate("idle", locale=loc)
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1116,6 +1183,7 @@ if supports_components_v2():
             await interaction.response.edit_message(view=updated_view)
 
         async def _on_skip(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1124,7 +1192,10 @@ if supports_components_v2():
             settings = await self.bot.settings_repo.get_settings(guild_id)
             if player.current is None:
                 await interaction.response.send_message(
-                    embed=error_embed("Idle", "Nothing is playing to skip."),
+                    embed=error_embed(
+                        translate("disc_idle_cc1ebd", locale=loc),
+                        translate("ui_nothing_is_playing_to_skip_4f0b6b", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1133,7 +1204,11 @@ if supports_components_v2():
                 skipped = await player.skip()
                 title = skipped.metadata.title if skipped else "Track"
                 await interaction.followup.send(
-                    embed=info_embed("Skipped", f"Skipped **{title}**."), ephemeral=True
+                    embed=info_embed(
+                        translate("play_skipped_5a000a", locale=loc),
+                        translate("skipped", locale=loc, title=title),
+                    ),
+                    ephemeral=True,
                 )
                 return
             vc = player.get_voice_client()
@@ -1146,15 +1221,28 @@ if supports_components_v2():
             if passed:
                 await interaction.followup.send(
                     embed=info_embed(
-                        "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
+                        translate("play_vote_skip_passed_e652b0", locale=loc),
+                        translate(
+                            "ui_skipped_votes_cbaa50",
+                            locale=loc,
+                            title=title,
+                            votes=votes,
+                            threshold=threshold,
+                        ),
                     ),
                     ephemeral=True,
                 )
             else:
                 await interaction.followup.send(
                     embed=info_embed(
-                        "Vote Skip Recorded",
-                        f"{votes}/{threshold} votes to skip **{_sanitize_text(title, max_len=80)}**.",
+                        translate("play_vote_skip_recorded_1b84c9", locale=loc),
+                        translate(
+                            "ui_votes_to_skip_d0bb26",
+                            locale=loc,
+                            votes=votes,
+                            threshold=threshold,
+                            v2=_sanitize_text(title, max_len=80),
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -1364,6 +1452,7 @@ if supports_components_v2():
             await interaction.response.edit_message(view=self)
 
         async def _quick_seek(self, interaction: discord.Interaction, delta: float) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1373,14 +1462,18 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "Only a DJ or track requester can seek."
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_track_39e939", locale=loc),
                     ),
                     ephemeral=True,
                 )
                 return
             if player.current is None or player.current.metadata.is_live:
                 await interaction.response.send_message(
-                    embed=error_embed("Cannot Seek", "Seeking is unavailable for live streams."),
+                    embed=error_embed(
+                        translate("ui_cannot_seek_b2cd0d", locale=loc),
+                        translate("seek_live_unavailable", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1392,7 +1485,12 @@ if supports_components_v2():
             await player.seek(target)
             await self.bot.refresh_now_playing_panel(guild_id, bot_index=self.bot_index)
             await interaction.followup.send(
-                embed=success_embed("Seeked", f"Jumped to **{format_compact_duration(target)}**."),
+                embed=success_embed(
+                    translate("play_seeked_3c9d1b", locale=loc),
+                    translate(
+                        "ui_jumped_to_452c4c", locale=loc, v0=format_compact_duration(target)
+                    ),
+                ),
                 ephemeral=True,
             )
 
@@ -1432,6 +1530,7 @@ if supports_components_v2():
             await interaction.response.send_message(embed=embed, view=q_view, ephemeral=True)
 
         async def _on_toggle_lyrics(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1441,8 +1540,8 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required",
-                        "Only a DJ or track requester can toggle inline lyrics.",
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_track_b4fde1", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -1480,6 +1579,7 @@ if supports_components_v2():
             await self._rerender(interaction)
 
         async def _on_repeat(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1489,7 +1589,8 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "Only a DJ or track requester can change repeat."
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_track_e9092e", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -1499,6 +1600,7 @@ if supports_components_v2():
             await self._rerender(interaction)
 
         async def _on_activity(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             launch_activity = getattr(interaction.response, "launch_activity", None)
             if callable(launch_activity):
                 with contextlib.suppress(Exception):
@@ -1520,11 +1622,12 @@ if supports_components_v2():
                     "Set `SZECKBOT_PUBLIC_URL` to enable an external companion link."
                 )
             await interaction.response.send_message(
-                embed=info_embed("Open in Discord", desc),
+                embed=info_embed(translate("ui_open_in_discord_5bbe38", locale=loc), desc),
                 ephemeral=True,
             )
 
         async def _on_toggle_automix(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1540,9 +1643,8 @@ if supports_components_v2():
             ):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required",
-                        "You need the **Manage Server** permission to change server "
-                        "Auto-Mix crossfade settings.",
+                        translate("permission_required", locale=loc),
+                        translate("ui_you_need_the_manage_server_ba4e78", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -1553,6 +1655,7 @@ if supports_components_v2():
             await self._rerender(interaction)
 
         async def _on_toggle_autodj(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1562,7 +1665,8 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required", "Only a DJ or requester can toggle Auto-DJ."
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_requester_4a50a0", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -1572,6 +1676,7 @@ if supports_components_v2():
             await self._rerender(interaction)
 
         async def _on_not_for_me(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1581,22 +1686,30 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required",
-                        "Only a DJ or active requester can steer autoplay dislikes.",
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_active_bc000a", locale=loc),
                     ),
                     ephemeral=True,
                 )
                 return
             if player.current is None:
                 await interaction.response.send_message(
-                    embed=error_embed("Idle", "No track is currently playing."),
+                    embed=error_embed(
+                        translate("disc_idle_cc1ebd", locale=loc),
+                        translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
             skip_repo = getattr(self.bot, "skip_signal_repo", None)
             if skip_repo is None:
                 await interaction.response.send_message(
-                    embed=error_embed("Unavailable", "Autoplay feedback tracking is unavailable."),
+                    embed=error_embed(
+                        translate("disc_unavailable_2c9c1f", locale=loc),
+                        translate(
+                            "disc_autoplay_feedback_tracking_is_unavailable_d634d1", locale=loc
+                        ),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1606,8 +1719,12 @@ if supports_components_v2():
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Not for Me",
-                    f"Autoplay will avoid **{_sanitize_text(meta.title, max_len=80)}** going forward.",
+                    translate("disc_not_for_me_66944e", locale=loc),
+                    translate(
+                        "ui_autoplay_will_avoid_going_forward_891020",
+                        locale=loc,
+                        v0=_sanitize_text(meta.title, max_len=80),
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1630,10 +1747,14 @@ if supports_components_v2():
             )
 
         async def _on_favorite(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             player = self.bot.players.get(self.guild_id, bot_index=self.bot_index)
             if player.current is None:
                 await interaction.response.send_message(
-                    embed=error_embed("Idle", "No track is currently playing."),
+                    embed=error_embed(
+                        translate("disc_idle_cc1ebd", locale=loc),
+                        translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1657,7 +1778,7 @@ if supports_components_v2():
                         await fav_repo.remove_favorite(interaction.user.id, meta.webpage_url)
             except ValueError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Favorites Limit", str(exc)),
+                    embed=error_embed(translate("ui_favorites_limit_0f2184", locale=loc), str(exc)),
                     ephemeral=True,
                 )
                 return
@@ -1666,16 +1787,21 @@ if supports_components_v2():
             self._build_menu(settings)
             await interaction.response.edit_message(view=self)
             feedback_embed = (
-                success_embed("Added to Favorites", f"Saved **{meta.title}** to your favorites.")
+                success_embed(
+                    translate("ui_added_to_favorites_b585c8", locale=loc),
+                    translate("ui_saved_to_your_favorites_1cdddf", locale=loc, v0=meta.title),
+                )
                 if added
                 else info_embed(
-                    "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
+                    translate("ui_removed_from_favorites_5d16db", locale=loc),
+                    translate("ui_removed_from_your_favorites_5f519c", locale=loc, v0=meta.title),
                 )
             )
             with contextlib.suppress(Exception):
                 await interaction.followup.send(embed=feedback_embed, ephemeral=True)
 
         async def _on_stop(self, interaction: discord.Interaction) -> None:
+            loc = await resolve_interaction_locale(self.bot, interaction)
             guarded = await _guard_same_voice(interaction)
             if guarded is None:
                 return
@@ -1685,8 +1811,8 @@ if supports_components_v2():
             if not can_control_track(member, player, settings):
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Permission Required",
-                        "Only a DJ or active solo listener can stop playback.",
+                        translate("permission_required", locale=loc),
+                        translate("ui_only_a_dj_or_active_e89a9f", locale=loc),
                     ),
                     ephemeral=True,
                 )

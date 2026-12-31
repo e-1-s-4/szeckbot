@@ -109,3 +109,23 @@ async def resolve_user_locale(bot: Any, user_id: int, guild_locale: str = "") ->
     except Exception:
         return resolve_locale(guild_locale)
     return resolve_locale(getattr(prefs, "locale", ""), guild_locale)
+
+
+async def resolve_interaction_locale(bot: Any, interaction: Any, guild_locale: str = "") -> str:
+    """Resolve locale for a Discord interaction (user pref > guild locale > 'en')."""
+    loc_hint = guild_locale
+    if not loc_hint:
+        guild = getattr(interaction, "guild", None)
+        if guild is not None:
+            settings_repo = getattr(bot, "settings_repo", None)
+            if settings_repo is not None:
+                try:
+                    settings = await settings_repo.get_settings(guild.id)
+                    loc_hint = str(getattr(settings, "locale", "") or "")
+                except Exception:
+                    loc_hint = ""
+    user = getattr(interaction, "user", None)
+    uid = getattr(user, "id", None)
+    if isinstance(uid, int):
+        return await resolve_user_locale(bot, uid, loc_hint)
+    return resolve_locale(loc_hint)

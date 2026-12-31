@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
-from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import TrackMetadata
 from szeckbot.security.moderation import (
     check_blocked_content,
@@ -163,6 +163,7 @@ class QueueCog(
     @app_commands.describe(target="1-based position (e.g. 3) or inclusive range (e.g. 2-5)")
     @app_commands.autocomplete(target=_queue_index_autocomplete)
     async def remove_cmd(self, interaction: discord.Interaction, target: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -179,7 +180,9 @@ class QueueCog(
                 start, end = parse_range_spec(target, len(player.queue))
             except (ValueError, IndexError) as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Invalid Position", str(exc)),
+                    embed=error_embed(
+                        translate("play_invalid_position_e07bfe", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -189,8 +192,8 @@ class QueueCog(
                 if any(item.requester_id != interaction.user.id for item in items):
                     await interaction.response.send_message(
                         embed=error_embed(
-                            "Permission Required",
-                            "You can only remove tracks you requested unless you have the DJ role.",
+                            translate("permission_required", locale=loc),
+                            translate("queu_you_can_only_remove_tracks_e3b3e2", locale=loc),
                         ),
                         ephemeral=True,
                     )
@@ -203,11 +206,14 @@ class QueueCog(
             msg = f"Removed **{removed[0].metadata.title}** from position #{start}."
         else:
             msg = f"Removed **{len(removed)}** tracks (`#{start}-#{end}`)."
-        await interaction.response.send_message(embed=success_embed("Queue Updated", msg))
+        await interaction.response.send_message(
+            embed=success_embed(translate("queu_queue_updated_9b1457", locale=loc), msg)
+        )
 
     @app_commands.command(name="move", description="Move a queued track to another position")
     @app_commands.autocomplete(from_pos=_queue_int_autocomplete, to_pos=_queue_int_autocomplete)
     async def move_cmd(self, interaction: discord.Interaction, from_pos: int, to_pos: int) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -220,7 +226,8 @@ class QueueCog(
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or active controller can reorder the queue."
+                    translate("permission_required", locale=loc),
+                    translate("queu_only_a_dj_or_active_e8a778", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -231,21 +238,30 @@ class QueueCog(
                 player.schedule_preresolve()
             except IndexError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Invalid Position", str(exc)),
+                    embed=error_embed(
+                        translate("play_invalid_position_e07bfe", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Track Moved",
-                f"Moved **{moved.metadata.title}** from `#{from_pos}` to `#{to_pos}`.",
+                translate("play_track_moved_60f0db", locale=loc),
+                translate(
+                    "queu_moved_from_to_dcd8f7",
+                    locale=loc,
+                    v0=moved.metadata.title,
+                    from_pos=from_pos,
+                    to_pos=to_pos,
+                ),
             )
         )
 
     @app_commands.command(name="swap", description="Swap two tracks in the queue")
     @app_commands.autocomplete(pos_a=_queue_int_autocomplete, pos_b=_queue_int_autocomplete)
     async def swap_cmd(self, interaction: discord.Interaction, pos_a: int, pos_b: int) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -258,7 +274,8 @@ class QueueCog(
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or active controller can reorder the queue."
+                    translate("permission_required", locale=loc),
+                    translate("queu_only_a_dj_or_active_e8a778", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -269,15 +286,24 @@ class QueueCog(
                 player.schedule_preresolve()
             except IndexError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Invalid Position", str(exc)),
+                    embed=error_embed(
+                        translate("play_invalid_position_e07bfe", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Tracks Swapped",
-                f"Swapped `#{pos_a}` (**{track_b.metadata.title}**) and `#{pos_b}` (**{track_a.metadata.title}**).",
+                translate("queu_tracks_swapped_6c8e32", locale=loc),
+                translate(
+                    "queu_swapped_and_c64a48",
+                    locale=loc,
+                    pos_a=pos_a,
+                    v1=track_b.metadata.title,
+                    pos_b=pos_b,
+                    v3=track_a.metadata.title,
+                ),
             )
         )
 
@@ -286,6 +312,7 @@ class QueueCog(
     )
     @app_commands.autocomplete(index=_queue_int_autocomplete)
     async def jump_cmd(self, interaction: discord.Interaction, index: int) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -300,7 +327,8 @@ class QueueCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "DJ permissions required to jump in the queue."
+                    translate("permission_required", locale=loc),
+                    translate("queu_dj_permissions_required_to_jump_743f23", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -309,11 +337,14 @@ class QueueCog(
         try:
             target = await player.jump(index)
             await interaction.followup.send(
-                embed=success_embed("Jumped to Track", f"Now playing **{target.metadata.title}**.")
+                embed=success_embed(
+                    translate("queu_jumped_to_track_9266df", locale=loc),
+                    translate("queu_now_playing_6074ac", locale=loc, v0=target.metadata.title),
+                )
             )
         except IndexError as exc:
             await interaction.followup.send(
-                embed=error_embed("Invalid Position", str(exc)),
+                embed=error_embed(translate("play_invalid_position_e07bfe", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -344,8 +375,12 @@ class QueueCog(
             if len(player.queue) < 2:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Nothing to Shuffle",
-                        f"Need at least 2 upcoming tracks. {translate('queue_empty', locale=loc)}",
+                        translate("queu_nothing_to_shuffle_5bed0a", locale=loc),
+                        translate(
+                            "queu_need_at_least_2_upcoming_76ea85",
+                            locale=loc,
+                            v0=translate("queue_empty", locale=loc),
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -355,7 +390,7 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Queue Shuffled",
+                translate("queu_queue_shuffled_e7fa85", locale=loc),
                 translate("queue_shuffled", locale=loc, count=len(player.queue)),
             )
         )
@@ -389,8 +424,12 @@ class QueueCog(
             if len(player.queue) < 2:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Nothing to Reverse",
-                        f"Need at least 2 upcoming tracks. {translate('queue_empty', locale=loc)}",
+                        translate("queu_nothing_to_reverse_2f7a3b", locale=loc),
+                        translate(
+                            "queu_need_at_least_2_upcoming_76ea85",
+                            locale=loc,
+                            v0=translate("queue_empty", locale=loc),
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -400,7 +439,7 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Queue Reversed",
+                translate("queu_queue_reversed_cc02c8", locale=loc),
                 translate("queue_reversed", locale=loc) + f" ({count})",
             )
         )
@@ -441,12 +480,15 @@ class QueueCog(
         clear_desc = translate("queue_cleared", locale=loc)
         if cleared:
             clear_desc += f" ({cleared}) Run `/queue undo` to restore."
-        await interaction.response.send_message(embed=info_embed("Queue Cleared", clear_desc))
+        await interaction.response.send_message(
+            embed=info_embed(translate("queu_queue_cleared_da8740", locale=loc), clear_desc)
+        )
 
     @app_commands.command(
         name="undo", description="Undo the last destructive or reordering queue change"
     )
     async def undo_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -461,7 +503,8 @@ class QueueCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can undo queue changes."
+                    translate("permission_required", locale=loc),
+                    translate("queu_only_a_dj_or_requester_2f1f37", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -473,7 +516,8 @@ class QueueCog(
         if result is None:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Nothing to Undo", "No recent queue change is available to undo."
+                    translate("queu_nothing_to_undo_8e3167", locale=loc),
+                    translate("queu_no_recent_queue_change_is_e91902", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -482,8 +526,10 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Queue Restored",
-                f"Undid **{label}** — **{count}** track(s) are back in the queue.",
+                translate("queu_queue_restored_623b57", locale=loc),
+                translate(
+                    "queu_undid_track_s_are_back_dde42f", locale=loc, label=label, count=count
+                ),
             )
         )
 
@@ -516,7 +562,7 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=info_embed(
-                "Queue Deduplicated",
+                translate("queu_queue_deduplicated_bdb133", locale=loc),
                 translate("queue_deduped", locale=loc, count=removed),
             )
         )
@@ -525,6 +571,7 @@ class QueueCog(
         name="leavecleanup", description="Remove tracks queued by users who left the voice channel"
     )
     async def leavecleanup_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -539,8 +586,8 @@ class QueueCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required",
-                    "Only a DJ or active controller can clean up absent users' tracks.",
+                    translate("permission_required", locale=loc),
+                    translate("queu_only_a_dj_or_active_d96b11", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -551,8 +598,8 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=info_embed(
-                "Leave Cleanup",
-                f"Removed **{removed}** track(s) queued by absent users.",
+                translate("queu_leave_cleanup_60e999", locale=loc),
+                translate("queu_removed_track_s_queued_by_107b7a", locale=loc, removed=removed),
             )
         )
 
@@ -561,6 +608,7 @@ class QueueCog(
         description="Smart-shuffle queued tracks with artist spacing and history awareness",
     )
     async def smartshuffle_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -575,7 +623,8 @@ class QueueCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "DJ permissions required to smart-shuffle the queue."
+                    translate("permission_required", locale=loc),
+                    translate("queu_dj_permissions_required_to_smart_1e6557", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -586,7 +635,10 @@ class QueueCog(
         async with player.lock:
             if len(player.queue) < 2:
                 await interaction.response.send_message(
-                    embed=error_embed("Nothing to Shuffle", "Need at least 2 upcoming tracks."),
+                    embed=error_embed(
+                        translate("queu_nothing_to_shuffle_5bed0a", locale=loc),
+                        translate("queu_need_at_least_2_upcoming_022d94", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -595,8 +647,12 @@ class QueueCog(
         await self.bot.refresh_now_playing_panel(interaction.guild.id, bot_index=player.bot_index)
         await interaction.response.send_message(
             embed=success_embed(
-                "Smart Shuffle Applied",
-                f"Reordered **{len(player.queue)}** tracks with artist spacing and freshness weighting.",
+                translate("queu_smart_shuffle_applied_eff770", locale=loc),
+                translate(
+                    "queu_reordered_tracks_with_artist_spacing_fe0b71",
+                    locale=loc,
+                    v0=len(player.queue),
+                ),
             )
         )
 
@@ -604,13 +660,17 @@ class QueueCog(
         name="search", description="Search upcoming tracks in the queue by title or artist"
     )
     async def search_queue_cmd(self, interaction: discord.Interaction, query: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
         matches = player.queue.search(query)
         if not matches:
             await interaction.response.send_message(
-                embed=info_embed("No Matches", f"No queued tracks matched `{query}`."),
+                embed=info_embed(
+                    translate("queu_no_matches_897ce4", locale=loc),
+                    translate("queu_no_queued_tracks_matched_fe0db4", locale=loc, query=query),
+                ),
                 ephemeral=True,
             )
             return
@@ -621,7 +681,10 @@ class QueueCog(
         if len(matches) > 20:
             lines.append(f"*...and {len(matches) - 20} more match(es).*")
         await interaction.response.send_message(
-            embed=info_embed(f"Queue Matches for '{query}'", "\n".join(lines)),
+            embed=info_embed(
+                translate("queu_queue_matches_for_2f17ec", locale=loc, query=query),
+                "\n".join(lines),
+            ),
             ephemeral=True,
         )
 
@@ -631,6 +694,7 @@ class QueueCog(
     async def removeuser_cmd(
         self, interaction: discord.Interaction, member: discord.Member
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -643,8 +707,8 @@ class QueueCog(
         if member.id != interaction.user.id and not is_dj_or_admin(interaction.user, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required",
-                    "You need the DJ role to remove another member's queued tracks.",
+                    translate("permission_required", locale=loc),
+                    translate("queu_you_need_the_dj_role_b73976", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -662,8 +726,13 @@ class QueueCog(
             )
         await interaction.response.send_message(
             embed=info_embed(
-                "Queue Updated",
-                f"Removed **{removed}** track(s) requested by {member.mention}.",
+                translate("queu_queue_updated_9b1457", locale=loc),
+                translate(
+                    "queu_removed_track_s_requested_by_974d8b",
+                    locale=loc,
+                    removed=removed,
+                    v1=member.mention,
+                ),
             )
         )
 
@@ -672,6 +741,7 @@ class QueueCog(
         description="Save the current active track and queue as a reusable server snapshot",
     )
     async def snapshot_save_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
@@ -679,7 +749,10 @@ class QueueCog(
             exported = player.queue.export_tracks(current=player.current)
         if not exported:
             await interaction.response.send_message(
-                embed=error_embed("Empty Queue", "Nothing is playing or queued to snapshot."),
+                embed=error_embed(
+                    translate("play_empty_queue_62a109", locale=loc),
+                    translate("queu_nothing_is_playing_or_queued_23e518", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -693,13 +766,18 @@ class QueueCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Queue Snapshot Saved",
-                    f"Saved **{snap.track_count}** track(s) to snapshot **{snap.name}**.",
+                    translate("queu_queue_snapshot_saved_5e1e5f", locale=loc),
+                    translate(
+                        "queu_saved_track_s_to_snapshot_bc64a3",
+                        locale=loc,
+                        v0=snap.track_count,
+                        v1=snap.name,
+                    ),
                 )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Snapshot Failed", str(exc)),
+                embed=error_embed(translate("queu_snapshot_failed_da6760", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -708,6 +786,7 @@ class QueueCog(
     )
     @app_commands.autocomplete(name=_snapshot_name_autocomplete)
     async def snapshot_load_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -718,7 +797,10 @@ class QueueCog(
         snap = await self.bot.queue_snapshot_repo.get_snapshot(interaction.guild.id, name)
         if snap is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"No snapshot named **{name}** in this server."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("queu_no_snapshot_named_in_this_854bfc", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
@@ -726,13 +808,19 @@ class QueueCog(
             raw_tracks = json.loads(snap.tracks_json)
         except json.JSONDecodeError:
             await interaction.response.send_message(
-                embed=error_embed("Corrupt Snapshot", "Stored snapshot data could not be parsed."),
+                embed=error_embed(
+                    translate("queu_corrupt_snapshot_16d46b", locale=loc),
+                    translate("queu_stored_snapshot_data_could_not_90d7f7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if not isinstance(raw_tracks, list):
             await interaction.response.send_message(
-                embed=error_embed("Corrupt Snapshot", "Stored snapshot data is not a track list."),
+                embed=error_embed(
+                    translate("queu_corrupt_snapshot_16d46b", locale=loc),
+                    translate("queu_stored_snapshot_data_is_not_797001", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -742,7 +830,7 @@ class QueueCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -755,7 +843,8 @@ class QueueCog(
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ-Only Queue", "This server currently restricts queueing to DJs."
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("queu_this_server_currently_restricts_queueing_8a5909", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -842,8 +931,8 @@ class QueueCog(
         if not queued:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Cannot Load",
-                    "No tracks in snapshot passed server URL, moderation, and queue checks.",
+                    translate("queu_cannot_load_5c3cab", locale=loc),
+                    translate("queu_no_tracks_in_snapshot_passed_05d504", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -852,8 +941,14 @@ class QueueCog(
         note = f" *({skipped} skipped by limits/filters.)*" if skipped else ""
         await interaction.followup.send(
             embed=success_embed(
-                "Snapshot Loaded",
-                f"Queued **{len(queued)}** track(s) from snapshot **{snap.name}**.{note}",
+                translate("queu_snapshot_loaded_36b7c9", locale=loc),
+                translate(
+                    "queu_queued_track_s_from_snapshot_14ce2a",
+                    locale=loc,
+                    v0=len(queued),
+                    v1=snap.name,
+                    note=note,
+                ),
             )
         )
 
@@ -861,6 +956,7 @@ class QueueCog(
         name="export", description="Export the active track and upcoming queue as a JSON file"
     )
     async def export_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
@@ -868,7 +964,10 @@ class QueueCog(
             exported = player.queue.export_tracks(current=player.current)
         if not exported:
             await interaction.response.send_message(
-                embed=error_embed("Empty Queue", "Nothing is playing or queued to export."),
+                embed=error_embed(
+                    translate("play_empty_queue_62a109", locale=loc),
+                    translate("queu_nothing_is_playing_or_queued_b0e4eb", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -887,7 +986,8 @@ class QueueCog(
         )
         await interaction.response.send_message(
             embed=success_embed(
-                "Queue Exported", f"Exported **{len(exported)}** track(s) as JSON."
+                translate("queu_queue_exported_707756", locale=loc),
+                translate("queu_exported_track_s_as_json_17af3a", locale=loc, v0=len(exported)),
             ),
             file=file,
             ephemeral=True,
@@ -898,6 +998,7 @@ class QueueCog(
     )
     @app_commands.describe(file="JSON queue file (<= 512 KiB)")
     async def import_cmd(self, interaction: discord.Interaction, file: discord.Attachment) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -911,7 +1012,7 @@ class QueueCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -925,8 +1026,8 @@ class QueueCog(
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ-Only Queue",
-                    "This server currently restricts queueing to DJs and server managers.",
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("dj_only_queue_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -934,7 +1035,10 @@ class QueueCog(
 
         if file.size > MAX_QUEUE_IMPORT_BYTES:
             await interaction.response.send_message(
-                embed=error_embed("File Too Large", "Queue import files must be <= 512 KiB."),
+                embed=error_embed(
+                    translate("queu_file_too_large_dfeb21", locale=loc),
+                    translate("queu_queue_import_files_must_be_71776e", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -945,7 +1049,10 @@ class QueueCog(
             entries = parse_queue_import_payload(raw_bytes)
         except ValueError as exc:
             await interaction.followup.send(
-                embed=error_embed("Invalid Queue File", str(exc)), ephemeral=True
+                embed=error_embed(
+                    translate("queu_invalid_queue_file_eb8d85", locale=loc), str(exc)
+                ),
+                ephemeral=True,
             )
             return
 
@@ -1024,8 +1131,8 @@ class QueueCog(
         if not queued:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Import Skipped",
-                    "No tracks in the JSON file passed server URL, moderation, and queue checks.",
+                    translate("queu_import_skipped_b65042", locale=loc),
+                    translate("queu_no_tracks_in_the_json_c16e47", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1035,8 +1142,14 @@ class QueueCog(
         note = f" *({skipped} skipped by limits/filters.)*" if skipped else ""
         await interaction.followup.send(
             embed=success_embed(
-                "Queue Imported",
-                f"Queued **{len(queued)}** track(s) from `{file.filename}`.{note}",
+                translate("queu_queue_imported_5b544e", locale=loc),
+                translate(
+                    "queu_queued_track_s_from_0a0274",
+                    locale=loc,
+                    v0=len(queued),
+                    v1=file.filename,
+                    note=note,
+                ),
             )
         )
 

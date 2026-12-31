@@ -344,7 +344,10 @@ class TestSecurityAndReliabilityContracts(unittest.TestCase):
         fn_src = ast.get_source_segment(src, fn) or ""
         self.assertIn("toggle_favorite", fn_src)
         self.assertIn("except ValueError", fn_src)
-        self.assertIn("Favorites Limit", fn_src)
+        from szeckbot.i18n import translate
+
+        self.assertIn("ui_favorites_limit_0f2184", fn_src)
+        self.assertEqual(translate("ui_favorites_limit_0f2184", locale="en"), "Favorites Limit")
 
     def test_evaluate_voice_presence_mutates_state_only_when_paused(self) -> None:
         src = (ROOT / "src/szeckbot/audio/player.py").read_text(encoding="utf-8")

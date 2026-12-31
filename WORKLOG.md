@@ -106,4 +106,18 @@ Environment: Python 3.12.3 `.venv`, FFmpeg 6.1.1, libopus 1.4, Deno 2.9.10, Node
   - Frontend: `npx tsc --noEmit`, `npm run lint`, `npm test` (**39/39**), `NODE_ENV=production npm run build`, `npm audit --omit=dev --audit-level=high` (**0 vulnerabilities**).
 - **Not live-verified (no credentials/hosts in container):** Discord gateway/voice/DAVE E2EE, Navidrome/Subsonic & Jellyfin live servers, live scheduled playback in a Discord guild, Spotify/Last.fm/ListenBrainz live APIs, Lavalink v4 nodes, Discord Activity SDK.
 
-
+## Round 4: Complete Cog & UI Localization (2026-12-31)
+- **Migration:** Replaced all **794** remaining hardcoded `error_embed`/`info_embed`/`success_embed` title/description strings across `cogs/discovery.py` (85), `cogs/playback.py` (106), `cogs/playlists.py` (124), `cogs/queue.py` (82), `cogs/settings.py` (69), `cogs/social.py` (56), `cogs/utility.py` (66), `ui/player_card.py` (87), and `ui/views.py` (119) with `translate(..., locale=loc, ...)` calls using user-first locale resolution (`resolve_interaction_locale()` / `resolve_user_locale()`).
+- **Locales:** Added **483** unique keys across all 8 locales (`en`, `de`, `es`, `fr`, `pt-BR`, `tr`, `ja`, `ru`) — now **795 keys** per locale with 100% key and `{placeholder}` parity. English strings preserve exact prior copy; all 7 non-English locales have real translations and remain honestly marked `_meta.reviewed: false` pending native-speaker review.
+- **Fixes during migration:**
+  - `cogs/playback.py`: `add_to_queue_context_menu` resolves locale via `interaction.client` (module-level context menu has no `self.bot`).
+  - `cogs/playlists.py`: `_HistoryReplaySelect.callback` checks `self.view is not None` and passes `self.view.bot`.
+  - `cogs/social.py`: `_QuizOptionButton.callback` checks `view is not None` and passes `getattr(view, "bot", None) or getattr(interaction, "client", None)`.
+  - `tests/test_mission_security_unittest.py`: updated `test_more_menu_favorite_uses_atomic_toggle_and_handles_limit_error` to assert the localized key `ui_favorites_limit_0f2184` resolves to `"Favorites Limit"` in `en`.
+  - Removed regenerated `/bun.lock` so npm-only lockfile policy test passes.
+- **Strict guard:** Promoted all 9 files into `i18n_guard_targets` (15 targets total) and emptied `i18n_ratchet_ceilings` in `scripts/check_sync.py` — every cog and UI file now enforces **0** hardcoded embed strings.
+- **Verification (offline):**
+  - `ruff format --check .` (240 files), `ruff check .`, `mypy src/szeckbot` (99 files): all passed.
+  - `validate_i18n.py` (8 locales, 795 keys), `check_sync.py` (15 migrated targets, 0 drift), `generate_command_registry.py --check`: all passed.
+  - `pytest --cov=szeckbot`: **667 passed** (78% coverage, 1 upstream `audioop` deprecation warning, 2 subtests).
+  - Non-English locale catalogs remain `_meta.reviewed: false` (native review pending); live Discord/provider verification remains not performed.

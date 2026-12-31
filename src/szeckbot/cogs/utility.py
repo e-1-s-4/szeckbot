@@ -21,7 +21,7 @@ from discord.ext import commands
 from szeckbot import __version__
 from szeckbot.audio.ffmpeg import active_ffmpeg_count, get_ffmpeg_cap
 from szeckbot.diagnostics import run_preflight
-from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, resolve_user_locale, translate
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
 from szeckbot.ui.views import HelpView
@@ -55,7 +55,8 @@ class StartOnboardingView(discord.ui.View):
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                    translate("disc_channel_restricted_f69032", locale=loc),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -64,8 +65,8 @@ class StartOnboardingView(discord.ui.View):
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ-Only Queue",
-                    "This server currently restricts queueing to DJs and server managers.",
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("dj_only_queue_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -74,7 +75,7 @@ class StartOnboardingView(discord.ui.View):
             check_blocked_content(f"{station_key} {label}", settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
+                embed=error_embed(translate("disc_moderation_filter_de2be5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -85,7 +86,10 @@ class StartOnboardingView(discord.ui.View):
             disabled_sources_csv=settings.disabled_sources,
         ):
             await interaction.response.send_message(
-                embed=error_embed("Source Disabled", translate("source_blocked", locale=loc)),
+                embed=error_embed(
+                    translate("play_source_disabled_ea7572", locale=loc),
+                    translate("source_blocked", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -103,8 +107,12 @@ class StartOnboardingView(discord.ui.View):
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Full",
-                    f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
+                    translate("queue_full_title", locale=loc),
+                    translate(
+                        "disc_the_server_queue_has_reached_3c3fee",
+                        locale=loc,
+                        v0=settings.max_queue_size,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -117,8 +125,12 @@ class StartOnboardingView(discord.ui.View):
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Limit Reached",
-                    f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
+                    translate("queue_limit_title", locale=loc),
+                    translate(
+                        "disc_you_have_reached_your_per_20e373",
+                        locale=loc,
+                        v0=settings.max_user_queue_items,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -136,7 +148,12 @@ class StartOnboardingView(discord.ui.View):
             )
             if not isinstance(resolved, TrackMetadata):
                 await interaction.followup.send(
-                    embed=error_embed("Unavailable", f"Could not load the **{label}** station."),
+                    embed=error_embed(
+                        translate("disc_unavailable_2c9c1f", locale=loc),
+                        translate(
+                            "util_could_not_load_the_station_2a13c0", locale=loc, label=label
+                        ),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -153,7 +170,8 @@ class StartOnboardingView(discord.ui.View):
             if started_now:
                 await interaction.followup.send(
                     embed=success_embed(
-                        "Started Playing", f"Now tuning into **{resolved.title}**."
+                        translate("util_started_playing_2409bb", locale=loc),
+                        translate("util_now_tuning_into_45e025", locale=loc, v0=resolved.title),
                     ),
                     ephemeral=True,
                 )
@@ -161,14 +179,18 @@ class StartOnboardingView(discord.ui.View):
                 pos = positions[0] if positions else len(player.queue)
                 await interaction.followup.send(
                     embed=success_embed(
-                        "Queued Starter Station",
-                        f"Queued **{resolved.title}** at position **#{pos}**.",
+                        translate("util_queued_starter_station_4218ac", locale=loc),
+                        translate(
+                            "util_queued_at_position_d82699", locale=loc, v0=resolved.title, pos=pos
+                        ),
                     ),
                     ephemeral=True,
                 )
         except Exception as exc:
             await interaction.followup.send(
-                embed=error_embed("Could Not Start Radio", str(exc)[:200]),
+                embed=error_embed(
+                    translate("util_could_not_start_radio_d82343", locale=loc), str(exc)[:200]
+                ),
                 ephemeral=True,
             )
 
@@ -311,9 +333,13 @@ class UtilityCog(commands.Cog):
         description="Quick setup check and one-click starter stations to get listening fast",
     )
     async def start_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             await interaction.response.send_message(
-                embed=error_embed("Server Only", "Run `/start` inside a Discord server."),
+                embed=error_embed(
+                    translate("server_only_title", locale=loc),
+                    translate("util_run_start_inside_a_discord_c4fdb1", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -348,20 +374,22 @@ class UtilityCog(commands.Cog):
 
     @app_commands.command(name="about", description="About Szeckbot and its audio architecture")
     async def about_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         embed = info_embed(
-            f"Szeckbot v{__version__}",
+            translate("util_szeckbot_v_2c797b", locale=loc, __version__=__version__),
             (
-                "A multi-server Discord music bot built with Python 3.12+, "
-                "`discord.py[voice]` (DAVE E2EE), `yt-dlp[default]` + Deno, FFmpeg, "
-                "LRCLIB synced lyrics, and SQLite persistence.\n\n"
-                f"**Repository:** {self.bot.config.repo_url}\n"
-                "**License:** MIT"
+                translate(
+                    "util_a_multi_server_discord_music_536e8f",
+                    locale=loc,
+                    v0=self.bot.config.repo_url,
+                )
             ),
         )
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="ping", description="Check gateway latency and active voice players")
     async def ping_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         latency_ms = round(self.bot.latency * 1000)
         dot = "🟢" if latency_ms < 120 else ("🟡" if latency_ms <= 260 else "🔴")
         ll = getattr(self.bot, "lavalink", None)
@@ -375,13 +403,18 @@ class UtilityCog(commands.Cog):
                 ll_bit += f" · `{ping_ms}ms`"
             audio_line = f"Lavalink **{ll_bit}**"
         embed = info_embed(
-            "Pong!",
+            translate("util_pong_f62cc4", locale=loc),
             (
-                f"### {dot} Gateway Latency: **{latency_ms}ms**\n"
-                f"-# {audio_line}  ·  "
-                f"Servers **{len(self.bot.guilds)}**  ·  "
-                f"Players **{self.bot.players.active_count()}**  ·  "
-                f"Queued **{self.bot.players.total_queued_count()}**"
+                translate(
+                    "util_gateway_latency_ms_servers_players_647501",
+                    locale=loc,
+                    dot=dot,
+                    latency_ms=latency_ms,
+                    audio_line=audio_line,
+                    v3=len(self.bot.guilds),
+                    v4=self.bot.players.active_count(),
+                    v5=self.bot.players.total_queued_count(),
+                )
             ),
         )
         await interaction.response.send_message(embed=embed)
@@ -392,6 +425,7 @@ class UtilityCog(commands.Cog):
     )
     @app_commands.default_permissions(manage_guild=True)
     async def diagnostics_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return
         if not (
@@ -399,7 +433,10 @@ class UtilityCog(commands.Cog):
             or interaction.user.guild_permissions.manage_guild
         ):
             await interaction.response.send_message(
-                embed=error_embed("Permission Denied", "Manage Server permission required."),
+                embed=error_embed(
+                    translate("sett_permission_denied_244fbf", locale=loc),
+                    translate("util_manage_server_permission_required_4ca627", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -446,7 +483,9 @@ class UtilityCog(commands.Cog):
         if hints:
             lines.append("\n-# " + "  ·  ".join(hints))
         await interaction.response.send_message(
-            embed=info_embed("Szeckbot System Diagnostics", "\n".join(lines)),
+            embed=info_embed(
+                translate("util_szeckbot_system_diagnostics_705c47", locale=loc), "\n".join(lines)
+            ),
             ephemeral=True,
         )
 
@@ -455,6 +494,7 @@ class UtilityCog(commands.Cog):
         description="View active orchestra bot instances and invite worker bots for extra voice channels",
     )
     async def instances_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         statuses = self.bot.orchestrator.status_list(guild_id=interaction.guild.id)
@@ -467,7 +507,7 @@ class UtilityCog(commands.Cog):
                 f"**#{st.bot_index} {st.role}** — `{st.status}` | Players: `{st.active_players}`{vc_txt}{inv_txt}{err_txt}"
             )
         embed = info_embed(
-            f"Bot Orchestra ({len(statuses)} instance(s))",
+            translate("util_bot_orchestra_instance_s_3898b3", locale=loc, v0=len(statuses)),
             "\n".join(lines) if lines else "Single primary instance configured.",
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -477,6 +517,7 @@ class UtilityCog(commands.Cog):
         description="Launch the Szeckbot Discord Activity listen-together experience",
     )
     async def activity_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         activity_url = f"{self.bot.config.public_url}/activity"
         try:
             await interaction.response.launch_activity()
@@ -485,10 +526,13 @@ class UtilityCog(commands.Cog):
             if interaction.response.is_done():
                 return
             embed = info_embed(
-                "Szeckbot Companion & Activity",
+                translate("util_szeckbot_companion_activity_96e23c", locale=loc),
                 (
-                    "Open the Szeckbot Activity directly from the Voice Channel **Activities** launcher, "
-                    f"or visit the Companion Web Console:\n{activity_url}"
+                    translate(
+                        "util_open_the_szeckbot_activity_directly_d9ab29",
+                        locale=loc,
+                        activity_url=activity_url,
+                    )
                 ),
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -505,6 +549,7 @@ class StatsCog(
         name="bot", description="Show Szeckbot uptime, memory, latency, and component versions"
     )
     async def runtime_stats_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         uptime_secs = int(max(0.0, time.monotonic() - self.bot.started_at))
         rss_mb = _get_peak_rss_mb()
         rss_text = f"{rss_mb:.1f} MiB" if rss_mb is not None else "n/a"
@@ -519,16 +564,22 @@ class StatsCog(
             ll_summary = f"{ll_h.healthy_nodes}/{ll_h.node_count} ready"
 
         embed = info_embed(
-            "Szeckbot Runtime Stats",
-            f"**Uptime:** {format_duration(uptime_secs)}\n"
-            f"**Gateway Latency:** {latency_ms}ms\n"
-            f"**SQLite Latency:** {db_ms:.2f}ms\n"
-            f"**Guilds:** {len(self.bot.guilds)}\n"
-            f"**Active Voice Players:** {self.bot.players.active_count()}\n"
-            f"**Audio Backend:** `{self.bot.config.audio_backend}` (Lavalink: {ll_summary})\n"
-            f"**FFmpeg Slots:** {active_ffmpeg_count()}/{get_ffmpeg_cap()}\n"
-            f"**Queued Tracks:** {self.bot.players.total_queued_count()}\n"
-            f"**Peak Memory (RSS):** {rss_text}",
+            translate("util_szeckbot_runtime_stats_e5c58d", locale=loc),
+            translate(
+                "util_uptime_gateway_latency_ms_sqlite_06c35d",
+                locale=loc,
+                v0=format_duration(uptime_secs),
+                latency_ms=latency_ms,
+                v2=f"{db_ms:.2f}",
+                v3=len(self.bot.guilds),
+                v4=self.bot.players.active_count(),
+                v5=self.bot.config.audio_backend,
+                ll_summary=ll_summary,
+                v7=active_ffmpeg_count(),
+                v8=get_ffmpeg_cap(),
+                v9=self.bot.players.total_queued_count(),
+                rss_text=rss_text,
+            ),
         )
         if metrics is not None:
             embed.add_field(
@@ -559,12 +610,16 @@ class StatsCog(
         description="Show top tracks, top artists, and total playtime for this server",
     )
     async def server_stats_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         summary = await self.bot.history_repo.get_guild_stats(interaction.guild.id)
         if summary.total_plays == 0:
             await interaction.response.send_message(
-                embed=info_embed("Server Listening Stats", "No tracks played in this server yet.")
+                embed=info_embed(
+                    translate("util_server_listening_stats_791a84", locale=loc),
+                    translate("util_no_tracks_played_in_this_9b614b", locale=loc),
+                )
             )
             return
         medals = ("🥇", "🥈", "🥉")
@@ -584,8 +639,13 @@ class StatsCog(
         )
 
         embed = info_embed(
-            f"Listening Analytics — {interaction.guild.name}",
-            f"-# **{summary.total_plays}** plays  ·  **{format_duration(summary.total_duration_seconds)}** total listen time",
+            translate("util_listening_analytics_199846", locale=loc, v0=interaction.guild.name),
+            translate(
+                "util_plays_total_listen_time_7bdd1d",
+                locale=loc,
+                v0=summary.total_plays,
+                v1=format_duration(summary.total_duration_seconds),
+            ),
         )
         if interaction.guild.icon:
             embed.set_thumbnail(url=interaction.guild.icon.url)
@@ -597,11 +657,15 @@ class StatsCog(
         name="me", description="Show your personal top tracks, top artists, and playtime"
     )
     async def me_stats_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guild_id = interaction.guild.id if interaction.guild else None
         summary = await self.bot.history_repo.get_user_stats(interaction.user.id, guild_id=guild_id)
         if summary.total_plays == 0:
             await interaction.response.send_message(
-                embed=info_embed("Your Listening Stats", "You have not queued any tracks yet."),
+                embed=info_embed(
+                    translate("util_your_listening_stats_343173", locale=loc),
+                    translate("util_you_have_not_queued_any_1b2823", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -625,11 +689,17 @@ class StatsCog(
             interaction.user.id, guild_id=guild_id
         )
         embed = info_embed(
-            f"Listening Analytics — {interaction.user.display_name}",
+            translate(
+                "util_listening_analytics_199846", locale=loc, v0=interaction.user.display_name
+            ),
             (
-                f"-# **{summary.total_plays}** plays  ·  "
-                f"**{format_duration(summary.total_duration_seconds)}** listen time  ·  "
-                f"**{streak}d** streak"
+                translate(
+                    "util_plays_listen_time_d_streak_021249",
+                    locale=loc,
+                    v0=summary.total_plays,
+                    v1=format_duration(summary.total_duration_seconds),
+                    streak=streak,
+                )
             ),
         )
         embed.set_thumbnail(url=interaction.user.display_avatar.url)
@@ -648,12 +718,13 @@ class LavalinkCog(
         super().__init__()
 
     async def _require_owner(self, interaction: discord.Interaction) -> bool:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if await is_bot_owner_async(self.bot, interaction.user.id):
             return True
         await interaction.response.send_message(
             embed=error_embed(
-                "Owner Only",
-                "Only the bot application owner can control Lavalink nodes.",
+                translate("util_owner_only_f6f3fe", locale=loc),
+                translate("util_only_the_bot_application_owner_a1fc72", locale=loc),
             ),
             ephemeral=True,
         )
@@ -690,6 +761,7 @@ class LavalinkCog(
         name="status", description="Show active audio backend and Lavalink pool summary"
     )
     async def status_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         ll = getattr(self.bot, "lavalink", None)
         backend_mode = self.bot.config.audio_backend
         player = self.bot.players.for_interaction(interaction) if interaction.guild else None
@@ -697,13 +769,14 @@ class LavalinkCog(
 
         if ll is None or not ll.configured:
             embed = info_embed(
-                "Lavalink Status",
+                translate("util_lavalink_status_4f54c9", locale=loc),
                 (
-                    f"**Configured Mode:** `{backend_mode}`\n"
-                    f"**Active Backend Here:** `{active_here}`\n"
-                    "**Nodes:** None configured.\n\n"
-                    "Set `SZECKBOT_LAVALINK_NODES` and `SZECKBOT_AUDIO_BACKEND=lavalink` (or `auto`) "
-                    "to route playback directly through Lavalink v4.2+."
+                    translate(
+                        "util_configured_mode_active_backend_here_c2b5ba",
+                        locale=loc,
+                        backend_mode=backend_mode,
+                        active_here=active_here,
+                    )
                 ),
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -731,17 +804,21 @@ class LavalinkCog(
                 "\n\n-# Tip: Use `/lavalink clearcooldown` to reset cooldowns, "
                 "or enable `remoteCipher` (`yt-cipher`) if YouTube deciphering fails."
             )
-        embed = info_embed("Lavalink Pool Status", body)
+        embed = info_embed(translate("util_lavalink_pool_status_4b17b0", locale=loc), body)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="nodes", description="List every configured Lavalink node with load, ping, and plugins"
     )
     async def nodes_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         ll = getattr(self.bot, "lavalink", None)
         if ll is None or not ll.configured:
             await interaction.response.send_message(
-                embed=info_embed("Lavalink Nodes", "No Lavalink nodes are configured."),
+                embed=info_embed(
+                    translate("util_lavalink_nodes_9e2de8", locale=loc),
+                    translate("util_no_lavalink_nodes_are_configured_85b9af", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -775,7 +852,10 @@ class LavalinkCog(
             if node.get("lastError"):
                 lines.append(f"-# Last Error: `{str(node['lastError'])[:140]}`")
         await interaction.response.send_message(
-            embed=info_embed("Lavalink Nodes", "\n\n".join(lines) or "No nodes."),
+            embed=info_embed(
+                translate("util_lavalink_nodes_9e2de8", locale=loc),
+                "\n\n".join(lines) or "No nodes.",
+            ),
             ephemeral=True,
         )
 
@@ -796,18 +876,25 @@ class LavalinkCog(
         draining: bool = True,
         migrate: bool = False,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_owner(interaction):
             return
         ll = getattr(self.bot, "lavalink", None)
         if ll is None or not ll.configured:
             await interaction.response.send_message(
-                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                embed=error_embed(
+                    translate("util_lavalink_unavailable_648789", locale=loc),
+                    translate("util_no_lavalink_nodes_are_configured_85b9af", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if not ll.set_draining(node, draining=draining):
             await interaction.response.send_message(
-                embed=error_embed("Node Not Found", f"Unknown Lavalink node `{node}`."),
+                embed=error_embed(
+                    translate("util_node_not_found_5011db", locale=loc),
+                    translate("util_unknown_lavalink_node_97cb6d", locale=loc, node=node),
+                ),
                 ephemeral=True,
             )
             return
@@ -820,7 +907,9 @@ class LavalinkCog(
                 f"`{result['failed']}` failed (targets: `{targets}`)"
             )
         await interaction.response.send_message(
-            embed=info_embed("Lavalink Node Updated", "\n".join(details)),
+            embed=info_embed(
+                translate("util_lavalink_node_updated_03603f", locale=loc), "\n".join(details)
+            ),
             ephemeral=True,
         )
 
@@ -831,19 +920,26 @@ class LavalinkCog(
     @app_commands.describe(node="Source Lavalink node name")
     @app_commands.autocomplete(node=_node_name_autocomplete)
     async def migrate_cmd(self, interaction: discord.Interaction, node: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_owner(interaction):
             return
         ll = getattr(self.bot, "lavalink", None)
         if ll is None or not ll.configured:
             await interaction.response.send_message(
-                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                embed=error_embed(
+                    translate("util_lavalink_unavailable_648789", locale=loc),
+                    translate("util_no_lavalink_nodes_are_configured_85b9af", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         result = await ll.migrate_node_guilds(node, mark_draining=False)
         if result.get("error") == "node_not_found":
             await interaction.response.send_message(
-                embed=error_embed("Node Not Found", f"Unknown Lavalink node `{node}`."),
+                embed=error_embed(
+                    translate("util_node_not_found_5011db", locale=loc),
+                    translate("util_unknown_lavalink_node_97cb6d", locale=loc, node=node),
+                ),
                 ephemeral=True,
             )
             return
@@ -855,9 +951,9 @@ class LavalinkCog(
             f"**Targets:** `{targets}`"
         )
         embed = (
-            info_embed("Lavalink Migration Complete", msg)
+            info_embed(translate("util_lavalink_migration_complete_2e819d", locale=loc), msg)
             if result["ok"]
-            else error_embed("Lavalink Migration Partial", msg)
+            else error_embed(translate("util_lavalink_migration_partial_05efb8", locale=loc), msg)
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -868,25 +964,34 @@ class LavalinkCog(
     @app_commands.describe(node="Target Lavalink node name")
     @app_commands.autocomplete(node=_node_name_autocomplete)
     async def reconnect_cmd(self, interaction: discord.Interaction, node: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_owner(interaction):
             return
         ll = getattr(self.bot, "lavalink", None)
         if ll is None or not ll.configured:
             await interaction.response.send_message(
-                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                embed=error_embed(
+                    translate("util_lavalink_unavailable_648789", locale=loc),
+                    translate("util_no_lavalink_nodes_are_configured_85b9af", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if not await ll.reconnect_node(node):
             await interaction.response.send_message(
-                embed=error_embed("Node Not Found", f"Unknown Lavalink node `{node}`."),
+                embed=error_embed(
+                    translate("util_node_not_found_5011db", locale=loc),
+                    translate("util_unknown_lavalink_node_97cb6d", locale=loc, node=node),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
             embed=info_embed(
-                "Lavalink Reconnect Triggered",
-                f"Backoff reset and WebSocket reconnect initiated for `{node}`.",
+                translate("util_lavalink_reconnect_triggered_845763", locale=loc),
+                translate(
+                    "util_backoff_reset_and_websocket_reconnect_f7056c", locale=loc, node=node
+                ),
             ),
             ephemeral=True,
         )
@@ -900,12 +1005,16 @@ class LavalinkCog(
     async def clearcooldown_cmd(
         self, interaction: discord.Interaction, provider: str | None = None
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_owner(interaction):
             return
         ll = getattr(self.bot, "lavalink", None)
         if ll is None or not ll.configured:
             await interaction.response.send_message(
-                embed=error_embed("Lavalink Unavailable", "No Lavalink nodes are configured."),
+                embed=error_embed(
+                    translate("util_lavalink_unavailable_648789", locale=loc),
+                    translate("util_no_lavalink_nodes_are_configured_85b9af", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -916,7 +1025,7 @@ class LavalinkCog(
             else "No matching active provider cooldowns."
         )
         await interaction.response.send_message(
-            embed=info_embed("Lavalink Cooldowns", summary),
+            embed=info_embed(translate("util_lavalink_cooldowns_0e6948", locale=loc), summary),
             ephemeral=True,
         )
 

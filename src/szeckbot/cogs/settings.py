@@ -11,7 +11,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.i18n import LOCALE_NAMES, SUPPORTED_LOCALES, resolve_user_locale, translate
+from szeckbot.i18n import (
+    LOCALE_NAMES,
+    SUPPORTED_LOCALES,
+    resolve_interaction_locale,
+    resolve_user_locale,
+    translate,
+)
 from szeckbot.providers.registry import DEFAULT_PROVIDERS
 from szeckbot.security.moderation import (
     log_audit_event,
@@ -66,9 +72,13 @@ class SettingsCog(
         super().__init__()
 
     async def _require_manage_guild(self, interaction: discord.Interaction) -> bool:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message(
-                embed=error_embed("Server Only", "Settings can only be edited inside a server."),
+                embed=error_embed(
+                    translate("server_only_title", locale=loc),
+                    translate("sett_settings_can_only_be_edited_f75cd9", locale=loc),
+                ),
                 ephemeral=True,
             )
             return False
@@ -76,7 +86,8 @@ class SettingsCog(
         if not (perms.administrator or perms.manage_guild):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Denied", "You need the **Manage Server** permission."
+                    translate("sett_permission_denied_244fbf", locale=loc),
+                    translate("sett_you_need_the_manage_server_d5c1e8", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -85,6 +96,7 @@ class SettingsCog(
 
     @app_commands.command(name="view", description="Show all current server settings")
     async def view_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         s = await self.bot.settings_repo.get_settings(interaction.guild.id)
@@ -107,8 +119,14 @@ class SettingsCog(
             return "✅ On" if flag else "⭘ Off"
 
         embed = info_embed(
-            f"Server Settings — {interaction.guild.name}",
-            f"-# Language `{s.locale}`  ·  Player `{s.player_style}`  ·  Blocked Terms **{blocked_count}**",
+            translate("sett_server_settings_d82bcd", locale=loc, v0=interaction.guild.name),
+            translate(
+                "sett_language_player_blocked_terms_8bfb94",
+                locale=loc,
+                v0=s.locale,
+                v1=s.player_style,
+                blocked_count=blocked_count,
+            ),
         )
         if interaction.guild.icon:
             embed.set_thumbnail(url=interaction.guild.icon.url)
@@ -161,13 +179,16 @@ class SettingsCog(
     async def dj_role_cmd(
         self, interaction: discord.Interaction, role: discord.Role | None = None
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
             interaction.guild.id, dj_role_id=role.id if role else None
         )
         msg = f"DJ role set to {role.mention}." if role else "DJ role cleared."
-        await interaction.response.send_message(embed=success_embed("Settings Updated", msg))
+        await interaction.response.send_message(
+            embed=success_embed(translate("settings_updated", locale=loc), msg)
+        )
 
     @app_commands.command(
         name="request-channel",
@@ -176,19 +197,14 @@ class SettingsCog(
     async def request_channel_cmd(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         if channel is not None and not getattr(self.bot.intents, "message_content", False):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Message Content Intent Required",
-                    "Dedicated request channels read ordinary chat messages, so Discord's "
-                    "**Message Content Intent** must be enabled.\n"
-                    "1. Open the Discord Developer Portal → your application → **Bot** → "
-                    "**Privileged Gateway Intents**.\n"
-                    "2. Enable **Message Content Intent** and save.\n"
-                    "3. Set `SZECKBOT_MESSAGE_CONTENT_INTENT=true` in `.env` and restart Szeckbot.\n"
-                    "Then run `/settings request-channel` again.",
+                    translate("sett_message_content_intent_required_abb0b0", locale=loc),
+                    translate("sett_dedicated_request_channels_read_ordinary_6d2e43", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -202,15 +218,18 @@ class SettingsCog(
             await self.bot.ensure_request_channel_panel(interaction.guild.id, channel)
             await interaction.followup.send(
                 embed=success_embed(
-                    "Request Channel Configured",
-                    f"Pinned the live Now-Playing panel in {channel.mention}. Users can type song names or links directly there.",
+                    translate("sett_request_channel_configured_8fd39a", locale=loc),
+                    translate(
+                        "sett_pinned_the_live_now_playing_5ad81e", locale=loc, v0=channel.mention
+                    ),
                 )
             )
         else:
             await self.bot.settings_repo.set_now_playing_message(interaction.guild.id, None, None)
             await interaction.followup.send(
                 embed=info_embed(
-                    "Request Channel Cleared", "Dedicated request channel mode disabled."
+                    translate("sett_request_channel_cleared_35be24", locale=loc),
+                    translate("sett_dedicated_request_channel_mode_disabled_6a2ef6", locale=loc),
                 )
             )
 
@@ -218,22 +237,30 @@ class SettingsCog(
     async def default_volume_cmd(
         self, interaction: discord.Interaction, volume: app_commands.Range[int, 0, 200]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, default_volume=volume)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Default volume set to **{volume}%**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_default_volume_set_to_9752df", locale=loc, volume=volume),
+            )
         )
 
     @app_commands.command(name="max_queue_size", description="Set maximum queued tracks (10-2000)")
     async def max_queue_size_cmd(
         self, interaction: discord.Interaction, size: app_commands.Range[int, 10, 2000]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, max_queue_size=size)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Max queue size set to **{size}** tracks.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_max_queue_size_set_to_6d2ad5", locale=loc, size=size),
+            )
         )
 
     @app_commands.command(
@@ -242,6 +269,7 @@ class SettingsCog(
     async def max_track_duration_cmd(
         self, interaction: discord.Interaction, minutes: app_commands.Range[int, 0, 720]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
@@ -249,7 +277,10 @@ class SettingsCog(
         )
         label = "Unlimited" if minutes == 0 else f"{minutes} minutes"
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Max track duration set to **{label}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_max_track_duration_set_to_3bec67", locale=loc, label=label),
+            )
         )
 
     @app_commands.command(
@@ -259,24 +290,32 @@ class SettingsCog(
     async def inactivity_timeout_cmd(
         self, interaction: discord.Interaction, seconds: app_commands.Range[int, 30, 3600]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
             interaction.guild.id, inactivity_timeout=seconds
         )
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Inactivity timeout set to **{seconds}s**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_inactivity_timeout_set_to_s_e0c1a0", locale=loc, seconds=seconds),
+            )
         )
 
     @app_commands.command(
         name="autoplay_default", description="Set whether autoplay radio starts enabled by default"
     )
     async def autoplay_default_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, autoplay_default=enabled)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Default autoplay set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_default_autoplay_set_to_df4b61", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
@@ -285,55 +324,75 @@ class SettingsCog(
     async def vote_skip_ratio_cmd(
         self, interaction: discord.Interaction, percent: app_commands.Range[int, 10, 100]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
             interaction.guild.id, vote_skip_ratio=percent / 100.0
         )
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Vote-skip ratio set to **{percent}%**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_vote_skip_ratio_set_to_6cf2ae", locale=loc, percent=percent),
+            )
         )
 
     @app_commands.command(
         name="fair_queue", description="Toggle round-robin fair-play queue ordering"
     )
     async def fair_queue_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, fair_queue=enabled)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Fair-Play Queue set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_fair_play_queue_set_to_b463d2", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
         name="stay_24_7", description="Toggle 24/7 mode (disables inactivity disconnects)"
     )
     async def stay_24_7_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, stay_24_7=enabled)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"24/7 mode set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_24_7_mode_set_to_89eea1", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(name="announce_tracks", description="Toggle track announcement updates")
     async def announce_tracks_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, announce_tracks=enabled)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Announce tracks set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_announce_tracks_set_to_efd48e", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
         name="loudnorm", description="Toggle EBU R128 loudness normalization by default"
     )
     async def loudnorm_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, loudnorm=enabled)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Default loudnorm set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_default_loudnorm_set_to_6b9bbe", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
@@ -341,11 +400,15 @@ class SettingsCog(
         description="Toggle SponsorBlock non-music segment skipping for YouTube tracks",
     )
     async def sponsorblock_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, sponsorblock=enabled)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"SponsorBlock skipping set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_sponsorblock_skipping_set_to_6a45b1", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
@@ -362,11 +425,15 @@ class SettingsCog(
     async def autoplay_mode_cmd(
         self, interaction: discord.Interaction, mode: app_commands.Choice[str]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, autoplay_mode=mode.value)
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Autoplay mode set to **{mode.name}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_autoplay_mode_set_to_67814f", locale=loc, v0=mode.name),
+            )
         )
 
     @app_commands.command(
@@ -375,6 +442,7 @@ class SettingsCog(
     async def crossfade_cmd(
         self, interaction: discord.Interaction, seconds: app_commands.Range[float, 0.0, 5.0]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         if not math.isfinite(float(seconds)):
@@ -394,7 +462,10 @@ class SettingsCog(
         )
         label = "Off" if rounded <= 0.05 else f"{rounded:.1f}s"
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Track fade-in transition set to **{label}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_track_fade_in_transition_set_a3cac3", locale=loc, label=label),
+            )
         )
 
     @app_commands.command(
@@ -404,6 +475,7 @@ class SettingsCog(
     async def user_queue_limit_cmd(
         self, interaction: discord.Interaction, limit: app_commands.Range[int, 0, 100]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
@@ -411,7 +483,10 @@ class SettingsCog(
         )
         label = "Unlimited" if limit == 0 else f"{limit} tracks"
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Per-user queue limit set to **{label}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_per_user_queue_limit_set_d8ba29", locale=loc, label=label),
+            )
         )
 
     @app_commands.command(
@@ -419,6 +494,7 @@ class SettingsCog(
         description="Restrict adding tracks to DJs and server managers only",
     )
     async def dj_only_queue_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, dj_only_queue=enabled)
@@ -430,7 +506,10 @@ class SettingsCog(
             actor_id=interaction.user.id,
         )
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"DJ-Only queue mode set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_dj_only_queue_mode_set_b04fac", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
@@ -447,6 +526,7 @@ class SettingsCog(
         enabled: str | None = None,
         disabled: str | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         updates: dict[str, str] = {}
@@ -460,8 +540,13 @@ class SettingsCog(
             if unknown:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Unknown Source Key",
-                        f"Unsupported key(s): {', '.join(unknown)}. Valid: {', '.join(sorted(DEFAULT_PROVIDERS))}",
+                        translate("sett_unknown_source_key_3acb7a", locale=loc),
+                        translate(
+                            "sett_unsupported_key_s_valid_ca895a",
+                            locale=loc,
+                            v0=", ".join(unknown),
+                            v1=", ".join(sorted(DEFAULT_PROVIDERS)),
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -476,8 +561,13 @@ class SettingsCog(
             if unknown_d:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Unknown Source Key",
-                        f"Unsupported key(s): {', '.join(unknown_d)}. Valid: {', '.join(sorted(DEFAULT_PROVIDERS))}",
+                        translate("sett_unknown_source_key_3acb7a", locale=loc),
+                        translate(
+                            "sett_unsupported_key_s_valid_ca895a",
+                            locale=loc,
+                            v0=", ".join(unknown_d),
+                            v1=", ".join(sorted(DEFAULT_PROVIDERS)),
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -494,8 +584,13 @@ class SettingsCog(
         )
         await interaction.response.send_message(
             embed=success_embed(
-                "Source Policy Updated",
-                f"**Allowed:** `{s.enabled_sources or 'All'}`\n**Blocked:** `{s.disabled_sources or 'None'}`",
+                translate("sett_source_policy_updated_1fa068", locale=loc),
+                translate(
+                    "sett_allowed_blocked_99d2ae",
+                    locale=loc,
+                    v0=s.enabled_sources or "All",
+                    v1=s.disabled_sources or "None",
+                ),
             )
         )
 
@@ -517,6 +612,7 @@ class SettingsCog(
         action: app_commands.Choice[str],
         term: str | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         s = await self.bot.settings_repo.get_settings(interaction.guild.id)
@@ -525,7 +621,10 @@ class SettingsCog(
         if action.value == "list":
             body = ", ".join(f"`{w}`" for w in words) if words else "Blocklist is empty."
             await interaction.response.send_message(
-                embed=info_embed(f"Blocked Terms ({len(words)})", body), ephemeral=True
+                embed=info_embed(
+                    translate("sett_blocked_terms_37dffd", locale=loc, v0=len(words)), body
+                ),
+                ephemeral=True,
             )
             return
         if action.value == "clear":
@@ -540,14 +639,20 @@ class SettingsCog(
                 actor_id=interaction.user.id,
             )
             await interaction.response.send_message(
-                embed=success_embed("Blocklist Cleared", "Removed all blocked terms.")
+                embed=success_embed(
+                    translate("sett_blocklist_cleared_8063a8", locale=loc),
+                    translate("sett_removed_all_blocked_terms_23360b", locale=loc),
+                )
             )
             return
 
         clean = (term or "").strip().lower()[:64]
         if not clean:
             await interaction.response.send_message(
-                embed=error_embed("Term Required", "Provide a word or phrase to add or remove."),
+                embed=error_embed(
+                    translate("sett_term_required_6a8386", locale=loc),
+                    translate("sett_provide_a_word_or_phrase_6a71d4", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -566,7 +671,10 @@ class SettingsCog(
                 actor_id=interaction.user.id,
             )
             await interaction.response.send_message(
-                embed=success_embed("Blocklist Updated", f"Added `{clean}` (`{len(words)}` total).")
+                embed=success_embed(
+                    translate("sett_blocklist_updated_9e0405", locale=loc),
+                    translate("sett_added_total_e706f0", locale=loc, clean=clean, v1=len(words)),
+                )
             )
             return
 
@@ -576,7 +684,10 @@ class SettingsCog(
         )
         await interaction.response.send_message(
             embed=success_embed(
-                "Blocklist Updated", f"Removed `{clean}` (`{len(updated)}` remaining)."
+                translate("sett_blocklist_updated_9e0405", locale=loc),
+                translate(
+                    "sett_removed_remaining_7cfb9b", locale=loc, clean=clean, v1=len(updated)
+                ),
             )
         )
 
@@ -597,6 +708,7 @@ class SettingsCog(
         action: app_commands.Choice[str],
         channel: discord.TextChannel | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         if action.value == "clear":
@@ -605,13 +717,17 @@ class SettingsCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Channel Whitelist Cleared", "Music commands allowed in all channels."
+                    translate("sett_channel_whitelist_cleared_1ec4e4", locale=loc),
+                    translate("sett_music_commands_allowed_in_all_847d15", locale=loc),
                 )
             )
             return
         if channel is None:
             await interaction.response.send_message(
-                embed=error_embed("Channel Required", "Select a text channel to add or remove."),
+                embed=error_embed(
+                    translate("sett_channel_required_4472c5", locale=loc),
+                    translate("sett_select_a_text_channel_to_aae93c", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -627,7 +743,10 @@ class SettingsCog(
         )
         summary = ", ".join(f"<#{cid}>" for cid in sorted(allowed)) if allowed else "All channels"
         await interaction.response.send_message(
-            embed=success_embed("Allowed Channels Updated", f"Active whitelist: {summary}")
+            embed=success_embed(
+                translate("sett_allowed_channels_updated_783bff", locale=loc),
+                translate("sett_active_whitelist_d8fbc4", locale=loc, summary=summary),
+            )
         )
 
     @app_commands.command(
@@ -636,6 +755,7 @@ class SettingsCog(
     async def audit_channel_cmd(
         self, interaction: discord.Interaction, channel: discord.TextChannel | None = None
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
@@ -644,12 +764,15 @@ class SettingsCog(
         msg = (
             f"Audit log channel set to {channel.mention}." if channel else "Audit logging disabled."
         )
-        await interaction.response.send_message(embed=success_embed("Audit Channel Updated", msg))
+        await interaction.response.send_message(
+            embed=success_embed(translate("sett_audit_channel_updated_2f159c", locale=loc), msg)
+        )
 
     @app_commands.command(
         name="soundboard", description="Enable or disable the server soundboard clips feature"
     )
     async def soundboard_cmd(self, interaction: discord.Interaction, enabled: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(
@@ -663,7 +786,10 @@ class SettingsCog(
             actor_id=interaction.user.id,
         )
         await interaction.response.send_message(
-            embed=success_embed("Settings Updated", f"Server soundboard set to **{enabled}**.")
+            embed=success_embed(
+                translate("settings_updated", locale=loc),
+                translate("sett_server_soundboard_set_to_999eeb", locale=loc, enabled=enabled),
+            )
         )
 
     @app_commands.command(
@@ -719,13 +845,14 @@ class SettingsCog(
     async def player_style_cmd(
         self, interaction: discord.Interaction, style: app_commands.Choice[str]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if not await self._require_manage_guild(interaction) or interaction.guild is None:
             return
         await self.bot.settings_repo.update_settings(interaction.guild.id, player_style=style.value)
         await interaction.response.send_message(
             embed=success_embed(
-                "Settings Updated",
-                f"Now-Playing player style set to **{style.name}**.",
+                translate("settings_updated", locale=loc),
+                translate("sett_now_playing_player_style_set_132a9a", locale=loc, v0=style.name),
             )
         )
 

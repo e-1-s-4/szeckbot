@@ -13,7 +13,7 @@ from discord.ext import commands
 
 from szeckbot.audio.queue import QueuedTrack
 from szeckbot.db.repositories import TrackInput
-from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import PlaylistResolution, ProviderError, TrackMetadata
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import error_embed, info_embed, success_embed
@@ -72,6 +72,7 @@ class PlaylistCog(
         name: str,
         visibility: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         vis = visibility.value if visibility else "private"
@@ -81,19 +82,22 @@ class PlaylistCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Playlist Created",
-                    f"Created **{pl.name}** (`{pl.visibility}`).",
+                    translate("play_playlist_created_0be315", locale=loc),
+                    translate("play_created_1ff8db", locale=loc, v0=pl.name, v1=pl.visibility),
                 )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Could Not Create Playlist", str(exc)),
+                embed=error_embed(
+                    translate("play_could_not_create_playlist_957832", locale=loc), str(exc)
+                ),
                 ephemeral=True,
             )
 
     @app_commands.command(name="delete", description="Delete one of your playlists")
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
     async def delete_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         deleted = await self.bot.playlist_repo.delete_playlist(
@@ -101,17 +105,24 @@ class PlaylistCog(
         )
         if deleted:
             await interaction.response.send_message(
-                embed=info_embed("Playlist Deleted", f"Deleted playlist **{name}**.")
+                embed=info_embed(
+                    translate("play_playlist_deleted_ceea2f", locale=loc),
+                    translate("play_deleted_playlist_bb66c6", locale=loc, name=name),
+                )
             )
         else:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"You do not own a playlist named **{name}**."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_you_do_not_own_a_390672", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
 
     @app_commands.command(name="rename", description="Rename one of your playlists")
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
     async def rename_cmd(self, interaction: discord.Interaction, name: str, new_name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         try:
@@ -119,11 +130,14 @@ class PlaylistCog(
                 interaction.guild.id, interaction.user.id, name, new_name
             )
             await interaction.response.send_message(
-                embed=success_embed("Playlist Renamed", f"Renamed to **{pl.name}**.")
+                embed=success_embed(
+                    translate("play_playlist_renamed_eb3f82", locale=loc),
+                    translate("play_renamed_to_3d3179", locale=loc, v0=pl.name),
+                )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Rename Failed", str(exc)),
+                embed=error_embed(translate("play_rename_failed_420ac7", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -143,6 +157,7 @@ class PlaylistCog(
         name: str,
         visibility: app_commands.Choice[str],
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         try:
@@ -151,13 +166,13 @@ class PlaylistCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Visibility Updated",
-                    f"**{pl.name}** is now **{pl.visibility}**.",
+                    translate("play_visibility_updated_7bccb9", locale=loc),
+                    translate("play_is_now_32b338", locale=loc, v0=pl.name, v1=pl.visibility),
                 )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Update Failed", str(exc)),
+                embed=error_embed(translate("play_update_failed_9d4741", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -165,6 +180,7 @@ class PlaylistCog(
         name="list", description="List your playlists and server-shared playlists"
     )
     async def list_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         playlists = await self.bot.playlist_repo.list_accessible_playlists(
@@ -173,7 +189,8 @@ class PlaylistCog(
         if not playlists:
             await interaction.response.send_message(
                 embed=info_embed(
-                    "Playlists", "No playlists yet. Create one with `/playlist create`."
+                    translate("play_playlists_77b69f", locale=loc),
+                    translate("play_no_playlists_yet_create_one_c52baa", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -184,12 +201,15 @@ class PlaylistCog(
             for pl in playlists[:25]
         ]
         await interaction.response.send_message(
-            embed=info_embed("Available Playlists", "\n".join(lines))
+            embed=info_embed(
+                translate("play_available_playlists_5f708a", locale=loc), "\n".join(lines)
+            )
         )
 
     @app_commands.command(name="view", description="View tracks inside a playlist")
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
     async def view_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -197,14 +217,20 @@ class PlaylistCog(
         )
         if pl is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_playlist_not_found_b4f5cd", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
         items = await self.bot.playlist_repo.get_items(pl.id)
         if not items:
             await interaction.response.send_message(
-                embed=info_embed(f"Playlist: {pl.name}", "This playlist is empty.")
+                embed=info_embed(
+                    translate("play_playlist_92fcf1", locale=loc, v0=pl.name),
+                    translate("play_this_playlist_is_empty_4c4846", locale=loc),
+                )
             )
             return
         lines: list[str] = []
@@ -216,7 +242,9 @@ class PlaylistCog(
         if len(items) > 20:
             lines.append(f"-# ...and **{len(items) - 20}** more track(s)")
         score_note = f"  ·  Score `{pl.vote_score:+d}`" if pl.vote_score != 0 else ""
-        embed = info_embed(f"Playlist: {pl.name}", "\n".join(lines))
+        embed = info_embed(
+            translate("play_playlist_92fcf1", locale=loc, v0=pl.name), "\n".join(lines)
+        )
         embed.set_footer(
             text=f"Szeckbot • {pl.visibility.title()}  ·  {len(items)} track(s){score_note}"
         )
@@ -225,6 +253,7 @@ class PlaylistCog(
     @app_commands.command(name="add", description="Add a song or playlist URL to your playlist")
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
     async def add_cmd(self, interaction: discord.Interaction, name: str, query: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -233,7 +262,8 @@ class PlaylistCog(
         if pl is None or pl.owner_id != interaction.user.id:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", f"You must own playlist **{name}** to edit it."
+                    translate("permission_required", locale=loc),
+                    translate("play_you_must_own_playlist_to_48769e", locale=loc, name=name),
                 ),
                 ephemeral=True,
             )
@@ -243,7 +273,7 @@ class PlaylistCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -256,7 +286,7 @@ class PlaylistCog(
             check_blocked_content(query, settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
+                embed=error_embed(translate("disc_moderation_filter_de2be5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -291,8 +321,8 @@ class PlaylistCog(
             if not inputs:
                 await interaction.followup.send(
                     embed=error_embed(
-                        "Moderation Filter",
-                        "No resolved track(s) passed this server's content filter.",
+                        translate("disc_moderation_filter_de2be5", locale=loc),
+                        translate("play_no_resolved_track_s_passed_d93f10", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -301,13 +331,21 @@ class PlaylistCog(
             note = f" (skipped {blocked_skipped} blocked)" if blocked_skipped else ""
             await interaction.followup.send(
                 embed=success_embed(
-                    "Playlist Updated",
-                    f"Added **{added_cnt}** track(s) to **{pl.name}**{note}.",
+                    translate("play_playlist_updated_e625d0", locale=loc),
+                    translate(
+                        "play_added_track_s_to_feb766",
+                        locale=loc,
+                        added_cnt=added_cnt,
+                        v1=pl.name,
+                        note=note,
+                    ),
                 )
             )
         except (ProviderError, ValueError) as exc:
             await interaction.followup.send(
-                embed=error_embed("Could Not Add Track", str(exc)),
+                embed=error_embed(
+                    translate("play_could_not_add_track_5dac42", locale=loc), str(exc)
+                ),
                 ephemeral=True,
             )
 
@@ -318,6 +356,7 @@ class PlaylistCog(
     async def remove_cmd(
         self, interaction: discord.Interaction, name: str, position: app_commands.Range[int, 1, 500]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -326,7 +365,8 @@ class PlaylistCog(
         if pl is None or pl.owner_id != interaction.user.id:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", f"You must own playlist **{name}** to edit it."
+                    translate("permission_required", locale=loc),
+                    translate("play_you_must_own_playlist_to_48769e", locale=loc, name=name),
                 ),
                 ephemeral=True,
             )
@@ -334,12 +374,18 @@ class PlaylistCog(
         removed = await self.bot.playlist_repo.remove_item(pl.id, position)
         if removed is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"No track at position #{position}."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_no_track_at_position_558266", locale=loc, position=position),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
-            embed=success_embed("Removed Track", f"Removed **{removed.title}** from **{pl.name}**.")
+            embed=success_embed(
+                translate("play_removed_track_c565a8", locale=loc),
+                translate("play_removed_from_689739", locale=loc, v0=removed.title, v1=pl.name),
+            )
         )
 
     @app_commands.command(name="move", description="Reorder a track within your playlist")
@@ -351,6 +397,7 @@ class PlaylistCog(
         from_pos: app_commands.Range[int, 1, 500],
         to_pos: app_commands.Range[int, 1, 500],
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -359,7 +406,8 @@ class PlaylistCog(
         if pl is None or pl.owner_id != interaction.user.id:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", f"You must own playlist **{name}** to edit it."
+                    translate("permission_required", locale=loc),
+                    translate("play_you_must_own_playlist_to_48769e", locale=loc, name=name),
                 ),
                 ephemeral=True,
             )
@@ -368,14 +416,22 @@ class PlaylistCog(
         if not ok:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Invalid Position", "Position is out of bounds for this playlist."
+                    translate("play_invalid_position_e07bfe", locale=loc),
+                    translate("play_position_is_out_of_bounds_9a065b", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
             embed=success_embed(
-                "Track Moved", f"Moved track `#{from_pos}` to `#{to_pos}` in **{pl.name}**."
+                translate("play_track_moved_60f0db", locale=loc),
+                translate(
+                    "play_moved_track_to_in_ba20ae",
+                    locale=loc,
+                    from_pos=from_pos,
+                    to_pos=to_pos,
+                    v2=pl.name,
+                ),
             )
         )
 
@@ -435,14 +491,20 @@ class PlaylistCog(
         )
         if pl is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_playlist_not_found_b4f5cd", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
         items = await self.bot.playlist_repo.get_items(pl.id)
         if not items:
             await interaction.response.send_message(
-                embed=error_embed("Empty Playlist", f"Playlist **{pl.name}** has no tracks."),
+                embed=error_embed(
+                    translate("spotify_empty_playlist_title", locale=loc),
+                    translate("play_playlist_has_no_tracks_a98ef6", locale=loc, v0=pl.name),
+                ),
                 ephemeral=True,
             )
             return
@@ -453,7 +515,7 @@ class PlaylistCog(
         if not items:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Empty Playlist",
+                    translate("spotify_empty_playlist_title", locale=loc),
                     translate("playlist_slice_empty", locale=loc),
                 ),
                 ephemeral=True,
@@ -466,7 +528,7 @@ class PlaylistCog(
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
@@ -544,7 +606,8 @@ class PlaylistCog(
         if not queued:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Cannot Queue", "No tracks from this playlist fit the server queue limits."
+                    translate("play_cannot_queue_d03763", locale=loc),
+                    translate("play_no_tracks_from_this_playlist_b4abe8", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -560,8 +623,15 @@ class PlaylistCog(
         )
         await interaction.followup.send(
             embed=success_embed(
-                "Playlist Queued",
-                f"Successfully {mode_str} **{len(queued)}** tracks from **{pl.name}**.{note}",
+                translate("play_playlist_queued_e4d226", locale=loc),
+                translate(
+                    "play_successfully_tracks_from_591719",
+                    locale=loc,
+                    mode_str=mode_str,
+                    v1=len(queued),
+                    v2=pl.name,
+                    note=note,
+                ),
             )
         )
 
@@ -580,6 +650,7 @@ class PlaylistCog(
         name: str,
         visibility: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
@@ -591,7 +662,10 @@ class PlaylistCog(
 
         if not tracks:
             await interaction.response.send_message(
-                embed=error_embed("Empty Queue", "Nothing is playing or queued to save."),
+                embed=error_embed(
+                    translate("play_empty_queue_62a109", locale=loc),
+                    translate("play_nothing_is_playing_or_queued_5a8a11", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -617,13 +691,19 @@ class PlaylistCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Queue Saved",
-                    f"Saved **{added}** track(s) into playlist **{pl.name}** (`{pl.visibility}`).",
+                    translate("play_queue_saved_e1df77", locale=loc),
+                    translate(
+                        "play_saved_track_s_into_playlist_63eb48",
+                        locale=loc,
+                        added=added,
+                        v1=pl.name,
+                        v2=pl.visibility,
+                    ),
                 )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Save Failed", str(exc)),
+                embed=error_embed(translate("disc_save_failed_c52c35", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -633,6 +713,7 @@ class PlaylistCog(
     )
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
     async def addqueue_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -640,7 +721,10 @@ class PlaylistCog(
         )
         if pl is None or pl.owner_id != interaction.user.id:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"Owned playlist **{name}** not found."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_owned_playlist_not_found_8a2205", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
@@ -652,7 +736,10 @@ class PlaylistCog(
             tracks.extend(player.queue.items)
         if not tracks:
             await interaction.response.send_message(
-                embed=error_embed("Empty Queue", "Nothing is playing or queued to append."),
+                embed=error_embed(
+                    translate("play_empty_queue_62a109", locale=loc),
+                    translate("play_nothing_is_playing_or_queued_52fd51", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -674,13 +761,15 @@ class PlaylistCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Queue Appended",
-                    f"Added **{added}** queued track(s) to **{pl.name}**.",
+                    translate("play_queue_appended_0314f9", locale=loc),
+                    translate(
+                        "play_added_queued_track_s_to_babf52", locale=loc, added=added, v1=pl.name
+                    ),
                 )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Save Failed", str(exc)),
+                embed=error_embed(translate("disc_save_failed_c52c35", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -702,13 +791,14 @@ class PlaylistCog(
         file: discord.Attachment | None = None,
         visibility: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         if not url and file is None:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Missing Source",
-                    "Provide either a supported playlist `url` or upload a JSON/TXT `file`.",
+                    translate("play_missing_source_5abce0", locale=loc),
+                    translate("play_provide_either_a_supported_playlist_601d0d", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -718,7 +808,7 @@ class PlaylistCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -732,7 +822,9 @@ class PlaylistCog(
                 check_blocked_content(url, settings)
             except ValueError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Moderation Filter", str(exc)),
+                    embed=error_embed(
+                        translate("disc_moderation_filter_de2be5", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -806,8 +898,8 @@ class PlaylistCog(
             if not inputs:
                 await interaction.followup.send(
                     embed=error_embed(
-                        "Moderation Filter",
-                        "No resolved track(s) passed this server's content filter.",
+                        translate("disc_moderation_filter_de2be5", locale=loc),
+                        translate("play_no_resolved_track_s_passed_d93f10", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -824,13 +916,19 @@ class PlaylistCog(
             note = f" (skipped {blocked_skipped} blocked)" if blocked_skipped else ""
             await interaction.followup.send(
                 embed=success_embed(
-                    "Playlist Imported",
-                    f"Imported **{added}** track(s) into **{pl.name}**{note}.",
+                    translate("playlist_imported_title", locale=loc),
+                    translate(
+                        "play_imported_track_s_into_7faf3e",
+                        locale=loc,
+                        added=added,
+                        v1=pl.name,
+                        note=note,
+                    ),
                 )
             )
         except (ProviderError, ValueError) as exc:
             await interaction.followup.send(
-                embed=error_embed("Import Failed", str(exc)),
+                embed=error_embed(translate("play_import_failed_4c1ed2", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -851,6 +949,7 @@ class PlaylistCog(
         name: str,
         direction: app_commands.Choice[int],
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -858,7 +957,10 @@ class PlaylistCog(
         )
         if pl is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_playlist_not_found_b4f5cd", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
@@ -867,8 +969,13 @@ class PlaylistCog(
         )
         await interaction.response.send_message(
             embed=success_embed(
-                "Vote Recorded",
-                f"**{pl.name}** now has a community score of **{score:+d}**.",
+                translate("play_vote_recorded_a2605d", locale=loc),
+                translate(
+                    "play_now_has_a_community_score_1df550",
+                    locale=loc,
+                    v0=pl.name,
+                    v1=f"{score:+d}",
+                ),
             )
         )
 
@@ -888,6 +995,7 @@ class PlaylistCog(
         name: str,
         format: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         pl = await self.bot.playlist_repo.get_accessible_playlist(
@@ -895,14 +1003,20 @@ class PlaylistCog(
         )
         if pl is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"Playlist **{name}** not found."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_playlist_not_found_b4f5cd", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
         data = await self.bot.playlist_repo.export_playlist_data(pl.id)
         if data is None:
             await interaction.response.send_message(
-                embed=error_embed("Export Failed", "Playlist data could not be loaded."),
+                embed=error_embed(
+                    translate("play_export_failed_6aa6a7", locale=loc),
+                    translate("play_playlist_data_could_not_be_31c160", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -922,8 +1036,14 @@ class PlaylistCog(
         )
         await interaction.response.send_message(
             embed=success_embed(
-                "Playlist Exported",
-                f"Exported **{pl.name}** (`{data['item_count']}` tracks, `{ext}`).",
+                translate("playlist_exported_title", locale=loc),
+                translate(
+                    "play_exported_tracks_c3f105",
+                    locale=loc,
+                    v0=pl.name,
+                    v1=data["item_count"],
+                    ext=ext,
+                ),
             ),
             file=file,
             ephemeral=True,
@@ -934,6 +1054,7 @@ class PlaylistCog(
     )
     @app_commands.autocomplete(name=_playlist_name_autocomplete)
     async def share_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         try:
@@ -942,14 +1063,16 @@ class PlaylistCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Playlist Share Code",
-                    f"Share code for **{name}**: `{code}`\nOthers can import it with `/playlist join code:{code}`.",
+                    translate("play_playlist_share_code_6f74b2", locale=loc),
+                    translate(
+                        "play_share_code_for_others_can_8538e2", locale=loc, name=name, code=code
+                    ),
                 ),
                 ephemeral=True,
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Share Failed", str(exc)),
+                embed=error_embed(translate("play_share_failed_8a5c67", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -958,6 +1081,7 @@ class PlaylistCog(
     )
     @app_commands.describe(code="Share code (e.g. SZK-A1B2C3)")
     async def join_cmd(self, interaction: discord.Interaction, code: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         try:
@@ -968,13 +1092,18 @@ class PlaylistCog(
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Playlist Cloned",
-                    f"Imported **{cloned.name}** (`{cloned.item_count}` tracks) into your playlists.",
+                    translate("play_playlist_cloned_970ec3", locale=loc),
+                    translate(
+                        "play_imported_tracks_into_your_playlists_6fc740",
+                        locale=loc,
+                        v0=cloned.name,
+                        v1=cloned.item_count,
+                    ),
                 )
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Invalid Code", str(exc)),
+                embed=error_embed(translate("play_invalid_code_98ba7c", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
@@ -1001,7 +1130,8 @@ class FavoritesCog(
             if player.current is None:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "No Track", "Nothing is playing. Pass a `query` or play a track first."
+                        translate("disc_no_track_e394d2", locale=loc),
+                        translate("play_nothing_is_playing_pass_a_fcf673", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -1024,14 +1154,15 @@ class FavoritesCog(
                 else f"**{escape_discord_md(meta.title)}** is already in your favorites."
             )
             await interaction.response.send_message(
-                embed=success_embed("Favorites", msg), ephemeral=True
+                embed=success_embed(translate("play_favorites_07b3e4", locale=loc), msg),
+                ephemeral=True,
             )
             return
 
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
@@ -1041,7 +1172,7 @@ class FavoritesCog(
             check_blocked_content(query, settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
+                embed=error_embed(translate("disc_moderation_filter_de2be5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -1071,9 +1202,15 @@ class FavoritesCog(
                 if saved
                 else f"**{escape_discord_md(meta.title)}** is already in your favorites."
             )
-            await interaction.followup.send(embed=success_embed("Favorites", msg), ephemeral=True)
+            await interaction.followup.send(
+                embed=success_embed(translate("play_favorites_07b3e4", locale=loc), msg),
+                ephemeral=True,
+            )
         except (ProviderError, ValueError) as exc:
-            await interaction.followup.send(embed=error_embed("Failed", str(exc)), ephemeral=True)
+            await interaction.followup.send(
+                embed=error_embed(translate("play_failed_09fef5", locale=loc), str(exc)),
+                ephemeral=True,
+            )
 
     @app_commands.command(
         name="remove", description="Remove a track from your favorites by list number"
@@ -1094,13 +1231,16 @@ class FavoritesCog(
         removed = await self.bot.favorites_repo.remove_favorite_by_index(interaction.user.id, index)
         if removed is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"No favorite at position #{index}."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("play_no_favorite_at_position_2823d2", locale=loc, index=index),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
             embed=info_embed(
-                "Removed Favorite",
+                translate("play_removed_favorite_429345", locale=loc),
                 translate(
                     "favorite_removed",
                     locale=loc,
@@ -1112,12 +1252,13 @@ class FavoritesCog(
 
     @app_commands.command(name="list", description="List your favorite tracks")
     async def list_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=25)
         if not favs:
             await interaction.response.send_message(
                 embed=info_embed(
-                    "Favorites",
-                    "You have no favorite tracks yet. Click ♥ on the Now-Playing panel!",
+                    translate("play_favorites_07b3e4", locale=loc),
+                    translate("play_you_have_no_favorite_tracks_a4a38d", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1129,7 +1270,10 @@ class FavoritesCog(
             safe_a = escape_discord_md(f.artist, fallback="Unknown Artist")
             link = f"[{safe_t}]({f.url})" if f.url.startswith("http") else safe_t
             lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
-        embed = info_embed(f"{interaction.user.display_name}'s Favorites", "\n".join(lines))
+        embed = info_embed(
+            translate("play_s_favorites_33b7b0", locale=loc, v0=interaction.user.display_name),
+            "\n".join(lines),
+        )
         embed.set_thumbnail(url=interaction.user.display_avatar.url)
         embed.set_footer(text=f"Szeckbot • {len(favs)} saved favorite(s)")
         await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -1143,6 +1287,7 @@ class FavoritesCog(
         await self._play_favorites(interaction, shuffle=True)
 
     async def _play_favorites(self, interaction: discord.Interaction, *, shuffle: bool) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -1153,7 +1298,10 @@ class FavoritesCog(
         favs = await self.bot.favorites_repo.list_favorites(interaction.user.id, limit=100)
         if not favs:
             await interaction.response.send_message(
-                embed=error_embed("Empty Favorites", "You have no favorite tracks saved."),
+                embed=error_embed(
+                    translate("play_empty_favorites_646f2c", locale=loc),
+                    translate("play_you_have_no_favorite_tracks_52fc2f", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1165,7 +1313,7 @@ class FavoritesCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -1178,8 +1326,8 @@ class FavoritesCog(
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ-Only Queue",
-                    "This server currently restricts queueing to DJs and server managers.",
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("dj_only_queue_body", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1246,7 +1394,8 @@ class FavoritesCog(
         if not queued:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Cannot Queue", "No favorite tracks fit the server queue limits."
+                    translate("play_cannot_queue_d03763", locale=loc),
+                    translate("play_no_favorite_tracks_fit_the_f96654", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1254,7 +1403,10 @@ class FavoritesCog(
         await interaction.response.defer()
         await player.enqueue_and_play(queued, vc)
         await interaction.followup.send(
-            embed=success_embed("Favorites Queued", f"Queued **{len(queued)}** favorite track(s).")
+            embed=success_embed(
+                translate("play_favorites_queued_d56b44", locale=loc),
+                translate("play_queued_favorite_track_s_22422e", locale=loc, v0=len(queued)),
+            )
         )
 
 
@@ -1312,6 +1464,7 @@ class HistoryCog(commands.Cog):
         scope: app_commands.Choice[str] | None = None,
         page: app_commands.Range[int, 1, 200] = 1,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         selected = scope.value if scope else "server"
@@ -1342,7 +1495,10 @@ class HistoryCog(commands.Cog):
             total = len(records)
         if not records:
             await interaction.response.send_message(
-                embed=info_embed("Playback History", "No recently played tracks recorded yet."),
+                embed=info_embed(
+                    translate("play_playback_history_e30e94", locale=loc),
+                    translate("play_no_recently_played_tracks_recorded_97e44b", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1389,6 +1545,7 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
     async def callback(self, interaction: discord.Interaction) -> None:
         if self.view is None:
             return
+        loc = await resolve_interaction_locale(self.view.bot, interaction)
         idx = int(self.values[0])
         if idx < 0 or idx >= len(self.view.records):
             return
@@ -1405,7 +1562,7 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             prefs = await self.view.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -1419,7 +1576,7 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             prefs = await self.view.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ Mode Active",
+                    translate("disc_dj_mode_active_4433cc", locale=loc),
                     translate(
                         "permission_dj_only",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -1436,8 +1593,8 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Source Disabled",
-                    f"The `{rec.provider}` source is disabled in this server.",
+                    translate("play_source_disabled_ea7572", locale=loc),
+                    translate("play_the_source_is_disabled_in_675558", locale=loc, v0=rec.provider),
                 ),
                 ephemeral=True,
             )
@@ -1446,7 +1603,7 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
             check_blocked_content(f"{rec.title} {rec.artist}", settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Blocked Content", str(exc)),
+                embed=error_embed(translate("play_blocked_content_7ca2d5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -1458,8 +1615,8 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Track Too Long",
-                    f"**{rec.title}** exceeds this server's max track duration limit.",
+                    translate("play_track_too_long_2a3a39", locale=loc),
+                    translate("play_exceeds_this_server_s_max_0a7bd6", locale=loc, v0=rec.title),
                 ),
                 ephemeral=True,
             )
@@ -1480,8 +1637,12 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Full",
-                    f"Queue has reached the server limit of **{settings.max_queue_size}** tracks.",
+                    translate("queue_full_title", locale=loc),
+                    translate(
+                        "play_queue_has_reached_the_server_87d6c6",
+                        locale=loc,
+                        v0=settings.max_queue_size,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1494,8 +1655,12 @@ class _HistoryReplaySelect(discord.ui.Select["HistoryReplayView"]):
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Limit Reached",
-                    f"You already have the maximum of **{settings.max_user_queue_items}** queued tracks.",
+                    translate("queue_limit_title", locale=loc),
+                    translate(
+                        "play_you_already_have_the_maximum_f80f38",
+                        locale=loc,
+                        v0=settings.max_user_queue_items,
+                    ),
                 ),
                 ephemeral=True,
             )

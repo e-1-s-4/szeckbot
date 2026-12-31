@@ -20,7 +20,7 @@ from szeckbot.audio.filters import (
     normalize_eq_bands,
 )
 from szeckbot.audio.queue import QueuedTrack
-from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, resolve_user_locale, translate
 from szeckbot.providers.models import ProviderError, TrackMetadata
 from szeckbot.providers.radio_provider import CURATED_STATIONS
 from szeckbot.providers.smart_dj import plan_smart_dj
@@ -74,13 +74,17 @@ class DiscoveryCog(commands.Cog):
         query: str,
         source: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
         cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "search")
         if not cd.allowed:
             await interaction.response.send_message(
-                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
+                embed=error_embed(
+                    translate("slow_down_title", locale=loc),
+                    translate("disc_try_again_in_s_65bd5e", locale=loc, v0=f"{cd.retry_after:.1f}"),
+                ),
                 ephemeral=True,
             )
             return
@@ -91,7 +95,8 @@ class DiscoveryCog(commands.Cog):
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                    translate("disc_channel_restricted_f69032", locale=loc),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -100,7 +105,7 @@ class DiscoveryCog(commands.Cog):
             check_blocked_content(query, settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
+                embed=error_embed(translate("disc_moderation_filter_de2be5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -126,7 +131,7 @@ class DiscoveryCog(commands.Cog):
             )
         except ProviderError as exc:
             await interaction.followup.send(
-                embed=error_embed("Search Failed", str(exc)),
+                embed=error_embed(translate("disc_search_failed_fc28da", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -134,8 +139,13 @@ class DiscoveryCog(commands.Cog):
         if not results:
             await interaction.followup.send(
                 embed=error_embed(
-                    "No Results",
-                    f"No **{provider_source.title()}** results found for `{query}`.",
+                    translate("disc_no_results_26af1e", locale=loc),
+                    translate(
+                        "disc_no_results_found_for_5ce6cb",
+                        locale=loc,
+                        v0=provider_source.title(),
+                        query=query,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -157,7 +167,10 @@ class DiscoveryCog(commands.Cog):
             safe_a = escape_discord_md(r.artist, fallback="Unknown Artist")
             link = f"[{safe_t}]({r.webpage_url})" if r.webpage_url.startswith("http") else safe_t
             lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
-        embed = info_embed(f"Search Results ({provider_source.title()})", "\n".join(lines))
+        embed = info_embed(
+            translate("disc_search_results_5338d6", locale=loc, v0=provider_source.title()),
+            "\n".join(lines),
+        )
         if results and results[0].thumbnail_url:
             embed.set_thumbnail(url=results[0].thumbnail_url)
         embed.set_footer(text="Szeckbot • Select one or more tracks from the menu below")
@@ -177,6 +190,7 @@ class DiscoveryCog(commands.Cog):
         artist: str | None = None,
         offset: app_commands.Range[float, -30.0, 30.0] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self.bot.players.for_interaction(interaction)
@@ -190,7 +204,8 @@ class DiscoveryCog(commands.Cog):
             if player.current is None:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "No Track", "Play a track or pass a `query` to search lyrics."
+                        translate("disc_no_track_e394d2", locale=loc),
+                        translate("disc_play_a_track_or_pass_0da9ab", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -246,7 +261,7 @@ class DiscoveryCog(commands.Cog):
             loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
             await interaction.followup.send(
                 embed=error_embed(
-                    "Lyrics Not Found",
+                    translate("disc_lyrics_not_found_84364a", locale=loc),
                     translate(
                         "lyrics_not_found",
                         locale=loc,
@@ -315,7 +330,8 @@ class DiscoveryCog(commands.Cog):
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                    translate("disc_channel_restricted_f69032", locale=loc),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -323,7 +339,10 @@ class DiscoveryCog(commands.Cog):
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
-                embed=error_embed("DJ-Only Queue", "Only DJs can start radio streams right now."),
+                embed=error_embed(
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("disc_only_djs_can_start_radio_108fbc", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -341,8 +360,12 @@ class DiscoveryCog(commands.Cog):
         if not is_dj and len(player.queue) >= settings.max_queue_size:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Full",
-                    f"The server queue has reached its limit ({settings.max_queue_size} tracks).",
+                    translate("queue_full_title", locale=loc),
+                    translate(
+                        "disc_the_server_queue_has_reached_3c3fee",
+                        locale=loc,
+                        v0=settings.max_queue_size,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -355,8 +378,12 @@ class DiscoveryCog(commands.Cog):
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Queue Limit Reached",
-                    f"You have reached your per-user queue limit ({settings.max_user_queue_items} tracks).",
+                    translate("queue_limit_title", locale=loc),
+                    translate(
+                        "disc_you_have_reached_your_per_20e373",
+                        locale=loc,
+                        v0=settings.max_user_queue_items,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -365,7 +392,7 @@ class DiscoveryCog(commands.Cog):
             check_blocked_content(station, settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
+                embed=error_embed(translate("disc_moderation_filter_de2be5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -380,7 +407,7 @@ class DiscoveryCog(commands.Cog):
             )
         except ProviderError as exc:
             await interaction.followup.send(
-                embed=error_embed("Radio Unavailable", str(exc)),
+                embed=error_embed(translate("disc_radio_unavailable_e6b724", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -402,11 +429,16 @@ class DiscoveryCog(commands.Cog):
             else safe_title
         )
         embed = success_embed(
-            "Live Radio",
+            translate("disc_live_radio_7f4c2e", locale=loc),
             (
-                f"### {title_link}\n"
-                f"**{safe_artist}**\n"
-                f"-# {status_note}  ·  Added by <@{interaction.user.id}>"
+                translate(
+                    "disc_added_by_2149d2",
+                    locale=loc,
+                    title_link=title_link,
+                    safe_artist=safe_artist,
+                    status_note=status_note,
+                    v3=interaction.user.id,
+                )
             ),
         )
         if track_meta.thumbnail_url:
@@ -440,7 +472,8 @@ class DiscoveryCog(commands.Cog):
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted", translate("channel_not_allowed", locale=loc)
+                    translate("disc_channel_restricted_f69032", locale=loc),
+                    translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -448,7 +481,10 @@ class DiscoveryCog(commands.Cog):
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
-                embed=error_embed("DJ-Only Queue", "Only DJs can run Smart DJ right now."),
+                embed=error_embed(
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("disc_only_djs_can_run_smart_afd155", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -467,7 +503,7 @@ class DiscoveryCog(commands.Cog):
             check_blocked_content(prompt, settings)
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Moderation Filter", str(exc)),
+                embed=error_embed(translate("disc_moderation_filter_de2be5", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -554,8 +590,8 @@ class DiscoveryCog(commands.Cog):
         if not chosen:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Smart DJ Empty",
-                    "Could not find playable tracks matching that prompt within server queue limits.",
+                    translate("disc_smart_dj_empty_ca21cb", locale=loc),
+                    translate("disc_could_not_find_playable_tracks_78ad4a", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -582,7 +618,7 @@ class DiscoveryCog(commands.Cog):
             else f"-# Suggested preset: `{plan.suggested_filter}`  ·  Added by <@{interaction.user.id}>"
         )
         embed = success_embed(
-            f"Smart DJ — {plan.mood_label}",
+            translate("disc_smart_dj_d27adf", locale=loc, v0=plan.mood_label),
             "\n".join(lines) + "\n\n" + filter_note,
         )
         if chosen[0].metadata.thumbnail_url:
@@ -615,14 +651,19 @@ class DiscoveryCog(commands.Cog):
         loc = await resolve_user_locale(self.bot, interaction.user.id, settings.locale)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", translate("idle", locale=loc)),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc), translate("idle", locale=loc)
+                ),
                 ephemeral=True,
             )
             return
         skip_repo = getattr(self.bot, "skip_signal_repo", None)
         if skip_repo is None:
             await interaction.response.send_message(
-                embed=error_embed("Unavailable", "Autoplay feedback tracking is unavailable."),
+                embed=error_embed(
+                    translate("disc_unavailable_2c9c1f", locale=loc),
+                    translate("disc_autoplay_feedback_tracking_is_unavailable_d634d1", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -638,7 +679,8 @@ class DiscoveryCog(commands.Cog):
                 else f"**{safe_title}** was not marked as Not for me."
             )
             await interaction.response.send_message(
-                embed=info_embed("Feedback Updated", msg), ephemeral=True
+                embed=info_embed(translate("disc_feedback_updated_854b6b", locale=loc), msg),
+                ephemeral=True,
             )
             return
 
@@ -652,15 +694,19 @@ class DiscoveryCog(commands.Cog):
             await player.skip()
             await interaction.followup.send(
                 embed=success_embed(
-                    "Not for Me",
-                    f"Marked **{escape_discord_md(meta.title, max_len=80)}** to avoid in Autoplay and skipped it.",
+                    translate("disc_not_for_me_66944e", locale=loc),
+                    translate(
+                        "disc_marked_to_avoid_in_autoplay_b764c6",
+                        locale=loc,
+                        v0=escape_discord_md(meta.title, max_len=80),
+                    ),
                 ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
             embed=success_embed(
-                "Not for Me",
+                translate("disc_not_for_me_66944e", locale=loc),
                 translate(
                     "not_for_me",
                     locale=loc,
@@ -694,7 +740,7 @@ class DiscoverRadioCog(
         if not is_text_channel_allowed(interaction.channel_id, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate("channel_not_allowed", locale=loc),
                 ),
                 ephemeral=True,
@@ -707,7 +753,7 @@ class DiscoverRadioCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "DJ Mode Active",
+                    translate("disc_dj_mode_active_4433cc", locale=loc),
                     translate("permission_dj_only", locale=loc),
                 ),
                 ephemeral=True,
@@ -740,8 +786,8 @@ class DiscoverRadioCog(
         if not seeds and player.current is None:
             await interaction.followup.send(
                 embed=info_embed(
-                    "Not Enough History",
-                    "Play a few tracks first or try `/discover mood` or `/discover radio`!",
+                    translate("disc_not_enough_history_8d7c2a", locale=loc),
+                    translate("disc_play_a_few_tracks_first_020503", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -785,7 +831,10 @@ class DiscoverRadioCog(
             candidates.append(cand)
         if not candidates:
             await interaction.followup.send(
-                embed=error_embed("No Recommendations", "Could not find related recommendations."),
+                embed=error_embed(
+                    translate("disc_no_recommendations_d0cfba", locale=loc),
+                    translate("disc_could_not_find_related_recommendations_d35e2d", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -807,7 +856,7 @@ class DiscoverRadioCog(
             link = f"[{safe_t}]({r.webpage_url})" if r.webpage_url.startswith("http") else safe_t
             lines.append(f"`{idx:02d}` **{link}** · {safe_a} · `{dur}`")
         embed = info_embed(
-            f"Recommended Based on '{seed_track.title}'",
+            translate("disc_recommended_based_on_9a0cf5", locale=loc, v0=seed_track.title),
             "\n".join(lines),
         )
         if candidates and candidates[0].thumbnail_url:
@@ -821,6 +870,7 @@ class DiscoverRadioCog(
     )
     @app_commands.describe(seed="Optional song/artist seed (defaults to active track or history)")
     async def radio_cmd(self, interaction: discord.Interaction, seed: str | None = None) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if (
             vc is None
@@ -834,7 +884,7 @@ class DiscoverRadioCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -846,7 +896,10 @@ class DiscoverRadioCog(
         is_dj = is_dj_or_admin(interaction.user, settings)
         if settings.dj_only_queue and not is_dj:
             await interaction.response.send_message(
-                embed=error_embed("DJ-Only Queue", "Only DJs can queue radio tracks right now."),
+                embed=error_embed(
+                    translate("dj_only_queue_title", locale=loc),
+                    translate("disc_only_djs_can_queue_radio_80283d", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -867,7 +920,9 @@ class DiscoverRadioCog(
                 check_blocked_content(seed, settings)
             except ValueError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Moderation Filter", str(exc)),
+                    embed=error_embed(
+                        translate("disc_moderation_filter_de2be5", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -891,7 +946,9 @@ class DiscoverRadioCog(
                 seed_track = resolved.tracks[0] if hasattr(resolved, "tracks") else resolved  # type: ignore[assignment]
             except ProviderError as exc:
                 await interaction.followup.send(
-                    embed=error_embed("Radio Seed Failed", str(exc)),
+                    embed=error_embed(
+                        translate("disc_radio_seed_failed_95fb79", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -912,7 +969,8 @@ class DiscoverRadioCog(
             if not seeds:
                 await interaction.followup.send(
                     embed=error_embed(
-                        "Radio Seed Needed", "Pass a `seed` song/artist or play a track first."
+                        translate("disc_radio_seed_needed_6cab06", locale=loc),
+                        translate("disc_pass_a_seed_song_artist_8d402d", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -944,7 +1002,10 @@ class DiscoverRadioCog(
 
         if not tracks_to_queue:
             await interaction.followup.send(
-                embed=error_embed("Radio Unavailable", "Could not build radio station tracks."),
+                embed=error_embed(
+                    translate("disc_radio_unavailable_e6b724", locale=loc),
+                    translate("disc_could_not_build_radio_station_e162a2", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -993,8 +1054,8 @@ class DiscoverRadioCog(
         if not allowed_tracks:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Radio Limit Reached",
-                    "No radio tracks could be added within server queue limits.",
+                    translate("disc_radio_limit_reached_6cd32f", locale=loc),
+                    translate("disc_no_radio_tracks_could_be_aa5287", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1005,8 +1066,13 @@ class DiscoverRadioCog(
         await target_player.enqueue_and_play(allowed_tracks, vc)
         await interaction.followup.send(
             embed=success_embed(
-                "Radio Station Started",
-                f"Queued **{len(allowed_tracks)}** tracks inspired by **{seed_track.title}** with Autoplay enabled.",
+                translate("disc_radio_station_started_313b84", locale=loc),
+                translate(
+                    "disc_queued_tracks_inspired_by_with_6fd629",
+                    locale=loc,
+                    v0=len(allowed_tracks),
+                    v1=seed_track.title,
+                ),
             )
         )
 
@@ -1024,6 +1090,7 @@ class DiscoverRadioCog(
     async def mood_cmd(
         self, interaction: discord.Interaction, mood: app_commands.Choice[str]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
@@ -1032,7 +1099,7 @@ class DiscoverRadioCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -1053,15 +1120,15 @@ class DiscoverRadioCog(
             )
         except ProviderError as exc:
             await interaction.followup.send(
-                embed=error_embed("Discovery Failed", str(exc)),
+                embed=error_embed(translate("disc_discovery_failed_e11686", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
         if not results:
             await interaction.followup.send(
                 embed=error_embed(
-                    "No Results",
-                    f"No tracks found for the **{mood.name}** mood right now. Try another mood or `/search`.",
+                    translate("disc_no_results_26af1e", locale=loc),
+                    translate("disc_no_tracks_found_for_the_608d13", locale=loc, v0=mood.name),
                 ),
                 ephemeral=True,
             )
@@ -1077,7 +1144,9 @@ class DiscoverRadioCog(
             bot_index=target_player.bot_index,
         )
         lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
-        embed = info_embed(f"Mood Discovery — {mood.name}", "\n".join(lines))
+        embed = info_embed(
+            translate("disc_mood_discovery_dad480", locale=loc, v0=mood.name), "\n".join(lines)
+        )
         embed.set_footer(text="Select one or more tracks to queue.")
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.message = msg
@@ -1096,6 +1165,7 @@ class DiscoverRadioCog(
     async def decade_cmd(
         self, interaction: discord.Interaction, decade: app_commands.Choice[str]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
@@ -1104,7 +1174,7 @@ class DiscoverRadioCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -1125,15 +1195,15 @@ class DiscoverRadioCog(
             )
         except ProviderError as exc:
             await interaction.followup.send(
-                embed=error_embed("Discovery Failed", str(exc)),
+                embed=error_embed(translate("disc_discovery_failed_e11686", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
         if not results:
             await interaction.followup.send(
                 embed=error_embed(
-                    "No Results",
-                    f"No tracks found for the **{decade.name}** decade right now. Try another decade or `/search`.",
+                    translate("disc_no_results_26af1e", locale=loc),
+                    translate("disc_no_tracks_found_for_the_c43fa7", locale=loc, v0=decade.name),
                 ),
                 ephemeral=True,
             )
@@ -1149,7 +1219,9 @@ class DiscoverRadioCog(
             bot_index=target_player.bot_index,
         )
         lines = [f"`{idx}.` **{r.title}** — {r.artist}" for idx, r in enumerate(results, start=1)]
-        embed = info_embed(f"Decade Discovery — {decade.name}", "\n".join(lines))
+        embed = info_embed(
+            translate("disc_decade_discovery_e39f17", locale=loc, v0=decade.name), "\n".join(lines)
+        )
         embed.set_footer(text="Select one or more tracks to queue.")
         msg = await interaction.followup.send(embed=embed, view=view, wait=True)
         view.message = msg
@@ -1190,6 +1262,7 @@ class FilterCog(
     )
     @app_commands.autocomplete(name=_preset_name_autocomplete)
     async def preset_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -1201,7 +1274,10 @@ class FilterCog(
         if profile is None:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Unknown Preset", f"Available presets: {', '.join(FILTER_PRESETS)}"
+                    translate("disc_unknown_preset_9e0d89", locale=loc),
+                    translate(
+                        "disc_available_presets_ec0503", locale=loc, v0=", ".join(FILTER_PRESETS)
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1222,7 +1298,7 @@ class FilterCog(
         await player.apply_filter(profile)
         await interaction.followup.send(
             embed=success_embed(
-                "Audio Filter Updated",
+                translate("disc_audio_filter_updated_39a403", locale=loc),
                 translate("filter_applied", locale=loc, label=profile.label),
             )
         )
@@ -1288,7 +1364,11 @@ class FilterCog(
         band_summary = " ".join(
             f"`{lbl}:{val:+.0f}`" for lbl, val in zip(EQ_BAND_LABELS, bands, strict=True)
         )
-        await interaction.followup.send(embed=success_embed("10-Band EQ Applied", band_summary))
+        await interaction.followup.send(
+            embed=success_embed(
+                translate("disc_10_band_eq_applied_5e77c2", locale=loc), band_summary
+            )
+        )
 
     @app_commands.command(
         name="custom",
@@ -1350,10 +1430,22 @@ class FilterCog(
         await player.apply_filter(profile)
         await interaction.followup.send(
             embed=success_embed(
-                "Custom Filter Applied",
-                f"Speed: `{s:.2f}x` • Pitch: `{p:.2f}x` • Bass: `{b:+.1f}dB` • Treble: `{t:+.1f}dB`\n"
-                f"Vocal: `{vocal_boost}` • Compressor: `{compressor}` • Width: `{sw:.2f}` • "
-                f"Mono: `{mono}` • Reverb: `{rev:.2f}` • Echo: `{echo}` • Loudnorm: `{loudnorm}`",
+                translate("disc_custom_filter_applied_4415b8", locale=loc),
+                translate(
+                    "disc_speed_x_pitch_x_bass_defac8",
+                    locale=loc,
+                    v0=f"{s:.2f}",
+                    v1=f"{p:.2f}",
+                    v2=f"{b:+.1f}",
+                    v3=f"{t:+.1f}",
+                    vocal_boost=vocal_boost,
+                    compressor=compressor,
+                    v6=f"{sw:.2f}",
+                    mono=mono,
+                    v8=f"{rev:.2f}",
+                    echo=echo,
+                    loudnorm=loudnorm,
+                ),
             )
         )
 
@@ -1370,6 +1462,7 @@ class FilterCog(
         treble: app_commands.Range[float, -12.0, 15.0] | None = None,
         loudnorm: bool | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         current = self.bot.players.for_interaction(interaction).filter_profile
@@ -1406,18 +1499,22 @@ class FilterCog(
                 extra_json=extra,
             )
             await interaction.response.send_message(
-                embed=success_embed("Filter Preset Saved", f"Saved **{saved.name}**."),
+                embed=success_embed(
+                    translate("disc_filter_preset_saved_c5a35c", locale=loc),
+                    translate("disc_saved_bf8b6a", locale=loc, v0=saved.name),
+                ),
                 ephemeral=True,
             )
         except ValueError as exc:
             await interaction.response.send_message(
-                embed=error_embed("Save Failed", str(exc)),
+                embed=error_embed(translate("disc_save_failed_c52c35", locale=loc), str(exc)),
                 ephemeral=True,
             )
 
     @app_commands.command(name="load", description="Load one of your saved custom filter presets")
     @app_commands.autocomplete(name=_saved_preset_autocomplete)
     async def load_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if (
             vc is None
@@ -1428,7 +1525,10 @@ class FilterCog(
         preset = await self.bot.filter_repo.get_preset(interaction.user.id, name)
         if preset is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"No saved filter preset named **{name}**."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("disc_no_saved_filter_preset_named_f7e71c", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
@@ -1478,18 +1578,20 @@ class FilterCog(
         await player.apply_filter(profile)
         await interaction.followup.send(
             embed=success_embed(
-                "Loaded Filter Preset",
+                translate("disc_loaded_filter_preset_2a33cc", locale=loc),
                 translate("filter_applied", locale=loc, label=preset.name),
             )
         )
 
     @app_commands.command(name="list", description="List your saved personal filter presets")
     async def list_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         presets = await self.bot.filter_repo.list_presets(interaction.user.id)
         if not presets:
             await interaction.response.send_message(
                 embed=info_embed(
-                    "Saved Filter Presets", "No saved presets yet. Use `/filter save`."
+                    translate("disc_saved_filter_presets_3cf21b", locale=loc),
+                    translate("disc_no_saved_presets_yet_use_d5b9c8", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1499,22 +1601,31 @@ class FilterCog(
             for p in presets
         ]
         await interaction.response.send_message(
-            embed=info_embed("Your Filter Presets", "\n".join(lines)),
+            embed=info_embed(
+                translate("disc_your_filter_presets_571c9b", locale=loc), "\n".join(lines)
+            ),
             ephemeral=True,
         )
 
     @app_commands.command(name="delete", description="Delete one of your saved filter presets")
     @app_commands.autocomplete(name=_saved_preset_autocomplete)
     async def delete_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         deleted = await self.bot.filter_repo.delete_preset(interaction.user.id, name)
         if deleted:
             await interaction.response.send_message(
-                embed=info_embed("Preset Deleted", f"Deleted filter preset **{name}**."),
+                embed=info_embed(
+                    translate("disc_preset_deleted_4669a2", locale=loc),
+                    translate("disc_deleted_filter_preset_fca41d", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
         else:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"No saved filter preset named **{name}**."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("disc_no_saved_filter_preset_named_f7e71c", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
 

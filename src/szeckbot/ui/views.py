@@ -13,7 +13,7 @@ from szeckbot.audio.queue import LoopMode, QueuedTrack
 from szeckbot.audio.state import PlayerState
 from szeckbot.db.models import GuildSettings
 from szeckbot.db.repositories import TrackInput
-from szeckbot.i18n import resolve_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, translate
 from szeckbot.providers.models import LyricsResult, TrackMetadata
 from szeckbot.security.moderation import check_blocked_content, is_text_channel_allowed
 from szeckbot.ui.embeds import (
@@ -272,6 +272,7 @@ class NowPlayingView(discord.ui.View):
     async def previous_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -280,7 +281,10 @@ class NowPlayingView(discord.ui.View):
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "Only a DJ or requester can go back."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_requester_801e04", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -288,12 +292,18 @@ class NowPlayingView(discord.ui.View):
         prev = await player.previous()
         if prev is None:
             await interaction.followup.send(
-                embed=error_embed("No History", "No previous track in history."),
+                embed=error_embed(
+                    translate("ui_no_history_2dd054", locale=loc),
+                    translate("no_history", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.followup.send(
-            embed=success_embed("Playing Previous", f"Played **{prev.metadata.title}**."),
+            embed=success_embed(
+                translate("play_playing_previous_dd08e1", locale=loc),
+                translate("ui_played_8a33e4", locale=loc, v0=prev.metadata.title),
+            ),
             ephemeral=True,
         )
 
@@ -307,6 +317,7 @@ class NowPlayingView(discord.ui.View):
     async def pause_resume_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -316,7 +327,8 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or the track requester can pause/resume."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_the_59e34f", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -326,7 +338,10 @@ class NowPlayingView(discord.ui.View):
             changed = await player.pause()
             if not changed:
                 await interaction.response.send_message(
-                    embed=error_embed("Not Playing", "Could not pause right now."),
+                    embed=error_embed(
+                        translate("play_not_playing_d5496a", locale=loc),
+                        translate("ui_could_not_pause_right_now_467523", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -334,13 +349,18 @@ class NowPlayingView(discord.ui.View):
             changed = await player.resume()
             if not changed:
                 await interaction.response.send_message(
-                    embed=error_embed("Not Paused", "Could not resume right now."),
+                    embed=error_embed(
+                        translate("play_not_paused_943a34", locale=loc),
+                        translate("ui_could_not_resume_right_now_b2e4c0", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
         else:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "Nothing is currently playing."),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc), translate("idle", locale=loc)
+                ),
                 ephemeral=True,
             )
             return
@@ -357,6 +377,7 @@ class NowPlayingView(discord.ui.View):
     async def skip_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -365,7 +386,10 @@ class NowPlayingView(discord.ui.View):
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "Nothing is playing to skip."),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc),
+                    translate("ui_nothing_is_playing_to_skip_4f0b6b", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -375,7 +399,11 @@ class NowPlayingView(discord.ui.View):
             skipped = await player.skip()
             title = skipped.metadata.title if skipped else "Track"
             await interaction.followup.send(
-                embed=info_embed("Skipped", f"Skipped **{title}**."), ephemeral=True
+                embed=info_embed(
+                    translate("play_skipped_5a000a", locale=loc),
+                    translate("skipped", locale=loc, title=title),
+                ),
+                ephemeral=True,
             )
             return
 
@@ -389,15 +417,28 @@ class NowPlayingView(discord.ui.View):
         if passed:
             await interaction.followup.send(
                 embed=info_embed(
-                    "Vote Skip Passed", f"Skipped **{title}** ({votes}/{threshold} votes)."
+                    translate("play_vote_skip_passed_e652b0", locale=loc),
+                    translate(
+                        "ui_skipped_votes_cbaa50",
+                        locale=loc,
+                        title=title,
+                        votes=votes,
+                        threshold=threshold,
+                    ),
                 ),
                 ephemeral=True,
             )
         else:
             await interaction.followup.send(
                 embed=info_embed(
-                    "Vote Skip Recorded",
-                    f"{votes}/{threshold} votes to skip **{title}**.",
+                    translate("play_vote_skip_recorded_1b84c9", locale=loc),
+                    translate(
+                        "vote_skip_recorded",
+                        locale=loc,
+                        votes=votes,
+                        threshold=threshold,
+                        title=title,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -412,6 +453,7 @@ class NowPlayingView(discord.ui.View):
     async def stop_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -421,7 +463,8 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or active solo listener can stop playback."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_active_e89a9f", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -429,7 +472,10 @@ class NowPlayingView(discord.ui.View):
         await interaction.response.defer()
         await player.stop(disconnect=False)
         await interaction.followup.send(
-            embed=info_embed("Stopped", "Playback stopped and the queue was cleared."),
+            embed=info_embed(
+                translate("play_stopped_51e911", locale=loc),
+                translate("ui_playback_stopped_and_the_queue_0c60aa", locale=loc),
+            ),
             ephemeral=True,
         )
 
@@ -443,6 +489,7 @@ class NowPlayingView(discord.ui.View):
     async def loop_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -452,7 +499,8 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or track requester can change loop mode."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_track_460ace", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -460,7 +508,10 @@ class NowPlayingView(discord.ui.View):
         new_mode = await player.set_loop_mode(player.loop_mode.next_mode())
         await self._edit_panel_with_favorite(interaction, player, settings, member.id)
         await interaction.followup.send(
-            embed=info_embed("Loop Mode", f"Loop set to **{new_mode.value.title()}**."),
+            embed=info_embed(
+                translate("ui_loop_mode_6f53b8", locale=loc),
+                translate("ui_loop_set_to_b87707", locale=loc, v0=new_mode.value.title()),
+            ),
             ephemeral=True,
         )
 
@@ -474,6 +525,7 @@ class NowPlayingView(discord.ui.View):
     async def shuffle_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -482,7 +534,10 @@ class NowPlayingView(discord.ui.View):
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if not is_dj_or_admin(member, settings) and not can_control_track(member, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "DJ role required to shuffle."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_dj_role_required_to_shuffle_9cefe2", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -490,7 +545,8 @@ class NowPlayingView(discord.ui.View):
             if len(player.queue) < 2:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Nothing to Shuffle", "Need at least 2 queued tracks to shuffle."
+                        translate("queu_nothing_to_shuffle_5bed0a", locale=loc),
+                        translate("ui_need_at_least_2_queued_92368b", locale=loc),
                     ),
                     ephemeral=True,
                 )
@@ -533,6 +589,7 @@ class NowPlayingView(discord.ui.View):
     async def autoplay_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -542,7 +599,8 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can toggle autoplay."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_requester_5c2d25", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -551,6 +609,7 @@ class NowPlayingView(discord.ui.View):
         await self._edit_panel_with_favorite(interaction, player, settings, member.id)
 
     async def _adjust_volume(self, interaction: discord.Interaction, delta: int) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -560,7 +619,8 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can adjust volume."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_requester_278be0", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -593,6 +653,7 @@ class NowPlayingView(discord.ui.View):
         await self._seek_relative(interaction, 10.0)
 
     async def _seek_relative(self, interaction: discord.Interaction, delta: float) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -601,19 +662,28 @@ class NowPlayingView(discord.ui.View):
         settings = await self.bot.settings_repo.get_settings(guild_id)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "No track is currently playing."),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if player.current.metadata.is_live:
             await interaction.response.send_message(
-                embed=error_embed("Live Stream", "Cannot seek within a live stream."),
+                embed=error_embed(
+                    translate("ui_live_stream_f57155", locale=loc),
+                    translate("ui_cannot_seek_within_a_live_4e25e0", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "Only a DJ or requester can seek."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_requester_43970c", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -623,14 +693,14 @@ class NowPlayingView(discord.ui.View):
             landed = await player.seek(target)
         except Exception as exc:
             await interaction.followup.send(
-                embed=error_embed("Seek Failed", str(exc)),
+                embed=error_embed(translate("play_seek_failed_976c3f", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
         await interaction.followup.send(
             embed=success_embed(
-                "Seeked",
-                f"Jumped to **{format_duration(landed)}**.",
+                translate("play_seeked_3c9d1b", locale=loc),
+                translate("ui_jumped_to_452c4c", locale=loc, v0=format_duration(landed)),
             ),
             ephemeral=True,
         )
@@ -669,12 +739,16 @@ class NowPlayingView(discord.ui.View):
     async def favorite_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self._get_player(interaction, interaction.guild.id)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "No track is currently playing."),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -693,14 +767,16 @@ class NowPlayingView(discord.ui.View):
         if added:
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Added to Favorites", f"Saved **{meta.title}** to your favorites."
+                    translate("ui_added_to_favorites_b585c8", locale=loc),
+                    translate("ui_saved_to_your_favorites_1cdddf", locale=loc, v0=meta.title),
                 ),
                 ephemeral=True,
             )
         else:
             await interaction.response.send_message(
                 embed=info_embed(
-                    "Removed from Favorites", f"Removed **{meta.title}** from your favorites."
+                    translate("ui_removed_from_favorites_5d16db", locale=loc),
+                    translate("ui_removed_from_your_favorites_5f519c", locale=loc, v0=meta.title),
                 ),
                 ephemeral=True,
             )
@@ -715,12 +791,16 @@ class NowPlayingView(discord.ui.View):
     async def lyrics_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self._get_player(interaction, interaction.guild.id)
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "No track is currently playing."),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -735,7 +815,8 @@ class NowPlayingView(discord.ui.View):
         if result is None:
             await interaction.followup.send(
                 embed=error_embed(
-                    "Lyrics Not Found", f"No LRCLIB lyrics found for **{meta.title}**."
+                    translate("disc_lyrics_not_found_84364a", locale=loc),
+                    translate("ui_no_lrclib_lyrics_found_for_41e9bb", locale=loc, v0=meta.title),
                 ),
                 ephemeral=True,
             )
@@ -829,6 +910,7 @@ class NowPlayingView(discord.ui.View):
     async def filter_select(
         self, interaction: discord.Interaction, select: discord.ui.Select[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -838,7 +920,8 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can change audio filters."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_requester_b04acd", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -849,7 +932,7 @@ class NowPlayingView(discord.ui.View):
         await player.apply_filter(profile)
         await interaction.followup.send(
             embed=success_embed(
-                "Audio Filter Updated",
+                translate("disc_audio_filter_updated_39a403", locale=loc),
                 f"Applied **{profile.label}**."
                 if profile.is_active
                 else "Cleared all audio effects (**Off**).",
@@ -867,6 +950,7 @@ class NowPlayingView(discord.ui.View):
     async def all_effects_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         player = self._get_player(interaction, interaction.guild.id)
@@ -884,8 +968,8 @@ class NowPlayingView(discord.ui.View):
         names = ", ".join(f"`{k}`" for k in FILTER_PRESETS)
         await interaction.response.send_message(
             embed=info_embed(
-                f"All {len(FILTER_PRESETS)} Audio Effects",
-                f"Apply any preset with `/filter preset <name>`:\n{names}",
+                translate("ui_all_audio_effects_63ba77", locale=loc, v0=len(FILTER_PRESETS)),
+                translate("ui_apply_any_preset_with_filter_72aaf6", locale=loc, names=names),
             ),
             ephemeral=True,
         )
@@ -900,6 +984,7 @@ class NowPlayingView(discord.ui.View):
     async def dislike_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[NowPlayingView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         guarded = await self._guard_player(interaction)
         if guarded is None:
             return
@@ -909,22 +994,28 @@ class NowPlayingView(discord.ui.View):
         if not can_control_track(member, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required",
-                    "Only a DJ or active requester can steer autoplay dislikes.",
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_active_bc000a", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         if player.current is None:
             await interaction.response.send_message(
-                embed=error_embed("Idle", "No track is currently playing."),
+                embed=error_embed(
+                    translate("disc_idle_cc1ebd", locale=loc),
+                    translate("play_no_track_is_currently_playing_fa26b7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         skip_repo = getattr(self.bot, "skip_signal_repo", None)
         if skip_repo is None:
             await interaction.response.send_message(
-                embed=error_embed("Unavailable", "Autoplay taste tracking is unavailable."),
+                embed=error_embed(
+                    translate("disc_unavailable_2c9c1f", locale=loc),
+                    translate("ui_autoplay_taste_tracking_is_unavailable_72bb47", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -936,7 +1027,7 @@ class NowPlayingView(discord.ui.View):
         await player.skip()
         await interaction.followup.send(
             embed=success_embed(
-                "Autoplay Updated",
+                translate("ui_autoplay_updated_17b035", locale=loc),
                 f"Skipped and downweighted **{meta.title}**"
                 + (f" ({meta.artist})" if meta.artist else "")
                 + " for future autoplay picks.",
@@ -963,6 +1054,7 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
         self._queue_view = queue_view
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self._queue_view.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if vc is None or not isinstance(interaction.user, discord.Member):
             return
@@ -973,7 +1065,8 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can jump or reorder tracks."
+                    translate("permission_required", locale=loc),
+                    translate("ui_only_a_dj_or_requester_f2f884", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -982,7 +1075,10 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
             pos = int(self.position_input.value.strip())
         except ValueError:
             await interaction.response.send_message(
-                embed=error_embed("Invalid Position", "Enter a valid queue track number."),
+                embed=error_embed(
+                    translate("play_invalid_position_e07bfe", locale=loc),
+                    translate("ui_enter_a_valid_queue_track_2fd85b", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -992,7 +1088,10 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
                 to_pos = int(raw_target)
             except ValueError:
                 await interaction.response.send_message(
-                    embed=error_embed("Invalid Destination", "Enter a valid destination number."),
+                    embed=error_embed(
+                        translate("ui_invalid_destination_44bbb8", locale=loc),
+                        translate("ui_enter_a_valid_destination_number_9e7dfc", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1002,7 +1101,10 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
                     player.schedule_preresolve()
                 except IndexError as exc:
                     await interaction.response.send_message(
-                        embed=error_embed("Out of Range", str(exc)), ephemeral=True
+                        embed=error_embed(
+                            translate("ui_out_of_range_856614", locale=loc), str(exc)
+                        ),
+                        ephemeral=True,
                     )
                     return
             await self._queue_view.bot.refresh_now_playing_panel(
@@ -1010,7 +1112,13 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
             )
             await interaction.response.send_message(
                 embed=success_embed(
-                    "Track Moved", f"Moved **{moved.metadata.title}** to position **#{to_pos}**."
+                    translate("play_track_moved_60f0db", locale=loc),
+                    translate(
+                        "ui_moved_to_position_f0dade",
+                        locale=loc,
+                        v0=moved.metadata.title,
+                        to_pos=to_pos,
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1021,7 +1129,7 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
             if pos < 1 or pos > q_len:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Out of Range",
+                        translate("ui_out_of_range_856614", locale=loc),
                         f"Queue position #{pos} is out of range (1-{q_len})."
                         if q_len
                         else "The queue is currently empty.",
@@ -1034,14 +1142,18 @@ class _QueueJumpModal(discord.ui.Modal, title="Jump / Move Track"):
             jumped = await player.jump(pos)
         except IndexError as exc:
             await interaction.followup.send(
-                embed=error_embed("Out of Range", str(exc)), ephemeral=True
+                embed=error_embed(translate("ui_out_of_range_856614", locale=loc), str(exc)),
+                ephemeral=True,
             )
             return
         await self._queue_view.bot.refresh_now_playing_panel(
             self._queue_view.guild_id, bot_index=self._queue_view.bot_index
         )
         await interaction.followup.send(
-            embed=success_embed("Jumped to Track", f"Now playing **{jumped.metadata.title}**."),
+            embed=success_embed(
+                translate("queu_jumped_to_track_9266df", locale=loc),
+                translate("queu_now_playing_6074ac", locale=loc, v0=jumped.metadata.title),
+            ),
             ephemeral=True,
         )
 
@@ -1098,6 +1210,7 @@ class QueuePaginationView(discord.ui.View):
     async def shuffle_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if vc is None or not isinstance(interaction.user, discord.Member):
             return
@@ -1107,14 +1220,20 @@ class QueuePaginationView(discord.ui.View):
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "DJ role required to shuffle the queue."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_dj_role_required_to_shuffle_8f815a", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         async with player.lock:
             if len(player.queue) < 2:
                 await interaction.response.send_message(
-                    embed=error_embed("Nothing to Shuffle", "Need at least 2 queued tracks."),
+                    embed=error_embed(
+                        translate("queu_nothing_to_shuffle_5bed0a", locale=loc),
+                        translate("ui_need_at_least_2_queued_235520", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1127,6 +1246,7 @@ class QueuePaginationView(discord.ui.View):
     async def reverse_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if vc is None or not isinstance(interaction.user, discord.Member):
             return
@@ -1136,14 +1256,20 @@ class QueuePaginationView(discord.ui.View):
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "DJ role required to reverse the queue."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_dj_role_required_to_reverse_95110c", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         async with player.lock:
             if len(player.queue) < 2:
                 await interaction.response.send_message(
-                    embed=error_embed("Nothing to Reverse", "Need at least 2 queued tracks."),
+                    embed=error_embed(
+                        translate("queu_nothing_to_reverse_2f7a3b", locale=loc),
+                        translate("ui_need_at_least_2_queued_235520", locale=loc),
+                    ),
                     ephemeral=True,
                 )
                 return
@@ -1156,6 +1282,7 @@ class QueuePaginationView(discord.ui.View):
     async def jump_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if vc is None or not isinstance(interaction.user, discord.Member):
             return
@@ -1166,14 +1293,18 @@ class QueuePaginationView(discord.ui.View):
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "DJ role required to jump or move tracks."
+                    translate("permission_required", locale=loc),
+                    translate("ui_dj_role_required_to_jump_5a3904", locale=loc),
                 ),
                 ephemeral=True,
             )
             return
         if len(player.queue) == 0:
             await interaction.response.send_message(
-                embed=error_embed("Queue Empty", "Add a track to the queue first."),
+                embed=error_embed(
+                    translate("ui_queue_empty_6cb1e9", locale=loc),
+                    translate("ui_add_a_track_to_the_3de973", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1183,6 +1314,7 @@ class QueuePaginationView(discord.ui.View):
     async def clear_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if vc is None or not isinstance(interaction.user, discord.Member):
             return
@@ -1192,7 +1324,10 @@ class QueuePaginationView(discord.ui.View):
             interaction.user, player, settings
         ):
             await interaction.response.send_message(
-                embed=error_embed("Permission Required", "DJ role required to clear the queue."),
+                embed=error_embed(
+                    translate("permission_required", locale=loc),
+                    translate("ui_dj_role_required_to_clear_962fd5", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1204,8 +1339,10 @@ class QueuePaginationView(discord.ui.View):
             with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
                 await interaction.followup.send(
                     embed=info_embed(
-                        "Queue Cleared",
-                        f"Removed **{cleared}** queued track(s). Click **Undo** or run `/queue undo` to restore.",
+                        translate("queu_queue_cleared_da8740", locale=loc),
+                        translate(
+                            "ui_removed_queued_track_s_click_e25acd", locale=loc, cleared=cleared
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -1214,6 +1351,7 @@ class QueuePaginationView(discord.ui.View):
     async def undo_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[QueuePaginationView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction, require_bot_connected=True)
         if vc is None or not isinstance(interaction.user, discord.Member):
             return
@@ -1222,7 +1360,8 @@ class QueuePaginationView(discord.ui.View):
         if not can_control_track(interaction.user, player, settings):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only a DJ or requester can undo queue changes."
+                    translate("permission_required", locale=loc),
+                    translate("queu_only_a_dj_or_requester_2f1f37", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1233,7 +1372,10 @@ class QueuePaginationView(discord.ui.View):
                 player.schedule_preresolve()
         if res is None:
             await interaction.response.send_message(
-                embed=error_embed("Nothing to Undo", "No recent queue change to restore."),
+                embed=error_embed(
+                    translate("queu_nothing_to_undo_8e3167", locale=loc),
+                    translate("ui_no_recent_queue_change_to_432003", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1243,8 +1385,10 @@ class QueuePaginationView(discord.ui.View):
         with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
             await interaction.followup.send(
                 embed=success_embed(
-                    "Queue Restored",
-                    f"Undid **{label}** — **{count}** track(s) in queue.",
+                    translate("queu_queue_restored_623b57", locale=loc),
+                    translate(
+                        "ui_undid_track_s_in_queue_79623f", locale=loc, label=label, count=count
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -1301,10 +1445,12 @@ class SearchSelectView(discord.ui.View):
             self.add_item(select)
 
     async def handle_selection(self, interaction: discord.Interaction, values: list[str]) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Not Your Search", "Only the user who ran `/search` can pick results."
+                    translate("ui_not_your_search_2c80ae", locale=loc),
+                    translate("ui_only_the_user_who_ran_40c740", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -1319,7 +1465,10 @@ class SearchSelectView(discord.ui.View):
         ]
         if not chosen:
             await interaction.followup.send(
-                embed=error_embed("No Selection", "No valid tracks selected."),
+                embed=error_embed(
+                    translate("ui_no_selection_e6c314", locale=loc),
+                    translate("ui_no_valid_tracks_selected_71f612", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -1333,7 +1482,7 @@ class SearchSelectView(discord.ui.View):
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.edit_original_response(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -1347,8 +1496,8 @@ class SearchSelectView(discord.ui.View):
         if settings.dj_only_queue and not is_dj:
             await interaction.edit_original_response(
                 embed=error_embed(
-                    "DJ Mode Active",
-                    "This server currently restricts queueing to DJs and admins.",
+                    translate("disc_dj_mode_active_4433cc", locale=loc),
+                    translate("ui_this_server_currently_restricts_queueing_ff6e29", locale=loc),
                 ),
                 view=None,
             )
@@ -1358,8 +1507,10 @@ class SearchSelectView(discord.ui.View):
             mins = max(1, (int(getattr(player, "lockdown_remaining_seconds", 60)) + 59) // 60)
             await interaction.edit_original_response(
                 embed=error_embed(
-                    "Queue Locked Down",
-                    f"Queueing is temporarily restricted to DJs and managers for {mins} more minute(s).",
+                    translate("ui_queue_locked_down_6fde07", locale=loc),
+                    translate(
+                        "ui_queueing_is_temporarily_restricted_to_c43938", locale=loc, mins=mins
+                    ),
                 ),
                 view=None,
             )
@@ -1413,7 +1564,8 @@ class SearchSelectView(discord.ui.View):
         if not queued:
             await interaction.edit_original_response(
                 embed=error_embed(
-                    "Cannot Queue", "\n".join(skipped_reason) or "No tracks allowed."
+                    translate("play_cannot_queue_d03763", locale=loc),
+                    "\n".join(skipped_reason) or "No tracks allowed.",
                 ),
                 view=None,
             )
@@ -1431,7 +1583,9 @@ class SearchSelectView(discord.ui.View):
         if skipped_reason:
             summary += "\n\nSkipped:\n" + "\n".join(skipped_reason)
         await interaction.edit_original_response(
-            embed=success_embed("Queued Search Selection", summary),
+            embed=success_embed(
+                translate("ui_queued_search_selection_a5fb3a", locale=loc), summary
+            ),
             view=None,
         )
         self.stop()
@@ -1440,14 +1594,21 @@ class SearchSelectView(discord.ui.View):
     async def cancel_btn(
         self, interaction: discord.Interaction, button: discord.ui.Button[SearchSelectView]
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.user.id != self.user_id:
             await interaction.response.send_message(
-                embed=error_embed("Not Your Search", "Only the user who ran `/search` can cancel."),
+                embed=error_embed(
+                    translate("ui_not_your_search_2c80ae", locale=loc),
+                    translate("ui_only_the_user_who_ran_88ac62", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         await interaction.response.edit_message(
-            embed=info_embed("Search Cancelled", "No tracks were queued."),
+            embed=info_embed(
+                translate("ui_search_cancelled_46702e", locale=loc),
+                translate("ui_no_tracks_were_queued_02901a", locale=loc),
+            ),
             view=None,
         )
         self.stop()

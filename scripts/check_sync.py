@@ -322,15 +322,21 @@ def main() -> int:
 
     # 5. Guard against hardcoded English strings in migrated i18n targets
     i18n_guard_targets: tuple[tuple[str, str | None], ...] = (
+        ("src/szeckbot/cogs/discovery.py", None),
         ("src/szeckbot/cogs/lastfm.py", None),
         ("src/szeckbot/cogs/library.py", None),
         ("src/szeckbot/cogs/listenbrainz.py", None),
+        ("src/szeckbot/cogs/playback.py", None),
+        ("src/szeckbot/cogs/playlists.py", None),
         ("src/szeckbot/cogs/podcast.py", None),
+        ("src/szeckbot/cogs/queue.py", None),
         ("src/szeckbot/cogs/schedule.py", None),
+        ("src/szeckbot/cogs/settings.py", None),
+        ("src/szeckbot/cogs/social.py", None),
         ("src/szeckbot/cogs/spotify.py", None),
-        ("src/szeckbot/cogs/settings.py", "SetupCog"),
-        ("src/szeckbot/cogs/social.py", "PrivacyCog"),
-        ("src/szeckbot/cogs/social.py", "PrivacyDeleteConfirmView"),
+        ("src/szeckbot/cogs/utility.py", None),
+        ("src/szeckbot/ui/player_card.py", None),
+        ("src/szeckbot/ui/views.py", None),
     )
     embed_helpers = {"error_embed", "info_embed", "success_embed"}
 
@@ -370,19 +376,8 @@ def main() -> int:
     if hardcoded_hits:
         issues.append(f"Hardcoded embed strings in migrated i18n targets: {hardcoded_hits}")
 
-    # Ratchet ceilings for unmigrated cogs/UI: counts may decrease, never increase.
-    # Any new cog/UI file defaults to ceiling 0 so all new code must be localized.
-    i18n_ratchet_ceilings: dict[str, int] = {
-        "src/szeckbot/cogs/discovery.py": 85,
-        "src/szeckbot/cogs/playback.py": 106,
-        "src/szeckbot/cogs/playlists.py": 124,
-        "src/szeckbot/cogs/queue.py": 82,
-        "src/szeckbot/cogs/settings.py": 69,
-        "src/szeckbot/cogs/social.py": 56,
-        "src/szeckbot/cogs/utility.py": 66,
-        "src/szeckbot/ui/player_card.py": 87,
-        "src/szeckbot/ui/views.py": 119,
-    }
+    # All cog/UI files now default to ceiling 0 — zero hardcoded embed strings allowed.
+    i18n_ratchet_ceilings: dict[str, int] = {}
     ratchet_regressions: list[str] = []
     for folder in ("src/szeckbot/cogs", "src/szeckbot/ui"):
         for py_path in sorted((REPO_ROOT / folder).glob("*.py")):

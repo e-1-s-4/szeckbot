@@ -19,7 +19,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from szeckbot.i18n import resolve_locale, resolve_user_locale, translate
+from szeckbot.i18n import resolve_interaction_locale, resolve_locale, resolve_user_locale, translate
 from szeckbot.quiz import (
     STARTER_QUIZ_POOL,
     QuizGame,
@@ -152,6 +152,9 @@ class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
         view = self.view
         if view is None:
             return
+        loc = await resolve_interaction_locale(
+            getattr(view, "bot", None) or getattr(interaction, "client", None), interaction
+        )
         uid = interaction.user.id
         if view.quiz_manager is not None:
             try:
@@ -163,26 +166,33 @@ class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
                 )
             except LookupError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Round Closed", str(exc)),
+                    embed=error_embed(translate("soci_round_closed_1cc0c4", locale=loc), str(exc)),
                     ephemeral=True,
                 )
                 return
             except ValueError as exc:
                 await interaction.response.send_message(
-                    embed=error_embed("Already Answered", str(exc)),
+                    embed=error_embed(
+                        translate("soci_already_answered_f016c7", locale=loc), str(exc)
+                    ),
                     ephemeral=True,
                 )
                 return
             if result.correct:
                 await interaction.response.send_message(
-                    embed=success_embed("Correct!", f"+**{result.points_awarded}** points!"),
+                    embed=success_embed(
+                        translate("soci_correct_d7a707", locale=loc),
+                        translate("soci_points_572d03", locale=loc, v0=result.points_awarded),
+                    ),
                     ephemeral=True,
                 )
             else:
                 await interaction.response.send_message(
                     embed=error_embed(
-                        "Incorrect",
-                        f"Correct answer: **{result.correct_answer}**.",
+                        translate("soci_incorrect_78318e", locale=loc),
+                        translate(
+                            "soci_correct_answer_07d6f7", locale=loc, v0=result.correct_answer
+                        ),
                     ),
                     ephemeral=True,
                 )
@@ -190,7 +200,10 @@ class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
 
         if uid in view.answered_users:
             await interaction.response.send_message(
-                embed=error_embed("Already Answered", "Wait for the next round!"),
+                embed=error_embed(
+                    translate("soci_already_answered_f016c7", locale=loc),
+                    translate("soci_wait_for_the_next_round_f986f9", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -202,14 +215,19 @@ class _QuizOptionButton(discord.ui.Button["QuizRoundView"]):
                 view.first_winner_id = uid
             view.game.scores[uid] = view.game.scores.get(uid, 0) + pts
             await interaction.response.send_message(
-                embed=success_embed("Correct!", f"+**{pts}** points!"),
+                embed=success_embed(
+                    translate("soci_correct_d7a707", locale=loc),
+                    translate("soci_points_8d5a06", locale=loc, pts=pts),
+                ),
                 ephemeral=True,
             )
         else:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Incorrect",
-                    f"Correct answer: **{view.question.correct_answer}**.",
+                    translate("soci_incorrect_78318e", locale=loc),
+                    translate(
+                        "soci_correct_answer_07d6f7", locale=loc, v0=view.question.correct_answer
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -315,6 +333,7 @@ class SocialCog(commands.Cog):
         period: app_commands.Choice[str] | None = None,
         scope: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         await interaction.response.defer()
@@ -350,8 +369,19 @@ class SocialCog(commands.Cog):
         )
         file = discord.File(io.BytesIO(png_bytes), filename="szeckbot-wrapped.png")
         embed = info_embed(
-            f"Szeckbot Wrapped — {subject_name} ({p_label})",
-            f"**Plays:** {summary.total_plays} • **Listen Time:** {format_duration(summary.total_duration_seconds)} • **Top Source:** `{top_provider}`",
+            translate(
+                "soci_szeckbot_wrapped_512d0f",
+                locale=loc,
+                subject_name=subject_name,
+                p_label=p_label,
+            ),
+            translate(
+                "soci_plays_listen_time_top_source_9c22c6",
+                locale=loc,
+                v0=summary.total_plays,
+                v1=format_duration(summary.total_duration_seconds),
+                top_provider=top_provider,
+            ),
         )
         embed.set_image(url="attachment://szeckbot-wrapped.png")
         await interaction.followup.send(embed=embed, file=file)
@@ -371,6 +401,7 @@ class SocialCog(commands.Cog):
         interaction: discord.Interaction,
         kind: app_commands.Choice[str] | None = None,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         mode = kind.value if kind else "listeners"
@@ -380,8 +411,8 @@ class SocialCog(commands.Cog):
             if not rows:
                 await interaction.response.send_message(
                     embed=info_embed(
-                        "Music Quiz Leaderboard",
-                        "No quiz games completed yet! Run `/quiz` to start.",
+                        translate("soci_music_quiz_leaderboard_400cb3", locale=loc),
+                        translate("soci_no_quiz_games_completed_yet_3e3fee", locale=loc),
                     )
                 )
                 return
@@ -390,7 +421,10 @@ class SocialCog(commands.Cog):
                 for i, r in enumerate(rows, start=1)
             ]
             embed = info_embed(
-                f"Music Quiz Leaderboard — {interaction.guild.name}", "\n".join(lines)
+                translate(
+                    "soci_music_quiz_leaderboard_987dab", locale=loc, v0=interaction.guild.name
+                ),
+                "\n".join(lines),
             )
             if interaction.guild.icon:
                 embed.set_thumbnail(url=interaction.guild.icon.url)
@@ -401,7 +435,8 @@ class SocialCog(commands.Cog):
         if not rows_l:
             await interaction.response.send_message(
                 embed=info_embed(
-                    "Server Listener Leaderboard", "No opted-in listening activity recorded yet."
+                    translate("soci_server_listener_leaderboard_27e027", locale=loc),
+                    translate("soci_no_opted_in_listening_activity_f6f298", locale=loc),
                 )
             )
             return
@@ -410,7 +445,7 @@ class SocialCog(commands.Cog):
             for i, (uid, plays, dur) in enumerate(rows_l, start=1)
         ]
         embed = info_embed(
-            f"Top Listeners — {interaction.guild.name}",
+            translate("soci_top_listeners_7cfe1b", locale=loc, v0=interaction.guild.name),
             "\n".join(lines_l),
         )
         if interaction.guild.icon:
@@ -427,6 +462,7 @@ class SocialCog(commands.Cog):
         interaction: discord.Interaction,
         rounds: app_commands.Range[int, 1, 10] = 5,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
@@ -434,7 +470,7 @@ class SocialCog(commands.Cog):
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -446,7 +482,8 @@ class SocialCog(commands.Cog):
         if self.bot.quiz_manager.is_active(interaction.guild.id):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Quiz Active", "A Music Trivia game is already running in this server!"
+                    translate("soci_quiz_active_7b3092", locale=loc),
+                    translate("soci_a_music_trivia_game_is_061b83", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -461,7 +498,7 @@ class SocialCog(commands.Cog):
             )
         except RuntimeError as exc:
             await interaction.followup.send(
-                embed=error_embed("Quiz Active", str(exc)),
+                embed=error_embed(translate("soci_quiz_active_7b3092", locale=loc), str(exc)),
                 ephemeral=True,
             )
             return
@@ -472,8 +509,12 @@ class SocialCog(commands.Cog):
 
             await interaction.followup.send(
                 embed=info_embed(
-                    "Music Trivia Starting!",
-                    f"**{len(questions)}** rounds — First correct answer earns **100 pts**, others earn **50 pts**.",
+                    translate("soci_music_trivia_starting_047029", locale=loc),
+                    translate(
+                        "soci_rounds_first_correct_answer_earns_3b6823",
+                        locale=loc,
+                        v0=len(questions),
+                    ),
                 )
             )
             channel = interaction.channel
@@ -486,8 +527,18 @@ class SocialCog(commands.Cog):
                 deadline_ts = int(time.time() + 15)
                 msg = await channel.send(
                     embed=info_embed(
-                        f"🎵 Music Trivia · Round {r_idx}/{len(questions)}",
-                        f"### {q.prompt}\n-# Ends <t:{deadline_ts}:R>  ·  First correct = **100 pts**",
+                        translate(
+                            "soci_music_trivia_round_b04ca0",
+                            locale=loc,
+                            r_idx=r_idx,
+                            v1=len(questions),
+                        ),
+                        translate(
+                            "soci_ends_t_r_first_correct_52642b",
+                            locale=loc,
+                            v0=q.prompt,
+                            deadline_ts=deadline_ts,
+                        ),
                     ),
                     view=view,
                 )
@@ -504,7 +555,12 @@ class SocialCog(commands.Cog):
                 with contextlib.suppress(Exception):
                     await msg.edit(
                         embed=info_embed(
-                            f"Round {r_idx} Answer: {q.correct_answer}",
+                            translate(
+                                "soci_round_answer_b41b2e",
+                                locale=loc,
+                                r_idx=r_idx,
+                                v1=q.correct_answer,
+                            ),
                             winner_note,
                         ),
                         view=view,
@@ -520,7 +576,11 @@ class SocialCog(commands.Cog):
             else:
                 board = "No points scored this game."
 
-            await channel.send(embed=success_embed("Music Trivia Finished!", board))
+            await channel.send(
+                embed=success_embed(
+                    translate("soci_music_trivia_finished_5ef303", locale=loc), board
+                )
+            )
         finally:
             self.bot.quiz_manager.cleanup_session(interaction.guild.id)
 
@@ -631,6 +691,7 @@ class SoundboardCog(
         name: str,
         file: discord.Attachment,
     ) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         settings = await self.bot.settings_repo.get_settings(interaction.guild.id)
@@ -638,7 +699,7 @@ class SoundboardCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -650,8 +711,8 @@ class SoundboardCog(
         if not settings.soundboard_enabled:
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Soundboard Disabled",
-                    "Soundboard is disabled by default. Admins can enable it via `/settings soundboard enabled:True`.",
+                    translate("soci_soundboard_disabled_634bff", locale=loc),
+                    translate("soci_soundboard_is_disabled_by_default_7264a3", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -688,14 +749,21 @@ class SoundboardCog(
 
             await interaction.followup.send(
                 embed=success_embed(
-                    "Soundboard Clip Added",
-                    f"Saved **{clip.name}** (`{clip.duration_seconds:.1f}s`, `{clip.size_bytes // 1024} KiB`).",
+                    translate("soci_soundboard_clip_added_70d958", locale=loc),
+                    translate(
+                        "soci_saved_s_kib_3bd06d",
+                        locale=loc,
+                        v0=clip.name,
+                        v1=f"{clip.duration_seconds:.1f}",
+                        v2=clip.size_bytes // 1024,
+                    ),
                 ),
                 ephemeral=True,
             )
         except ValueError as exc:
             await interaction.followup.send(
-                embed=error_embed("Upload Rejected", str(exc)), ephemeral=True
+                embed=error_embed(translate("soci_upload_rejected_97aed6", locale=loc), str(exc)),
+                ephemeral=True,
             )
 
     @app_commands.command(
@@ -703,6 +771,7 @@ class SoundboardCog(
     )
     @app_commands.autocomplete(name=_soundboard_clip_autocomplete)
     async def play_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         vc = await ensure_same_voice(interaction)
         if vc is None or interaction.guild is None:
             return
@@ -711,7 +780,7 @@ class SoundboardCog(
             prefs = await self.bot.user_prefs_repo.get_preferences(interaction.user.id)
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Channel Restricted",
+                    translate("disc_channel_restricted_f69032", locale=loc),
                     translate(
                         "channel_not_allowed",
                         locale=resolve_locale(prefs.locale, settings.locale),
@@ -722,14 +791,20 @@ class SoundboardCog(
             return
         if not settings.soundboard_enabled:
             await interaction.response.send_message(
-                embed=error_embed("Soundboard Disabled", "Soundboard is disabled in this server."),
+                embed=error_embed(
+                    translate("soci_soundboard_disabled_634bff", locale=loc),
+                    translate("soci_soundboard_is_disabled_in_this_1df3e7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
         cd = self.bot.cooldowns.check(interaction.guild.id, interaction.user.id, "soundboard")
         if not cd.allowed:
             await interaction.response.send_message(
-                embed=error_embed("Slow Down", f"Try again in {cd.retry_after:.1f}s."),
+                embed=error_embed(
+                    translate("slow_down_title", locale=loc),
+                    translate("disc_try_again_in_s_65bd5e", locale=loc, v0=f"{cd.retry_after:.1f}"),
+                ),
                 ephemeral=True,
             )
             return
@@ -738,7 +813,10 @@ class SoundboardCog(
         )
         if clip is None:
             await interaction.response.send_message(
-                embed=error_embed("Clip Not Found", f"No soundboard clip named **{name}**."),
+                embed=error_embed(
+                    translate("soci_clip_not_found_030773", locale=loc),
+                    translate("soci_no_soundboard_clip_named_56a03f", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
@@ -747,14 +825,23 @@ class SoundboardCog(
         )
         if clip_path is None:
             await interaction.response.send_message(
-                embed=error_embed("Clip Missing", "Audio file is unavailable on disk."),
+                embed=error_embed(
+                    translate("soci_clip_missing_2c4311", locale=loc),
+                    translate("soci_audio_file_is_unavailable_on_76e3f7", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
 
         await interaction.response.send_message(
             embed=success_embed(
-                "Soundboard", f"Playing **{clip.name}** (`{clip.duration_seconds:.1f}s`)."
+                translate("soci_soundboard_80f44f", locale=loc),
+                translate(
+                    "soci_playing_s_57eec3",
+                    locale=loc,
+                    v0=clip.name,
+                    v1=f"{clip.duration_seconds:.1f}",
+                ),
             ),
             ephemeral=True,
         )
@@ -766,12 +853,16 @@ class SoundboardCog(
 
     @app_commands.command(name="list", description="List soundboard clips uploaded to this server")
     async def list_cmd(self, interaction: discord.Interaction) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None:
             return
         clips = await self.bot.soundboard_repo.list_clips(interaction.guild.id)
         if not clips:
             await interaction.response.send_message(
-                embed=info_embed("Server Soundboard", "No soundboard clips uploaded yet."),
+                embed=info_embed(
+                    translate("soci_server_soundboard_aa675f", locale=loc),
+                    translate("soci_no_soundboard_clips_uploaded_yet_7efcad", locale=loc),
+                ),
                 ephemeral=True,
             )
             return
@@ -780,19 +871,26 @@ class SoundboardCog(
             for c in clips
         ]
         await interaction.response.send_message(
-            embed=info_embed(f"Server Soundboard ({len(clips)}/25)", "\n".join(lines))
+            embed=info_embed(
+                translate("soci_server_soundboard_25_0f0b93", locale=loc, v0=len(clips)),
+                "\n".join(lines),
+            )
         )
 
     @app_commands.command(name="remove", description="Remove a soundboard clip")
     @app_commands.autocomplete(name=_soundboard_clip_autocomplete)
     async def remove_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        loc = await resolve_interaction_locale(self.bot, interaction)
         if interaction.guild is None or not isinstance(interaction.user, discord.Member):
             return
         slug = sanitize_clip_slug(name)
         existing = await self.bot.soundboard_repo.get_clip(interaction.guild.id, slug)
         if existing is None:
             await interaction.response.send_message(
-                embed=error_embed("Not Found", f"No soundboard clip named **{name}**."),
+                embed=error_embed(
+                    translate("disc_not_found_d205cb", locale=loc),
+                    translate("soci_no_soundboard_clip_named_56a03f", locale=loc, name=name),
+                ),
                 ephemeral=True,
             )
             return
@@ -802,7 +900,8 @@ class SoundboardCog(
         ):
             await interaction.response.send_message(
                 embed=error_embed(
-                    "Permission Required", "Only the uploader or a DJ/admin can delete clips."
+                    translate("permission_required", locale=loc),
+                    translate("soci_only_the_uploader_or_a_078ea0", locale=loc),
                 ),
                 ephemeral=True,
             )
@@ -811,7 +910,10 @@ class SoundboardCog(
         if removed is not None:
             await self.bot.executors.run_cpu(unlink_clip_sync, removed.file_path)
         await interaction.response.send_message(
-            embed=success_embed("Clip Removed", f"Deleted **{slug}** from the soundboard.")
+            embed=success_embed(
+                translate("soci_clip_removed_c15630", locale=loc),
+                translate("soci_deleted_from_the_soundboard_477fde", locale=loc, slug=slug),
+            )
         )
 
 
